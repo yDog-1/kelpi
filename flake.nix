@@ -77,7 +77,11 @@
           check = hooksFor false;
           shell = pkgs.mkShellNoCC (
             {
-              packages = [ pkgs.jdk17 ] ++ preCommit.enabledPackages;
+              packages = [
+                pkgs.jdk17
+                pkgs.python3
+              ]
+              ++ preCommit.enabledPackages;
               JAVA_HOME = pkgs.jdk17.home;
               # Commit from this shell so the hooks inherit the JDK and SDK.
               shellHook = ''

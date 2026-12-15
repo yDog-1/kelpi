@@ -1,0 +1,105 @@
+package jp.ydog.kelpi.session
+
+import kotlinx.coroutines.flow.StateFlow
+
+@JvmInline
+value class TerminalId(
+    val value: String,
+)
+
+@JvmInline
+value class PiSessionId(
+    val value: String,
+)
+
+@JvmInline
+value class BranchLeafId(
+    val value: String,
+)
+
+@JvmInline
+value class RequestId(
+    val value: String,
+)
+
+data class TerminalTarget(
+    val id: TerminalId,
+)
+
+data class PiProcess(
+    val pid: Int,
+    val startTicks: String,
+)
+
+data class LiveSession(
+    val terminal: TerminalTarget,
+    val process: PiProcess,
+    val session: PiSessionId,
+    val leaf: BranchLeafId?,
+)
+
+data class SessionOption(
+    val terminal: TerminalTarget,
+    val chat: LiveSession?,
+)
+
+sealed interface SendOutcome {
+    data object Accepted : SendOutcome
+
+    data object Unknown : SendOutcome
+
+    data object Stale : SendOutcome
+
+    data class Rejected(
+        val reason: String,
+    ) : SendOutcome
+}
+
+@JvmInline
+value class ChatText(
+    val value: String,
+) {
+    init {
+        require(value.length <= 65_536)
+    }
+}
+
+enum class TextCompleteness { Complete, Truncated, Unknown }
+
+sealed interface ChatRun {
+    val session: LiveSession
+    val request: RequestId
+    val text: ChatText
+
+    data class Receiving(
+        override val session: LiveSession,
+        override val request: RequestId,
+        override val text: ChatText,
+    ) : ChatRun
+
+    data class Settled(
+        override val session: LiveSession,
+        override val request: RequestId,
+        override val text: ChatText,
+        val completeness: TextCompleteness,
+    ) : ChatRun
+
+    data class Interrupted(
+        override val session: LiveSession,
+        override val request: RequestId,
+        override val text: ChatText,
+    ) : ChatRun
+}
+
+interface SessionClient {
+    val sessions: StateFlow<List<SessionOption>>
+    val currentRun: StateFlow<ChatRun?>
+
+    suspend fun send(
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+    ): SendOutcome
+
+    suspend fun reconnect()
+}
