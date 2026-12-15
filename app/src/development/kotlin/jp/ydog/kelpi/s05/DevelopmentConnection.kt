@@ -11,10 +11,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -45,9 +45,17 @@ import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.terminal.TerminalPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -60,13 +68,18 @@ fun DevelopmentConnection(
     loadConfig: () -> HostConfig,
 ) {
     var connection by remember { mutableStateOf<Connection>(Connection.Connecting) }
+    var connectionJob by remember { mutableStateOf<Job?>(null) }
+    val uiScope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
+        connectionJob = currentCoroutineContext()[Job]
         try {
             val host = FixtureHost(loadConfig())
             host.withCore { core ->
-                val client = checkNotNull(withTimeoutOrNull(15_000) { host.sessions(core, this@LaunchedEffect) })
-                connection = Connection.Ready(core, client)
-                awaitCancellation()
+                coroutineScope {
+                    val client = checkNotNull(withTimeoutOrNull(15_000) { host.sessions(core, this@coroutineScope) })
+                    connection = Connection.Ready(core, client, this)
+                    awaitCancellation()
+                }
             }
         } catch (rejected: SshTransportException.HostKeyRejected) {
             connection = Connection.Failed(if (fixture) "Fixture host key rejected" else "Host key rejected")
@@ -81,13 +94,30 @@ fun DevelopmentConnection(
         when (val current = connection) {
             Connection.Connecting -> Text(if (fixture) "Connecting to S05 fixture" else "Connecting to development host")
             is Connection.Failed -> Text(current.message)
-            is Connection.Ready -> LiveFixture(current.core, current.client, label)
+            Connection.Disconnecting -> Text("Disconnecting…")
+            Connection.Disconnected -> Text("Disconnected")
+            is Connection.Ready -> {
+                if (!fixture) {
+                    Button(onClick = {
+                        connection = Connection.Disconnecting
+                        uiScope.launch {
+                            connectionJob?.cancelAndJoin()
+                            connection = Connection.Disconnected
+                        }
+                    }) { Text("Disconnect") }
+                }
+                LiveFixture(current.core, current.client, label, current.scope)
+            }
         }
     }
 }
 
 private sealed interface Connection {
     data object Connecting : Connection
+
+    data object Disconnecting : Connection
+
+    data object Disconnected : Connection
 
     data class Failed(
         val message: String,
@@ -96,6 +126,7 @@ private sealed interface Connection {
     data class Ready(
         val core: HerdrSession,
         val client: SessionClient,
+        val scope: CoroutineScope,
     ) : Connection
 }
 
@@ -169,15 +200,21 @@ class FixtureHost(
                 identity?.takeIf { details.state == "live" && pid == it.process.pid.toUInt() }
             }
         val pi = live?.let { PiSessionClient(it, scope, openBridge) }
-        return FixtureSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi)
+        return FixtureSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi, scope)
     }
 }
 
 private class FixtureSessions(
     options: List<SessionOption>,
     private val pi: PiSessionClient?,
+    scope: CoroutineScope,
 ) : SessionClient {
-    override val sessions = MutableStateFlow(options)
+    override val sessions =
+        pi
+            ?.sessions
+            ?.map { updated ->
+                options.map { option -> updated.firstOrNull { it.terminal == option.terminal } ?: option }
+            }?.stateIn(scope, SharingStarted.Eagerly, options) ?: MutableStateFlow(options)
     override val currentRun = pi?.currentRun ?: MutableStateFlow<ChatRun?>(null)
 
     override suspend fun send(
@@ -196,11 +233,11 @@ fun LiveFixture(
     core: HerdrSession,
     client: SessionClient,
     label: String = "S05 test fixture · one send",
+    ownerScope: CoroutineScope? = null,
 ) {
-    val run by client.currentRun.collectAsState()
     var target by remember { mutableStateOf<TerminalTarget?>(null) }
     Text(label)
-    ChatScreen(client, visible = target == null, canSend = run == null, enableReconnect = true, onTerminal = { target = it })
+    ChatScreen(client, visible = target == null, canSend = true, enableReconnect = true, onTerminal = { target = it })
     target?.let { terminal ->
         var keyboard by remember(terminal) { mutableStateOf(false) }
         BackHandler { target = null }
@@ -215,6 +252,7 @@ fun LiveFixture(
                 terminal,
                 Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "Terminal pane" },
                 showKeyboard = keyboard,
+                ownerScope = ownerScope,
             )
         }
     }

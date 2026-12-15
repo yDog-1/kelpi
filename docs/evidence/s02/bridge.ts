@@ -11,7 +11,7 @@ type Run = Binding & (
   | { phase: "settled"; text: string; acceptedIdentity: Identity; settledIdentity: Identity }
 );
 
-const version = 3;
+const version = 4;
 const promptType = "kelpi-s02-prompt";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -46,6 +46,13 @@ function binding({ requestId, token }: Binding) {
   return { version, requestId, token };
 }
 
+function receipt(run: Extract<Run, { phase: "settled" }>) {
+  return {
+    kind: "settled", ...binding(run), acceptedIdentity: run.acceptedIdentity,
+    settledIdentity: run.settledIdentity, text: run.text,
+  };
+}
+
 function owns(message: unknown, run: Binding & { prompt: string }): boolean {
   return record(message) && message.customType === promptType && message.content === run.prompt &&
     record(message.details) && message.details.token === run.token;
@@ -55,6 +62,8 @@ export default function (pi: ExtensionAPI) {
   let server: Server | undefined;
   let run: Run | undefined;
   let subscriber: Socket | undefined;
+  const requestIds = new Set<string>();
+  const tokens = new Set<string>();
   const sockets = new Set<Socket>();
 
   function send(socket: Socket, value: object, end = false) {
@@ -111,12 +120,9 @@ export default function (pi: ExtensionAPI) {
           if (!matches(run.settledIdentity, currentIdentity)) {
             return send(socket, { kind: "error", error: "stale settled run" }, true);
           }
-          return send(socket, {
-            kind: "status", ...binding(run), phase: run.phase, text: run.text,
-            acceptedIdentity: run.acceptedIdentity, currentIdentity,
-          }, true);
+          return send(socket, receipt(run), true);
         }
-        if (request.op !== "prompt-v3" || request.version !== version || typeof request.requestId !== "string" ||
+        if (request.op !== "prompt-v4" || request.version !== version || typeof request.requestId !== "string" ||
             request.requestId.length === 0 || request.requestId.length > 256 ||
             typeof request.token !== "string" || !uuid.test(request.token) ||
             typeof request.text !== "string" || request.text.length === 0) {
@@ -124,7 +130,13 @@ export default function (pi: ExtensionAPI) {
         }
         const expected = identity(ctx);
         if (!matches(request.expected, expected)) return send(socket, { kind: "error", error: "stale identity" }, true);
-        if (run || !ctx.isIdle()) return send(socket, { kind: "error", error: "busy or duplicate" }, true);
+        if (!ctx.isIdle() || requestIds.has(request.requestId) || tokens.has(request.token) || (run
+          ? run.phase !== "settled" || request.priorToken !== run.token || !matches(run.settledIdentity, expected)
+          : request.priorToken !== null)) {
+          return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
+        }
+        requestIds.add(request.requestId);
+        tokens.add(request.token);
         run = { requestId: request.requestId, token: request.token, phase: "pending", prompt: request.text, expected };
         subscriber = socket;
         try {
@@ -201,9 +213,11 @@ export default function (pi: ExtensionAPI) {
     const stillOnBranch = ctx.sessionManager.getBranch().some((entry) =>
       entry.id === accepted.entryId && entry.type === "custom_message" && owns(entry, accepted),
     );
-    if (!sameSession(run.acceptedIdentity, settledIdentity) || !stillOnBranch) return interrupt(run);
+    if (!sameSession(run.acceptedIdentity, settledIdentity) || !stillOnBranch ||
+        settledIdentity.leafId === null || settledIdentity.leafId === run.acceptedIdentity.leafId ||
+        settledIdentity.leafId === accepted.entryId) return interrupt(run);
     run = { ...run, phase: "settled", settledIdentity };
-    if (subscriber) send(subscriber, { kind: "settled", ...binding(run), text: run.text }, true);
+    if (subscriber) send(subscriber, receipt(run), true);
     subscriber = undefined;
   });
 

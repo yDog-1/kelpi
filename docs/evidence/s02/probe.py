@@ -171,11 +171,11 @@ def main():
                 assert output.endswith("\n"), output
                 return json.loads(output)
 
-            status_query = {"op": "status", "version": 3, "requestId": "s02-probe"}
+            status_query = {"op": "status", "version": 4, "requestId": "s02-probe"}
 
             def original_status():
                 status = request(status_query)
-                return status if status["kind"] == "status" else None
+                return status if status["kind"] == "settled" else None
 
             def setup_pi():
                 nonlocal model, observer, observer_master
@@ -262,8 +262,8 @@ def main():
             assert "leafId" in identity and ticks(pid) == start
             assert identity["leafId"] and session == fixture_session, (identity, session, fixture_session)
 
-            test_prompt = json.dumps({"op": "prompt-v3", "version": 3, "requestId": "duplicate-test",
-                                      "token": str(uuid.uuid4()), "text": "duplicate JSON test", "expected": identity},
+            test_prompt = json.dumps({"op": "prompt-v4", "version": 4, "requestId": "duplicate-test",
+                                      "token": str(uuid.uuid4()), "priorToken": None, "text": "duplicate JSON test", "expected": identity},
                                      separators=(",", ":"))
             duplicate = '{"op":"identity",' + test_prompt[1:]
             assert request(duplicate) == {"kind": "error", "error": "invalid input"}
@@ -314,8 +314,14 @@ def main():
                     print(out, end="", flush=True)
                     return
                 status = wait_for(original_status, "settled Pi status")
+                assert set(status) == {"kind", "version", "requestId", "token", "acceptedIdentity", "settledIdentity", "text"}, status
+                assert status["version"] == 4 and status["token"] == status_query["token"], status
                 assert status["acceptedIdentity"] == identity, status
-                current = status["currentIdentity"]
+                if args.mode == "complete":
+                    receipt_path = root / "stream-receipt"
+                    wait_for(receipt_path.exists, "stream settlement receipt")
+                    assert json.loads(receipt_path.read_text()) == status
+                current = status["settledIdentity"]
                 assert (current["pid"], current["startTicks"], current["sessionId"]) == (pid, start, session), status
                 assert current["leafId"] and current["leafId"] != identity["leafId"], status
                 assert status["requestId"] == "s02-probe" and status["text"] == RESPONSE, status

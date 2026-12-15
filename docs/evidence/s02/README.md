@@ -14,13 +14,13 @@ The runner validates or publishes the SDK pin. It builds the adapter and S01 con
 
 ## Reconnect protocol
 
-`prompt-v3` sends the request ID, a fresh random token, the expected Pi identity, and the text. The helper and bridge use the authenticated SSH connection and private Unix socket. The bridge compares the expected identity with Pi before dispatch. It submits the text as a displayable Pi custom message, with the token in message details. This uses Pi's `sendMessage` API, not the terminal user-input pipeline. In the probe the model receives the prompt as user content, but Pi stores it as a custom message.
+`prompt-v4` sends version 4, the request ID, a fresh random token, the expected Pi identity, the text, and `priorToken`. The initial prompt uses a null `priorToken`; a continuation uses the token from the preceding verified receipt. The helper and bridge use the authenticated SSH connection and private Unix socket. The bridge compares the expected identity with Pi before dispatch. It submits the text as a displayable Pi custom message, with the token in message details. This uses Pi's `sendMessage` API, not the terminal user-input pipeline. In the probe the model receives the prompt as user content, but Pi stores it as a custom message.
 
 The bridge checks the token at `before_agent_start`. It acknowledges the request only after the matching custom message appears both in the active branch and in Pi's model context. An identical terminal prompt has no token. Competing user input interrupts the tracked run instead of adopting the other response. If the custom message changes or disappears before settlement, the bridge cannot report settled status for it.
 
-`{"op":"status","version":3,"requestId":"…","token":"…"}` requests the settled result. The reply contains the same version, request ID, and token, plus `kind`, `phase`, `text`, `acceptedIdentity`, and `currentIdentity`. Each identity contains `pid`, Linux `startTicks`, `sessionId`, and `leafId`. The bridge serves status only while Pi is on the leaf it captured at settlement.
+`{"op":"status","version":4,"requestId":"…","token":"…"}` requests the settled result. Both the stream and status return the same receipt: `kind` is `settled`, followed by `version`, `requestId`, `token`, `acceptedIdentity`, `settledIdentity`, and `text`. Each identity contains `pid`, Linux `startTicks`, `sessionId`, and `leafId`. The bridge serves status only while Pi is on the leaf it captured at settlement.
 
-The adapter requires one complete reply. It compares all fields of `acceptedIdentity` with the original selection and compares the stable fields of `currentIdentity` with that same selection. The current leaf may advance as the original run settles. Records use compact JSON lines; a round-trip check rejects duplicate keys instead of applying last-key-wins parsing. Invalid, mismatched, legacy, or missing status leaves the run `Interrupted`. `reconnect` only requests status. It never resubmits the prompt.
+The adapter requires one complete receipt. It compares all fields of `acceptedIdentity` with the original selection and compares the stable fields of `settledIdentity` with that same selection. The current leaf may advance as the original run settles. Records use compact JSON lines; a round-trip check rejects duplicate keys instead of applying last-key-wins parsing. Invalid, mismatched, legacy, or missing status leaves the run `Interrupted`. `reconnect` only requests status. It never resubmits the prompt.
 
 ## What the probe checks
 
@@ -37,7 +37,7 @@ The fixture checks that the observer sees the synthetic response in the original
 
 ## Recorded result
 
-All six cases passed against Pi 1.10.0 and herdr-core 0.1.23 on Linux. The adapter and S01 contract source hashes matched before and after the probe. The app's Kotlin style check, debug unit tests, and debug APK build passed separately.
+Before the v4 migration, all six cases passed against Pi 1.10.0 and herdr-core 0.1.23 on Linux. The adapter and S01 contract source hashes matched before and after that probe. The app's Kotlin style check, debug unit tests, and debug APK build passed separately. That historical result does not verify v4.
 
 ## Limits
 

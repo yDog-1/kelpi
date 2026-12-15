@@ -55,15 +55,15 @@ def dispatch(root, core):
     request = json.loads(line)
     record(root, "bridge-requests", request)
     hold = root / "hold-prompt"
-    if request["op"] == "prompt-v3" and hold.exists():
+    if request["op"] == "prompt-v4" and hold.exists():
         (root / "waiting-to-forward-prompt").touch()
         wait_for(lambda: not hold.exists(), "Android driver releases the first prompt", seconds=45)
     for answer in read_bridge(root, line):
         reply = json.loads(answer)
-        if (root / "drop-ack").exists() and request["op"] == "prompt-v3" and reply["kind"] == "accepted":
+        if (root / "drop-ack").exists() and request["op"] == "prompt-v4" and reply["kind"] == "accepted":
             (root / "dropped-ack").touch()
             return
-        if (root / "wrong-token").exists() and request["op"] == "status" and reply["kind"] == "status":
+        if (root / "wrong-token").exists() and request["op"] == "status" and reply["kind"] == "settled":
             reply["token"] = str(uuid.uuid4())
             answer = (json.dumps(reply, separators=(",", ":")) + "\n").encode()
             (root / "served-wrong-token").touch()

@@ -24,11 +24,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -49,7 +52,7 @@ private class HostKeyRejectedBeforeWrite(
 private const val MAX_LINE = 397_312
 private const val MAX_INPUT = 65_536
 private const val MAX_TEXT = 65_536
-private const val PROTOCOL_VERSION = 3
+private const val PROTOCOL_VERSION = 4
 private const val STATUS_TIMEOUT_MILLIS = 30_000L
 
 /** A helper endpoint configured to reach exactly the supplied live Pi process. */
@@ -95,30 +98,36 @@ class PiSessionClient internal constructor(
     override val currentRun = runState.asStateFlow()
     private var worker: Job? = null
     private var submission: Submission? = null
+    private var cursor = expected
+    private var predecessor: String? = null
 
     override suspend fun send(
         session: LiveSession,
         request: RequestId,
         text: String,
     ): SendOutcome {
-        if (session != expected) return SendOutcome.Stale
         if (request.value.isEmpty() || request.value.length > 256 || text.isEmpty()) {
             return SendOutcome.Rejected("invalid input")
         }
-        val pending = Submission(request)
-        val prompt =
-            pending.encode("prompt-v3") {
-                put("text", text)
-                put("expected", identity(session))
-            }
-        if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
         val result = CompletableDeferred<SendOutcome>()
         lock.withLock {
-            if (worker?.isCompleted == false || runState.value != null) return SendOutcome.Rejected("one run only")
+            if (session != cursor) return SendOutcome.Stale
+            if (worker?.isCompleted == false || (runState.value != null && runState.value !is ChatRun.Settled)) {
+                return SendOutcome.Rejected("run in progress or unconfirmed")
+            }
+            val pending = Submission(request)
+            val prompt =
+                pending.encode("prompt-v4") {
+                    put("text", text)
+                    put("expected", identity(session))
+                    put("priorToken", predecessor?.let(::JsonPrimitive) ?: JsonNull)
+                }
+            if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
             submission = pending
+            runState.value = null
             worker =
                 scope.launch {
-                    var terminalText: String? = null
+                    var receipt: Settlement? = null
                     var terminalEvent = false
                     var rejection: SendOutcome? = null
                     try {
@@ -144,7 +153,7 @@ class PiSessionClient internal constructor(
                                     pending.requireMatch(message)
                                     check(result.isCompleted && result.await() == SendOutcome.Accepted)
                                     check(runState.value is ChatRun.Receiving)
-                                    terminalText = message.string("text").also { check(it.length <= MAX_TEXT) }
+                                    receipt = message.verifiedSettlement(checkNotNull(runState.value))
                                     terminalEvent = true
                                 }
                                 "error" -> {
@@ -154,7 +163,7 @@ class PiSessionClient internal constructor(
                                     terminalRejection =
                                         when (error) {
                                             "stale identity" -> SendOutcome.Stale
-                                            "invalid input", "input too large", "busy or duplicate" -> SendOutcome.Rejected(error)
+                                            "invalid input", "input too large", "busy, stale or duplicate" -> SendOutcome.Rejected(error)
                                             else -> null
                                         }
                                 }
@@ -162,24 +171,34 @@ class PiSessionClient internal constructor(
                             }
                         }
                         rejection = terminalRejection
-                        terminalText?.let { settle(session, request, it) }
                     } catch (e: CancellationException) {
+                        receipt = null
                         throw e
                     } catch (_: HostKeyRejectedBeforeWrite) {
+                        receipt = null
                         rejection = SendOutcome.Rejected("host key rejected")
                     } catch (_: Exception) {
+                        receipt = null
                         rejection = null
                     } finally {
-                        val rejected = rejection
-                        if (rejected != null) {
-                            runState.value = null
-                            result.complete(rejected)
-                        } else {
-                            val current = runState.value
-                            if (current !is ChatRun.Settled) {
-                                runState.value = ChatRun.Interrupted(session, request, current?.text ?: ChatText(""))
+                        withContext(NonCancellable) {
+                            lock.withLock {
+                                worker = null
+                                val rejected = rejection
+                                val settled = receipt
+                                when {
+                                    rejected != null -> {
+                                        runState.value = null
+                                        result.complete(rejected)
+                                    }
+                                    settled != null -> settle(session, request, pending, settled)
+                                    else -> {
+                                        val current = runState.value
+                                        runState.value = ChatRun.Interrupted(session, request, current?.text ?: ChatText(""))
+                                        result.complete(SendOutcome.Unknown)
+                                    }
+                                }
                             }
-                            result.complete(SendOutcome.Unknown)
                         }
                     }
                 }
@@ -189,21 +208,25 @@ class PiSessionClient internal constructor(
     }
 
     override suspend fun reconnect() {
-        lock.withLock {
-            val current = runState.value as? ChatRun.Interrupted ?: return
-            val pending = checkNotNull(submission)
-            val text = withTimeoutOrNull(STATUS_TIMEOUT_MILLIS) { pending.recoverText(current) } ?: return
-            settle(current.session, current.request, text)
-        }
+        scope
+            .async {
+                lock.withLock {
+                    val current = runState.value as? ChatRun.Interrupted ?: return@withLock
+                    val pending = checkNotNull(submission)
+                    if (worker != null) return@withLock
+                    val receipt = withTimeoutOrNull(STATUS_TIMEOUT_MILLIS) { pending.recoverSettlement(current) } ?: return@withLock
+                    settle(current.session, current.request, pending, receipt)
+                }
+            }.await()
     }
 
-    private suspend fun Submission.recoverText(run: ChatRun): String? =
+    private suspend fun Submission.recoverSettlement(run: ChatRun): Settlement? =
         try {
-            var recovered: String? = null
+            var recovered: Settlement? = null
             exchange(open, encode("status")) { record ->
                 check(recovered == null)
                 requireMatch(record)
-                recovered = record.verifiedSettledText(run)
+                recovered = record.verifiedSettlement(run)
             }
             recovered
         } catch (e: CancellationException) {
@@ -215,10 +238,13 @@ class PiSessionClient internal constructor(
     private fun settle(
         session: LiveSession,
         request: RequestId,
-        text: String,
+        pending: Submission,
+        receipt: Settlement,
     ) {
-        check(text.length <= MAX_TEXT)
-        runState.value = ChatRun.Settled(session, request, ChatText(text), TextCompleteness.Unknown)
+        cursor = session.copy(leaf = receipt.leaf)
+        predecessor = pending.token
+        runState.value = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
+        sessionState.value = listOf(SessionOption(cursor.terminal, cursor))
     }
 }
 
@@ -297,16 +323,21 @@ private fun identity(session: LiveSession): JsonObject =
         put("leafId", session.leaf?.value?.let(::JsonPrimitive) ?: JsonNull)
     }
 
-private fun JsonObject.verifiedSettledText(run: ChatRun): String {
-    check(string("kind") == "status")
-    check(string("phase") == "settled")
+private data class Settlement(
+    val leaf: BranchLeafId,
+    val text: String,
+)
+
+private fun JsonObject.verifiedSettlement(run: ChatRun): Settlement {
+    check(string("kind") == "settled")
     val original = identity(run.session)
     check(this["acceptedIdentity"] == original)
-    val current = this["currentIdentity"] as? JsonObject ?: error("missing current identity")
+    val current = this["settledIdentity"] as? JsonObject ?: error("missing settled identity")
     val leaf = current.string("leafId")
     check(leaf.isNotEmpty() && JsonPrimitive(leaf) != original["leafId"])
     check(current - "leafId" == original - "leafId")
-    return string("text").also { check(it.length <= MAX_TEXT && it.startsWith(run.text.value)) }
+    val text = string("text").also { check(it.length <= MAX_TEXT && it.startsWith(run.text.value)) }
+    return Settlement(BranchLeafId(leaf), text)
 }
 
 private fun JsonObject.string(key: String): String {
@@ -318,7 +349,7 @@ private fun JsonObject.string(key: String): String {
 private class Submission(
     private val request: RequestId,
 ) {
-    private val token = UUID.randomUUID().toString()
+    val token = UUID.randomUUID().toString()
 
     fun encode(
         op: String,

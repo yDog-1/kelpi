@@ -24,7 +24,9 @@ import jp.ydog.kelpi.session.TerminalAttachmentOwner
 import jp.ydog.kelpi.session.TerminalEngine
 import jp.ydog.kelpi.session.TerminalTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -44,6 +46,7 @@ internal fun TerminalPane(
     target: TerminalTarget,
     modifier: Modifier = Modifier,
     showKeyboard: Boolean = false,
+    ownerScope: CoroutineScope? = null,
 ) {
     val textPixels = with(LocalDensity.current) { fontSize.toPx() }
     val paint =
@@ -75,7 +78,18 @@ internal fun TerminalPane(
         LaunchedEffect(pane, textPixels) {
             snapshotFlow { viewport() }.filterNotNull().collect { pane.resizeViewport(it) }
         }
-        LaunchedEffect(pane) { pane.receive(session, target) }
+        LaunchedEffect(pane, ownerScope) {
+            if (ownerScope == null) {
+                pane.receive(session, target)
+            } else {
+                val job = ownerScope.launch { pane.receive(session, target) }
+                try {
+                    job.join()
+                } finally {
+                    job.cancelAndJoin()
+                }
+            }
+        }
         val ended = pane.ended
         if (ended == null) {
             Terminal(
