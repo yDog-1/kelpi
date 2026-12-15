@@ -75,6 +75,10 @@ class ChatDriverActivity : ComponentActivity() {
                         }) { Text("Unknown") }
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        Button(onClick = {
+                            client.nextOutcome = SendOutcome.Stale
+                            outcome = "Stale"
+                        }) { Text("Stale") }
                         Button(onClick = { gate = CompletableDeferred() }) { Text("Hold") }
                         Button(onClick = {
                             gate?.complete(Unit)

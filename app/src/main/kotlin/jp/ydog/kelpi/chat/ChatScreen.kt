@@ -166,7 +166,7 @@ fun ChatScreen(
                 Button(enabled = draft.isNotBlank() && !busy, onClick = {
                     val request = RequestId(UUID.randomUUID().toString())
                     attempt = Attempt(chat, request, Phase.Sending)
-                    drafts[chat] = ""
+                    drafts.remove(chat)
                     scope.launch {
                         val outcome =
                             try {
@@ -183,7 +183,10 @@ fun ChatScreen(
                                 SendOutcome.Stale -> Phase.Rejected(null)
                                 is SendOutcome.Rejected -> Phase.Rejected(outcome.reason)
                             }
-                        if (attempt?.request == request) attempt = Attempt(chat, request, next)
+                        if (attempt?.request == request) {
+                            if (next is Phase.Rejected && chat !in drafts) drafts[chat] = draft
+                            attempt = Attempt(chat, request, next)
+                        }
                     }
                 }) { Text(stringResource(R.string.chat_send)) }
             }
