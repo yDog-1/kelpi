@@ -42,8 +42,8 @@ with tempfile.TemporaryDirectory(prefix="kelpi-p01-") as root:
             first = json.loads(hc("get", terminal))
             pid = first["pid"]
             pi_is_ready = (
-                first.get("foreground", {}).get("pid") == pid
-                and first.get("status", {}).get("state") == "idle"
+                (first.get("foreground") or {}).get("pid") == pid
+                and (first.get("status") or {}).get("state") == "idle"
                 and "kelpi-p01" in hc("read", terminal)
             )
             if pi_is_ready:
