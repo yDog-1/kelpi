@@ -1,0 +1,49 @@
+--- a/src/main/java/jp/ydog/kelpi/a02/ProbeInstrumentation.kt
++++ b/src/main/java/jp/ydog/kelpi/a02/ProbeInstrumentation.kt
+@@ -36,13 +36,18 @@
+                     val port = required("port").toInt()
+                     val trusted = parseKey("hostKey")
+                     val phase = required("phase")
+-                    check(phase == "trusted" || phase == "changed") { "phase must be trusted or changed" }
+-                    check(key.isFile) { "Missing private test key" }
++                    check(phase in setOf("trusted", "wrong", "changed")) { "Unknown probe phase" }
++                    check(key.bufferedReader().use { it.readLine() } == "-----BEGIN ENCRYPTED PRIVATE KEY-----") {
++                        "Expected an encrypted PKCS#8 PEM key"
++                    }
++                    val testPassphrase = required("testPassphrase")
+                     fun config(pin: SshHostKey): SshExecConfig {
+                         val store = InMemorySshHostKeyStore().apply { record(host, port, pin) }
+                         return SshExecConfig(
+                             host = host, port = port, user = required("user"),
+-                            credentials = SshCredentials.KeyFiles(listOf(key.toPath())),
++                            credentials = SshCredentials.KeyFiles(listOf(key.toPath())) {
++                                testPassphrase.toByteArray(Charsets.US_ASCII)
++                            },
+                             hostKeys = SshHostKeyVerification(store),
+                             remoteCommand = listOf(required("command")),
+                         )
+@@ -62,6 +67,15 @@
+                         } finally {
+                             transport.close()
+                         }
++                    } else if (phase == "wrong") {
++                        try {
++                            SshExecTransport.open(config(trusted)).close()
++                            error("Wrong passphrase unexpectedly accepted")
++                        } catch (rejected: SshTransportException.AuthenticationFailed) {
++                            check(rejected.javaClass == SshTransportException.AuthenticationFailed::class.java)
++                            result.putString("exception", rejected.javaClass.name)
++                            result.putString("cause", rejected.cause?.message)
++                        }
+                     } else {
+                         val changed = parseKey("changedHostKey")
+                         check(trusted.algorithm == changed.algorithm && trusted != changed) { "Changed key must be distinct and use the same algorithm" }
+@@ -71,6 +85,8 @@
+                         } catch (rejected: SshTransportException.HostKeyRejected) {
+                             check(rejected.reason == SshTransportException.HostKeyRejected.Reason.CHANGED)
+                             check(rejected.fingerprint == changed.fingerprint) { "Rejected key was not the expected changed fixture key" }
++                            result.putString("exception", rejected.javaClass.name)
++                            result.putString("reason", rejected.reason.name)
+                         }
+                     }
+                 }
