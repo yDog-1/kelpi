@@ -3,6 +3,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application>
         <activity
+            android:name="jp.ydog.kelpi.s04view.NotificationProbeActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <activity
             android:name="jp.ydog.kelpi.s04view.ProbeActivity"
             android:exported="true"
             android:permission="android.permission.DUMP"
