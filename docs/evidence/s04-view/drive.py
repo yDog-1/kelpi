@@ -2,11 +2,13 @@
 """Drive the installed UI only through ADB input; assert PTY, wire and screen effects."""
 
 import argparse
+import hashlib
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from zipfile import ZipFile
 
 from fixture import AUTOMATIC_INPUT, CLOSE, DATA, GRID, RESIZE, Fixture, run, wait_for
 
@@ -15,6 +17,27 @@ PANE = "Terminal pane"
 SHELL = "#854393"
 FIRST = "#315AA5"
 SECOND = "#258F5D"
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def verify_artifact(apk):
+    publication = ROOT / ".terminal-renderer"
+    files = {
+        "CONNECTBOT-APACHE-2.0.txt": publication,
+        "CONNECTBOT-MODIFICATIONS.txt": publication,
+        "LIBVTERM-MIT.txt": publication,
+        "HERDR-KT-LICENSE.txt": ROOT / "app/src/terminal",
+        "HERDR-KT-NOTICE.txt": ROOT / "app/src/terminal",
+    }
+    with ZipFile(apk) as app, ZipFile(publication / "termlib.aar") as renderer:
+        for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
+            library = f"{abi}/libjni_cb_term.so"
+            assert app.read(f"lib/{library}") == renderer.read(f"jni/{library}"), library
+        for name, source in files.items():
+            path = f"assets/notices/{name}"
+            assert app.read(path) == (source / path).read_bytes(), path
+    with apk.open("rb") as artifact:
+        print(f"PASS APK native libraries and notices; SHA-256 {hashlib.file_digest(artifact, 'sha256').hexdigest()}", flush=True)
 
 
 class Device:
@@ -87,6 +110,10 @@ def frames(fixture, direction, kind, channel=None):
 def verify(device, fixture, output):
     identity = fixture.identity()
     device.tap("Attach")
+    pid = device.text("shell", "pidof", PACKAGE).strip()
+    ownership = "PASS Android main-thread ownership and disposed renderer"
+    assert ownership in device.text("logcat", "-d", f"--pid={pid}", "-s", "S04Verifier:I")
+    print(ownership, flush=True)
     device.tap(PANE)
     device.type("check-shell")
     wait_for(lambda: (fixture.root / "shell-proof").exists(), "typed shell command ran in fixture")
@@ -177,6 +204,7 @@ def main():
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    verify_artifact(args.apk)
     args.output.mkdir()
     device = Device(args.adb, args.port, args.serial, args.avd)
     with tempfile.TemporaryDirectory(prefix="kelpi-s04-fixture-") as path:

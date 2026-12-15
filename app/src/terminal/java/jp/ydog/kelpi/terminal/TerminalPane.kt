@@ -1,4 +1,4 @@
-package jp.ydog.kelpi.s04view
+package jp.ydog.kelpi.terminal
 
 import android.graphics.Typeface
 import android.os.Looper
@@ -24,9 +24,11 @@ import jp.ydog.kelpi.session.TerminalAttachmentOwner
 import jp.ydog.kelpi.session.TerminalEngine
 import jp.ydog.kelpi.session.TerminalTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulatorFactory
 import org.connectbot.terminal.TerminalOutputOrigin
@@ -67,43 +69,13 @@ internal fun TerminalPane(
     Box(modifier.onSizeChanged { pixels = it }) {
         val initial = viewport() ?: return@Box
         val pane = remember(session, target) { PaneAttachment(initial) }
-        val owner = remember(pane) { TerminalAttachmentOwner(session, pane) }
         DisposableEffect(pane) {
             onDispose { pane.dispose() }
         }
         LaunchedEffect(pane, textPixels) {
             snapshotFlow { viewport() }.filterNotNull().collect { pane.resizeViewport(it) }
         }
-        LaunchedEffect(pane) {
-            try {
-                val attachment = owner.attach(target, initial.columns, initial.rows)
-                coroutineScope {
-                    val writer =
-                        launch {
-                            pane.input.drain { request ->
-                                when (request) {
-                                    is PaneInput.Keyboard -> attachment.write(request.bytes)
-                                    is PaneInput.Reply -> attachment.automaticInput(request.bytes)
-                                    is PaneInput.Viewport -> attachment.viewportResize(request.grid.columns, request.grid.rows)
-                                }
-                            }
-                        }
-                    try {
-                        attachment.receive()
-                    } finally {
-                        writer.cancel()
-                    }
-                }
-                pane.ended = "Terminal detached"
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failed: Exception) {
-                pane.ended = "Terminal connection failed (${failed.javaClass.simpleName})"
-            } finally {
-                pane.input.discard()
-                owner.close()
-            }
-        }
+        LaunchedEffect(pane) { pane.receive(session, target) }
         val ended = pane.ended
         if (ended == null) {
             Terminal(
@@ -120,34 +92,57 @@ internal fun TerminalPane(
     }
 }
 
-private fun checkMainThread() {
-    check(Looper.myLooper() == Looper.getMainLooper())
-}
-
-private class PaneAttachment(
-    initial: Grid,
+internal class PaneAttachment(
+    private val initial: Grid,
 ) : TerminalEngine {
-    val input = PaneInputQueue()
+    init {
+        checkMainThread()
+    }
+
+    private val input = PaneInputQueue()
     var renderGrid by mutableStateOf(initial)
         private set
     var ended by mutableStateOf<String?>(null)
+        private set
     private var viewport = initial
     private var disposed = false
 
-    val emulator =
-        TerminalEmulatorFactory.create(
-            initialRows = initial.rows.toInt(),
-            initialCols = initial.columns.toInt(),
-            onOutput = { bytes, origin ->
-                checkMainThread()
-                input.offer(
-                    when (origin) {
-                        TerminalOutputOrigin.Keyboard -> PaneInput.Keyboard(bytes)
-                        TerminalOutputOrigin.TerminalReply -> PaneInput.Reply(bytes)
-                    },
-                )
-            },
-        )
+    val emulator = createRenderer(initial, input)
+
+    suspend fun receive(
+        session: HerdrSession,
+        target: TerminalTarget,
+    ) = withContext(Dispatchers.Main.immediate) {
+        val owner = TerminalAttachmentOwner(session, this@PaneAttachment)
+        try {
+            val attachment = owner.attach(target, initial.columns, initial.rows)
+            coroutineScope {
+                val writer =
+                    launch {
+                        input.drain { request ->
+                            when (request) {
+                                is PaneInput.Keyboard -> attachment.write(request.bytes)
+                                is PaneInput.Reply -> attachment.automaticInput(request.bytes)
+                                is PaneInput.Viewport -> attachment.viewportResize(request.grid.columns, request.grid.rows)
+                            }
+                        }
+                    }
+                try {
+                    attachment.receive()
+                } finally {
+                    writer.cancel()
+                }
+            }
+            ended = "Terminal detached"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: Exception) {
+            ended = "Terminal connection failed (${failed.javaClass.simpleName})"
+        } finally {
+            input.discard()
+            owner.close()
+        }
+    }
 
     fun resizeViewport(grid: Grid) {
         checkMainThread()
@@ -178,8 +173,29 @@ private class PaneAttachment(
 
     fun dispose() {
         checkMainThread()
+        if (disposed) return
         disposed = true
         input.discard()
         emulator.close()
     }
 }
+
+private fun checkMainThread() {
+    check(Looper.myLooper() === Looper.getMainLooper()) { "Terminal renderer must be used on the Android main thread" }
+}
+
+private fun createRenderer(
+    initial: Grid,
+    input: PaneInputQueue,
+) = TerminalEmulatorFactory.create(
+    initialRows = initial.rows.toInt(),
+    initialCols = initial.columns.toInt(),
+    onOutput = { bytes, origin ->
+        input.offer(
+            when (origin) {
+                TerminalOutputOrigin.Keyboard -> PaneInput.Keyboard(bytes)
+                TerminalOutputOrigin.TerminalReply -> PaneInput.Reply(bytes)
+            },
+        )
+    },
+)
