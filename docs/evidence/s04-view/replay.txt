@@ -1,0 +1,54 @@
+S04 Android terminal replay, private API 36 x86_64 emulator
+
+Kelpi HEAD and origin/main at start: dafbadbf2a01a9313b16083fdcba3a0f6a7971f9
+ConnectBot source: e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07
+ConnectBot patch SHA-256: 927ded31bd8cce6677b554950b35e2105afd8f7cd9eed29b0b7b8cbc74dc28bf
+ConnectBot patched tree: 9cf4d2ec32657516dcf74d0ca00b71f3fb17a59f
+ConnectBot patched native tree: 7cb3c6a528ad091c01135123a93830b41c4d6b94
+Local debug AAR SHA-256: bc644cee994c80cccca30bb9ef75e1653df00061394bfed85045dc2cadb8fa59
+herdr-kt published pin: d1cf92ff2b9772fce7d30c1bd3422b0246be2e44
+Adapter candidate used: 9beddcede2c105e10548b377a7a10aed80a5966e
+Merged adapter pin: 3c583062176321ad22fd6d9d112edab0d82da070
+Both adapter pins have the same TerminalAttachment.kt Git blob: fa287b925701da3fec3f25b51156ca1a08368217
+The merged Session.kt and TerminalAttachment.kt both match the compiled source byte for byte (cmp).
+Local debug APK SHA-256 after ktlint formatting: b50f4014e168f808c9902a787c92fc4cbee2891cc0604affdf318dd7057b95f3
+
+Fresh clone :lib:assembleDebug passed on JDK 21 with the repaired SDK.
+Disposable consumer verifyAndroidArtifact, testDebugUnitTest, and assembleDebug passed on JDK 17.
+PaneInputTest: 1 test, 0 failures, 0 errors, 0 skipped.
+Standalone Kotlin sources passed ktlint 1.7.1.
+APK inspection found lib/x86_64/libjni_cb_term.so and five assets/notices files.
+The packed libvterm MIT license matched the complete pinned upstream file byte for byte.
+The hashes identify the artifacts from this run, not a guarantee of byte-reproducible debug binaries.
+
+Driver output after ktlint formatting:
+
+Private AVD s04view, API 36, ABI x86_64
+Core hc 0.1.23, SHA-256 1df105d8412000d9747d832a172080c71c11aa7275a0abfb93a505c1aec1cfbe
+PASS screen 01-shell: #854393 cells in 01-shell.png
+PASS Android key input delivered as DATA on channel 1
+PASS screen 02-tui: #315AA5 cells in 02-tui.png
+PASS screen 03-selected: #258F5D cells in 03-selected.png
+PASS UI resize changed live PTY (47, 37) -> (26, 37)
+PASS live TUI got terminal reply kind=6 bytes=1b5b3f306e; peer kept PTY grid (53, 18)
+PASS screen 04-remote-grid: #258F5D cells in 04-remote-grid.png
+PASS injected inbound RESIZE applied (53, 18), reply bytes=1b50312472313b3533731b5c; no outbound RESIZE or DATA
+PASS screen 05-reattached: #258F5D cells in 05-reattached.png
+PASS screen 06-back-to-shell: #854393 cells in 06-back-to-shell.png
+PASS detach and reattach preserved terminal t1, PID 239007, start ticks 18148633 and TUI PID 241993; no old-channel frames
+
+Selected channel 1 frames [direction, channel, kind, payloadHex]:
+
+["app", 1, 0, "1b5b42"]
+["app", 1, 3, "1a002500"]
+["app", 1, 6, "1b5b3f306e"]
+["injected", 1, 3, "35001200"]
+["app", 1, 6, "1b50312472313b3533731b5c"]
+["app", 1, 2, ""]
+["core", 1, 2, ""]
+
+The TUI recorded `1b5b42`, selected SECOND, and received both kind-6 payloads at the PTY. The
+second payload was triggered by the injected frame, not by a live TUI query. It then received
+`78` (x) on reattachment via channel 2, exited once, and returned to the original shell.
+The APK was uninstalled and ADB reverse was empty after the replay. The two committed PNGs are
+crops from 01-shell.png and 05-reattached.png, with no overlays added.
