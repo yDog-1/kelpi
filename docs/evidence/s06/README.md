@@ -44,6 +44,12 @@ printf 'host=%s\nport=%s\nuser=%s\nhostKey=%s\nstructuredTerminal=%s\n' \
 	"$HOST" "$PORT" "$USER_NAME" "$HOST_KEY" "$STRUCTURED_TERMINAL" | stage s06.properties
 ```
 
+To persist chat drafts, generate a UUID once for this disposable host profile and append `draftProfileId=<uuid>` to `s06.properties`. Reuse that same UUID after each restart. Do not derive it from the host address, name, process ID, or host key. A different UUID isolates drafts. Without this property, drafts remain in memory only. Drafts are limited to 65,536 characters. Chat shows storage errors and offers an explicit retry. Responses and tool history are not stored.
+
+Writes are asynchronous. The editor does not acknowledge when a write commits, so it cannot guarantee recovery if the process dies before commit. Disconnect leaves the activity's draft writer running. Closing or recreating the activity cancels the writer's coroutine, but queued writes can still execute and an in-flight database operation can still finish. K03 should define writer ownership and the save acknowledgment for the production connection flow.
+
+For a restart check, enter a draft, allow time for the asynchronous write, force-stop and reopen the app, then select the same Pi session. Verify that its draft returns, that another profile UUID does not expose it, and that accepted sends clear only the unchanged submitted draft. Verify rejected and unconfirmed sends retain it. This check requires the original Pi session ID to remain stable. See the [S07 hidden chat regression](../s07/README.md#check-draft-clearing-while-chat-is-hidden) for the lost acknowledgement case.
+
 ## Check launcher and host-key verification
 
 1. With a fresh fixture, stage its `wrongKey` value as `HOST_KEY` before the first launch. Open **Kelpi Prototype** in the Android launcher. Expect **Host key rejected** and no entries at the fixture's `commandLog` path.

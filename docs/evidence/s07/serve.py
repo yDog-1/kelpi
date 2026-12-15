@@ -85,8 +85,15 @@ def dispatch(root, core):
                 else:
                     host.record(root, "dropped-acks", {"request": request, "reply": reply})
                     return
+            hold_status = (request.get("op") == "status" and reply.get("kind") == "settled"
+                           and (root / "hold-status").exists())
+            if hold_status:
+                (root / "status-held").touch()
+                host.wait_for(lambda: (root / "release-status").exists(), "tester releases settlement", seconds=24)
             sys.stdout.buffer.write(answer)
             sys.stdout.buffer.flush()
+            if hold_status:
+                (root / "status-sent").touch()
     finally:
         host.record(root, "connections", {"pid": connection, "command": command, "event": "close"})
 
