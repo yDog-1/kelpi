@@ -3,12 +3,23 @@ package jp.ydog.kelpi.hoststorage
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.AtomicFile
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.File
+import java.io.IOException
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.UUID
@@ -46,34 +57,35 @@ class HostProfile(
 private const val MAX_FIELD = 1024 * 1024
 private const val ALIAS = "jp.ydog.kelpi.hoststorage.v1"
 
-/** Stores each profile as authenticated ciphertext outside Android backup. */
+/**
+ * Stores authenticated ciphertext outside Android backup. Access is serialized within one process only.
+ * If a save stops before the caller sees its result, reload the record before retrying the save.
+ */
 class HostProfileStore(
     context: Context,
 ) {
-    private val directory = File(context.noBackupFilesDir, "host-profiles-v1")
+    private val directory = context.noBackupFilesDir.toPath().resolve("host-profiles-v1")
 
     fun save(
         id: UUID,
         profile: HostProfile,
     ) = synchronized(lock) {
-        check(directory.isDirectory || directory.mkdirs())
-        val key = keyForWrite()
+        Files.createDirectories(directory)
+        val files = ProfileFiles(directory, id)
+        val record = files.committedRecord()
+        val key =
+            existingKey() ?: run {
+                check(record == null && committedIds().isEmpty()) { "Host profile encryption key is unavailable" }
+                createKey()
+            }
+        if (record != null) readProfile(record, id, key)
+
         val plain = encode(profile)
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key)
             cipher.updateAAD(id.toString().toByteArray(Charsets.US_ASCII))
-            val encrypted = cipher.doFinal(plain)
-            val file = AtomicFile(File(directory, id.toString()))
-            val stream = file.startWrite()
-            try {
-                stream.write(cipher.iv)
-                stream.write(encrypted)
-                file.finishWrite(stream)
-            } catch (e: Exception) {
-                file.failWrite(stream)
-                throw e
-            }
+            files.write(record, cipher.iv, cipher.doFinal(plain))
         } finally {
             plain.fill(0)
         }
@@ -81,46 +93,29 @@ class HostProfileStore(
 
     fun load(id: UUID): HostProfile? =
         synchronized(lock) {
-            val file = AtomicFile(File(directory, id.toString()))
-            if (!file.baseFile.exists() && !File(directory, "$id.bak").exists()) return@synchronized null
+            val record = ProfileFiles(directory, id).committedRecord() ?: return@synchronized null
             val key = existingKey() ?: error("Host profile encryption key is unavailable")
-            val bytes =
-                file.openRead().use { input ->
-                    require(input.channel.size() <= 2 * MAX_FIELD + 8192)
-                    val data = input.readBytes()
-                    require(data.size in 28..(2 * MAX_FIELD + 8192))
-                    data
-                }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
-            cipher.updateAAD(id.toString().toByteArray(Charsets.US_ASCII))
-            val plain = cipher.doFinal(bytes, 12, bytes.size - 12)
+            readProfile(record, id, key)
+        }
+
+    fun delete(id: UUID) = synchronized(lock) { ProfileFiles(directory, id).delete() }
+
+    fun ids(): List<UUID> = synchronized(lock) { committedIds() }
+
+    private fun committedIds(): List<UUID> {
+        val entries =
             try {
-                decode(plain)
-            } finally {
-                plain.fill(0)
+                Files.newDirectoryStream(directory)
+            } catch (_: NoSuchFileException) {
+                return emptyList()
             }
+        return entries.use { files ->
+            files.mapNotNull { recordId(it.fileName.toString().removeSuffix(".bak")) }.distinct()
         }
+    }
 
-    fun delete(id: UUID) =
-        synchronized(lock) {
-            AtomicFile(File(directory, id.toString())).delete()
-        }
-
-    fun ids(): List<UUID> =
-        synchronized(lock) {
-            directory
-                .listFiles()
-                .orEmpty()
-                .mapNotNull {
-                    runCatching { UUID.fromString(it.name.removeSuffix(".bak")) }.getOrNull()
-                }.distinct()
-        }
-
-    private fun keyForWrite(): SecretKey {
-        existingKey()?.let { return it }
-        check(directory.listFiles().isNullOrEmpty()) { "Host profile encryption key is unavailable" }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+    private fun createKey(): SecretKey =
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec
                     .Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -130,7 +125,6 @@ class HostProfileStore(
             )
             generateKey()
         }
-    }
 
     private fun existingKey(): SecretKey? =
         KeyStore.getInstance("AndroidKeyStore").run {
@@ -140,6 +134,85 @@ class HostProfileStore(
 
     private companion object {
         val lock = Any()
+    }
+}
+
+private class ProfileFiles(
+    directory: Path,
+    id: UUID,
+) {
+    private val base = directory.resolve(id.toString())
+    private val backup = directory.resolve("$id.bak")
+    private val pending = directory.resolve("$id.new")
+
+    // Legacy AtomicFile considers the backup authoritative until the backup is removed.
+    fun committedRecord(): Path? =
+        when {
+            backup.isRecord() -> backup
+            base.isRecord() -> base
+            else -> null
+        }
+
+    fun write(
+        record: Path?,
+        iv: ByteArray,
+        ciphertext: ByteArray,
+    ) {
+        FileChannel.open(pending, CREATE, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS).use { channel ->
+            val output = Channels.newOutputStream(channel)
+            output.write(iv)
+            output.write(ciphertext)
+            channel.force(true)
+        }
+        if (record == backup) Files.move(backup, base, ATOMIC_MOVE, REPLACE_EXISTING)
+        Files.move(pending, base, ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    fun delete() {
+        Files.deleteIfExists(pending)
+        Files.deleteIfExists(base)
+        Files.deleteIfExists(backup)
+    }
+}
+
+private fun Path.isRecord(): Boolean {
+    val attributes =
+        try {
+            Files.readAttributes(this, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            return false
+        }
+    if (!attributes.isRegularFile) throw IOException("Host profile record is not a regular file: $fileName")
+    return true
+}
+
+private fun recordId(name: String): UUID? =
+    try {
+        UUID.fromString(name).takeIf { it.toString() == name }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+private fun readProfile(
+    record: Path,
+    id: UUID,
+    key: SecretKey,
+): HostProfile {
+    val bytes =
+        Files.newByteChannel(record, NOFOLLOW_LINKS).use { channel ->
+            require(channel.size() in 28L..(2L * MAX_FIELD + 8192))
+            val data = Channels.newInputStream(channel).readBytes()
+            require(data.size in 28..(2 * MAX_FIELD + 8192))
+            data
+        }
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+    cipher.updateAAD(id.toString().toByteArray(Charsets.US_ASCII))
+    val plain = cipher.doFinal(bytes, 12, bytes.size - 12)
+    try {
+        return decode(plain)
+    } finally {
+        plain.fill(0)
     }
 }
 
