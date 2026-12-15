@@ -75,8 +75,8 @@ class SshKey private constructor(
             val p1 = p.subtract(BigInteger.ONE)
             val q1 = q.subtract(BigInteger.ONE)
             require(
-                p != q && p.isProbablePrime(80) && q.isProbablePrime(80) &&
-                    p.multiply(q) == key.modulus && e > BigInteger.ONE && e.testBit(0) &&
+                p != q && p < key.modulus && q < key.modulus && p.multiply(q) == key.modulus &&
+                    p.isProbablePrime(80) && q.isProbablePrime(80) && e > BigInteger.ONE && e.testBit(0) &&
                     e.multiply(d).mod(p1) == BigInteger.ONE && e.multiply(d).mod(q1) == BigInteger.ONE &&
                     d.mod(p1) == key.primeExponentP && d.mod(q1) == key.primeExponentQ &&
                     q.multiply(key.crtCoefficient).mod(p) == BigInteger.ONE,
