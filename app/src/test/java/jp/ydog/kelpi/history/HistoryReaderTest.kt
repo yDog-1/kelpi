@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.history
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -9,6 +10,8 @@ import java.nio.file.Files
 
 class HistoryReaderTest {
     @get:Rule val tmp = TemporaryFolder()
+
+    private fun reader(vararg roots: String) = HistoryReader("host-a", TrustedHistoryBase(tmp.root.toPath()), roots.toList())
 
     private fun write(
         path: java.nio.file.Path,
@@ -28,7 +31,7 @@ class HistoryReaderTest {
         val root = tmp.newFolder("history").toPath()
         write(root.resolve("live.jsonl"), fixture("same", "synthetic live message"))
         write(root.resolve("ended.jsonl"), fixture("same", "synthetic ended message"))
-        val reader = HistoryReader("host-a", listOf(root))
+        val reader = reader("history")
         val result = reader.browse()
         assertTrue(result.rejected.isEmpty())
         assertEquals(listOf("ended.jsonl", "live.jsonl"), result.conversations.map { it.id.file })
@@ -60,7 +63,7 @@ class HistoryReaderTest {
         write(root.resolve("bad.jsonl"), "not json\n")
         write(root.resolve("large.jsonl"), "x".repeat(4 * 1024 * 1024 + 1))
         write(root.resolve("ambiguous.jsonl"), fixture("one", "hidden").replace("\"id\":\"one\"", "\"id\":\"one\",\"\\u0069d\":\"two\""))
-        val result = HistoryReader("host", listOf(root)).browse()
+        val result = reader("history").browse()
         assertEquals(listOf("ok"), result.conversations.map { it.id.sessionId })
         assertEquals(4, result.rejected.size)
     }
@@ -73,7 +76,7 @@ class HistoryReaderTest {
                 """{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"secret"},{"type":"text","text":"answer"}]}}
 """,
         )
-        val reader = HistoryReader("host", listOf(root))
+        val reader = reader("history")
         assertEquals(
             "answer",
             reader
@@ -87,15 +90,58 @@ class HistoryReaderTest {
         assertTrue(reader.search("secret").conversations.isEmpty())
     }
 
-    @Test fun `symlink files and roots cannot expose outside content`() {
-        val root = tmp.newFolder("history").toPath()
-        val outside = tmp.newFolder("outside").toPath()
+    @Test fun `browse reads a nested root but refuses links in root paths and file names`() {
+        val base = tmp.newFolder("private").toPath().toRealPath()
+        val root = Files.createDirectories(base.resolve("nested/history"))
+        val outside = tmp.newFolder("outside", "history").toPath()
+        val valid = root.resolve("ok.jsonl")
+        write(valid, fixture("visible", "inside"))
         write(outside.resolve("secret.jsonl"), fixture("secret", "outside"))
-        Files.createSymbolicLink(root.resolve("link.jsonl"), outside.resolve("secret.jsonl"))
-        val link = tmp.root.toPath().resolve("linked-root")
-        Files.createSymbolicLink(link, outside)
-        val result = HistoryReader("host", listOf(root, link)).browse()
-        assertTrue(result.conversations.isEmpty())
-        assertEquals(2, result.rejected.size)
+        Files.createSymbolicLink(root.resolve("outside.jsonl"), outside.resolve("secret.jsonl"))
+        Files.createSymbolicLink(root.resolve("inside.jsonl"), valid.fileName)
+        Files.createSymbolicLink(base.resolve("outside-parent"), outside.parent)
+        Files.createSymbolicLink(base.resolve("inside-root"), root)
+
+        val result =
+            HistoryReader(
+                "host",
+                TrustedHistoryBase(base),
+                listOf("nested/history", "outside-parent/history", "inside-root"),
+            ).browse()
+        assertEquals(ConversationId("host", root, "ok.jsonl", "visible"), result.conversations.single().id)
+        assertEquals(Files.size(valid), result.bytesRead)
+        assertEquals(
+            setOf(
+                "$root/outside.jsonl",
+                "$root/inside.jsonl",
+                "$base/outside-parent/history",
+                "$base/inside-root",
+            ),
+            result.rejected.map { it.substringBefore(": ") }.toSet(),
+        )
+        assertEquals(4, result.rejected.size)
+    }
+
+    @Test fun `canonical aliases of the trusted base preserve conversation identity`() {
+        val base = tmp.newFolder("private").toPath()
+        val root = Files.createDirectory(base.resolve("history"))
+        val alias = Files.createSymbolicLink(tmp.root.toPath().resolve("alias"), base)
+        write(root.resolve("ok.jsonl"), fixture("same", "inside"))
+
+        val result = HistoryReader("host", TrustedHistoryBase(alias), listOf("history")).browse()
+        assertTrue(result.rejected.isEmpty())
+        assertEquals(ConversationId("host", root.toRealPath(), "ok.jsonl", "same"), result.conversations.single().id)
+    }
+
+    @Test fun `root requests reject absolute paths and ambiguous child paths`() {
+        val absolute =
+            tmp.root
+                .toPath()
+                .resolve("history")
+                .toString()
+        for (path in listOf(absolute, "", ".", "..", "../outside", "nested/../history", "./history", "nested//history", "history/")) {
+            assertThrows(path, IllegalArgumentException::class.java) { reader(path) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { reader("history", "history") }
     }
 }

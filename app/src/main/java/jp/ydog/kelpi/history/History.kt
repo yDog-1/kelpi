@@ -40,24 +40,36 @@ data class HistoryResult(
 )
 
 /** A bounded, read-only scan of direct JSONL children of explicitly configured roots. */
-class HistoryReader(
+class HistoryReader internal constructor(
     private val host: String,
-    private val roots: List<Path>,
+    private val base: TrustedHistoryBase,
+    roots: List<String>,
 ) {
+    private val roots: List<Path>
+
     init {
-        require(host.isNotBlank() && roots.isNotEmpty() && roots.size <= 16)
-        require(roots.all { it.isAbsolute && it.normalize() == it })
-        require(roots.distinct().size == roots.size)
+        require(host.isNotBlank() && roots.size in 1..16)
+        this.roots = roots.map(::relativeRoot)
+        require(this.roots.distinct().size == this.roots.size)
+    }
+
+    private fun relativeRoot(root: String): Path {
+        val segments = root.split('/', limit = MAX_ROOT_DEPTH + 1)
+        require(segments.size <= MAX_ROOT_DEPTH && segments.none { it.isEmpty() || it == "." || it == ".." })
+        return base.path.fileSystem.getPath(root).also {
+            require(it.root == null && it.nameCount == segments.size && it.toString() == root)
+        }
     }
 
     fun browse(): HistoryResult {
         val conversations = mutableListOf<Conversation>()
         val rejected = mutableListOf<String>()
         var bytesRead = 0L
-        for (root in roots) {
+        for (relativeRoot in roots) {
             if (bytesRead > MAX_TOTAL_BYTES) break
+            val root = base.path.resolve(relativeRoot)
             try {
-                withRoot(root) { dir ->
+                withRoot(relativeRoot) { dir ->
                     var count = 0
                     for (entry in dir) {
                         if (bytesRead > MAX_TOTAL_BYTES) break
@@ -65,10 +77,10 @@ class HistoryReader(
                             rejected.add("$root: entry limit")
                             break
                         }
-                        val name = entry.fileName.toString()
+                        val relative = entry.fileName
+                        val name = relative.toString()
                         if (!name.endsWith(".jsonl")) continue
                         try {
-                            val relative = root.fileSystem.getPath(name)
                             val attrs = dir.getFileAttributeView(relative, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
                             require(attrs.readAttributes().isRegularFile)
                             val bytes =
@@ -209,27 +221,24 @@ class HistoryReader(
         root: Path,
         action: (SecureDirectoryStream<Path>) -> Unit,
     ) {
-        val opened = mutableListOf<SecureDirectoryStream<Path>>()
-        try {
-            val initial = Files.newDirectoryStream(root.root)
-            val first =
-                initial as? SecureDirectoryStream<Path> ?: run {
-                    initial.close()
-                    error("secure directory streams unavailable")
-                }
-            opened.add(first)
-            var current = first
-            for (component in root) {
-                current = current.newDirectoryStream(component, LinkOption.NOFOLLOW_LINKS)
-                opened.add(current)
+        fun descend(
+            dir: SecureDirectoryStream<Path>,
+            index: Int,
+        ) {
+            if (index == root.nameCount) {
+                action(dir)
+            } else {
+                dir.newDirectoryStream(root.getName(index), LinkOption.NOFOLLOW_LINKS).use { descend(it, index + 1) }
             }
-            action(current)
-        } finally {
-            opened.asReversed().forEach { it.close() }
+        }
+        Files.newDirectoryStream(base.path).use { dir ->
+            check(dir is SecureDirectoryStream<Path>) { "secure directory streams unavailable" }
+            descend(dir, 0)
         }
     }
 
     companion object {
+        private const val MAX_ROOT_DEPTH = 32
         private const val MAX_ENTRIES = 4096
         private const val MAX_TOTAL_BYTES = 16L * 1024 * 1024
         private const val MAX_FILE_BYTES = 4 * 1024 * 1024
