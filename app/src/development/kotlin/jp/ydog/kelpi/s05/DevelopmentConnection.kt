@@ -33,7 +33,7 @@ import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.kelpi.chat.ChatScreen
 import jp.ydog.kelpi.pi.PiSessionClient
-import jp.ydog.kelpi.pi.discoverPiSession
+import jp.ydog.kelpi.pi.discoverPiAttachment
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.RequestId
@@ -185,21 +185,26 @@ class FixtureHost(
                 .filter { it.state == "live" }
                 .map { TerminalTarget(TerminalId(it.address)) }
         val openBridge = suspend { SshExecTransport.open(ssh("kelpi-s05-pi")) }
-        val live =
+        val attachment =
             structuredTarget?.takeIf { it in targets }?.let { target ->
                 val details = TerminalGetRpc.get(core, target.id.value)
                 val pid = (details.pid as? OptionalNullable.Value)?.value
                 val identity =
                     try {
-                        withTimeoutOrNull(5_000) { discoverPiSession(target, openBridge) }
+                        withTimeoutOrNull(5_000) { discoverPiAttachment(target, openBridge) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         null
                     }
-                identity?.takeIf { details.state == "live" && pid == it.process.pid.toUInt() }
+                identity?.takeIf {
+                    details.state == "live" && pid ==
+                        it.session.process.pid
+                            .toUInt()
+                }
             }
-        val pi = live?.let { PiSessionClient(it, scope, openBridge) }
+        val live = attachment?.session
+        val pi = attachment?.let { PiSessionClient(it, scope, openBridge) }
         return FixtureSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi, scope)
     }
 }

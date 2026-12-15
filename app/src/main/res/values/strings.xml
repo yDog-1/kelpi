@@ -15,7 +15,7 @@
     <string name="chat_awaiting">Sent. Waiting for response…</string>
     <string name="chat_unknown">Send outcome unknown. It may have been received; it will not be resent automatically.</string>
     <string name="chat_failed">Send failed.</string>
-    <string name="chat_stale">Session changed. Refresh before sending again.</string>
+    <string name="chat_stale">Session changed. Your message was not sent.</string>
     <string name="chat_receiving">Receiving…</string>
     <string name="chat_interrupted">Response interrupted.</string>
     <string name="chat_complete">Response finished</string>

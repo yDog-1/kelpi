@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -61,6 +62,7 @@ function owns(message: unknown, run: Binding & { prompt: string }): boolean {
 export default function (pi: ExtensionAPI) {
   let server: Server | undefined;
   let run: Run | undefined;
+  let attach: { identity: Identity; permit: string } | undefined;
   let subscriber: Socket | undefined;
   const requestIds = new Set<string>();
   const tokens = new Set<string>();
@@ -110,7 +112,14 @@ export default function (pi: ExtensionAPI) {
           return send(socket, { kind: "error", error: "invalid input" }, true);
         }
         if (!record(request)) return send(socket, { kind: "error", error: "invalid input" }, true);
-        if (request.op === "identity") return send(socket, { kind: "identity", identity: identity(ctx) }, true);
+        if (request.op === "identity") {
+          const current = identity(ctx);
+          if (!ctx.isIdle() || (run && run.phase !== "settled")) {
+            return send(socket, { kind: "identity", identity: current }, true);
+          }
+          if (!attach || !matches(attach.identity, current)) attach = { identity: current, permit: randomUUID() };
+          return send(socket, { kind: "identity", identity: current, attachPermit: attach.permit }, true);
+        }
         if (request.op === "status") {
           if (request.version !== version || run?.phase !== "settled" ||
               request.requestId !== run.requestId || request.token !== run.token) {
@@ -130,11 +139,21 @@ export default function (pi: ExtensionAPI) {
         }
         const expected = identity(ctx);
         if (!matches(request.expected, expected)) return send(socket, { kind: "error", error: "stale identity" }, true);
-        if (!ctx.isIdle() || requestIds.has(request.requestId) || tokens.has(request.token) || (run
-          ? run.phase !== "settled" || request.priorToken !== run.token || !matches(run.settledIdentity, expected)
-          : request.priorToken !== null)) {
+        if (!ctx.isIdle() || requestIds.has(request.requestId) || tokens.has(request.token) || (run && run.phase !== "settled")) {
           return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
         }
+        if (request.priorToken === null && request.attachPermit !== undefined) {
+          if (!attach || request.attachPermit !== attach.permit || !matches(attach.identity, expected)) {
+            return send(socket, { kind: "error", error: "stale attachment" }, true);
+          }
+        } else if (request.attachPermit === undefined && typeof request.priorToken === "string" && uuid.test(request.priorToken)) {
+          if (!run || request.priorToken !== run.token || !matches(run.settledIdentity, expected)) {
+            return send(socket, { kind: "error", error: "stale attachment" }, true);
+          }
+        } else if (run || request.priorToken !== null || request.attachPermit !== undefined) {
+          return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
+        }
+        attach = undefined;
         requestIds.add(request.requestId);
         tokens.add(request.token);
         run = { requestId: request.requestId, token: request.token, phase: "pending", prompt: request.text, expected };

@@ -35,12 +35,12 @@ class PiSessionClientTest {
         val sent = mutableListOf<String>()
         assertEquals(
             session,
-            runBlocking { discoverPiSession(session.terminal) { ScriptedTransport(sent, identity) } },
+            runBlocking { discoverPiAttachment(session.terminal) { ScriptedTransport(sent, identity) }.session },
         )
         assertEquals(listOf("""{"op":"identity"}""" + "\n"), sent)
         for (invalid in listOf(identity + identity, identity.trimEnd(), identity.replace("42", "\"42\""))) {
             assertThrows(IllegalStateException::class.java) {
-                runBlocking { discoverPiSession(session.terminal) { ScriptedTransport(sent, invalid) } }
+                runBlocking { discoverPiAttachment(session.terminal) { ScriptedTransport(sent, invalid) } }
             }
         }
     }
@@ -229,23 +229,60 @@ class PiSessionClientTest {
         }
 
     @Test
-    fun staleBridgeRejectionClearsRunAndAllowsNewAttempt() =
+    fun staleSendRefreshesWithoutWritingUntilAnotherSend() =
         runBlocking {
             val sent = mutableListOf<String>()
             val client =
                 client(
                     sent,
                     listOf(
-                        """{"kind":"error","error":"stale identity"}
-""",
-                        """{"kind":"accepted","requestId":"r1"}
-{"kind":"settled","requestId":"r1","text":"ok"}
+                        staleIdentity,
+                        attachment(currentIdentity),
+                        """{"kind":"accepted","requestId":"r2"}
+{"kind":"settled","requestId":"r2","text":"ok"}
 """,
                     ),
                 )
             assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
             assertEquals(null, client.currentRun.value)
-            assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
+            val refreshed = session.copy(leaf = BranchLeafId("advanced"))
+            assertEquals(
+                refreshed,
+                client.sessions.value
+                    .single()
+                    .chat,
+            )
+            assertEquals(SendOutcome.Stale, client.send(session, RequestId("old-cursor"), "prompt"))
+            assertEquals(2, sent.size)
+            assertTrue(sent.first().contains("\"op\":\"prompt-v4\""))
+            assertEquals("""{"op":"identity"}""" + "\n", sent.last())
+            assertEquals(SendOutcome.Accepted, client.send(refreshed, RequestId("r2"), "prompt"))
+            assertTrue(sent.last().contains("\"attachPermit\":\"$permit\""))
+        }
+
+    @Test
+    fun staleSendDoesNotAdoptDifferentStableTargetOrUnavailablePermit() =
+        runBlocking {
+            val changes =
+                listOf(
+                    attachment(currentIdentity.replace("42", "43")),
+                    attachment(currentIdentity.replace("100", "101")),
+                    attachment(currentIdentity.replace("\"pi\"", "\"other\"")),
+                    """{"kind":"identity","identity":$currentIdentity}""" + "\n",
+                )
+            for (changed in changes) {
+                val sent = mutableListOf<String>()
+                val client = client(sent, listOf(staleIdentity, changed))
+                assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
+                assertEquals(
+                    session,
+                    client.sessions.value
+                        .single()
+                        .chat,
+                )
+                assertEquals(2, sent.size)
+                assertEquals("""{"op":"identity"}""" + "\n", sent.last())
+            }
         }
 
     @Test
@@ -458,6 +495,10 @@ class PiSessionClientTest {
         }
 
     private val currentIdentity = """{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"advanced"}"""
+    private val permit = "12345678-1234-4123-8123-123456789abc"
+    private val staleIdentity = """{"kind":"error","error":"stale identity"}""" + "\n"
+
+    private fun attachment(identity: String) = """{"kind":"identity","identity":$identity,"attachPermit":"$permit"}""" + "\n"
 
     private fun status(
         text: String,

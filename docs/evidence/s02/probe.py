@@ -70,7 +70,8 @@ class Model(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", required=True, help="compiled JVM runner command")
-    parser.add_argument("--mode", choices=("complete", "lost-ack", "midstream", "mismatch", "collision", "mutation"), default="complete")
+    parser.add_argument("--mode", choices=("complete", "lost-ack", "midstream", "mismatch", "collision", "mutation",
+                                           "reattach", "peer-moved"), default="complete")
     args = parser.parse_args()
     if not __debug__:
         raise SystemExit("Run without Python optimization")
@@ -328,6 +329,22 @@ def main():
                 assert request({**status_query, "token": str(uuid.uuid4())})["kind"] == "error"
                 observe(RESPONSE.encode())
                 (root / "settled").touch()
+                if args.mode == "peer-moved":
+                    wait_for(lambda: (root / "first-confirmed").exists(), "first confirmed reply")
+                    hc("send", terminal, PROMPT)
+                    wait_for(lambda: completed_turns(2), "peer's reply")
+                    wait_for(lambda: request(status_query).get("error") == "stale settled run", "peer moved Pi's branch")
+                    (root / "peer-finished").touch()
+
+                    def stale_refused():
+                        if process.poll() is not None:
+                            raise RuntimeError("adapter exited before stale rejection: " + process.stdout.read())
+                        return (root / "stale-refused").exists()
+
+                    wait_for(stale_refused, "stale rejection and read-only refresh")
+                    assert model.calls == 2
+                    assert sum(entry.get("customType") == "kelpi-s02-prompt" for entry in session_entries()) == 1
+                    (root / "send-again").touch()
                 if args.mode == "mismatch":
                     wait_for(lambda: (root / "faults-checked").exists(), "adapter rejected invalid replies")
                     hc("send", terminal, "/s02-branch a1b2c3d4")
@@ -345,9 +362,24 @@ def main():
                 assert (after["pid"], after["startTicks"], after["sessionId"]) == (pid, start, session)
                 entries = session_entries()
                 prompts = [entry for entry in entries if entry.get("customType") == "kelpi-s02-prompt"]
-                assert len(prompts) == 1 and prompts[0]["details"]["token"] == status_query["token"]
-                assert model.calls == 1
-                print(f"PASS {args.mode}: observer saw response; original Pi identity unchanged; one prompt and one model call")
+                expected_prompts = 2 if args.mode in ("reattach", "peer-moved") else 1
+                expected_calls = expected_prompts + (args.mode == "peer-moved")
+                assert len(prompts) == expected_prompts and prompts[0]["details"]["token"] == status_query["token"]
+                assert len({entry["details"]["token"] for entry in prompts}) == expected_prompts
+                assert model.calls == expected_calls and completed_turns(expected_calls)
+                if args.mode == "reattach":
+                    new_attach = request({"op": "identity"})
+                    attempt = {"op": "prompt-v4", "version": 4, "requestId": "refusal-check",
+                               "token": str(uuid.uuid4()), "priorToken": None, "text": PROMPT, "expected": after}
+                    assert request(attempt)["kind"] == "error"
+                    assert request({**attempt, "attachPermit": str(uuid.uuid4())})["kind"] == "error"
+                    assert request({**attempt, "attachPermit": new_attach["attachPermit"],
+                                    "requestId": "explicit-follow-up"})["kind"] == "error"
+                    assert request({**attempt, "attachPermit": new_attach["attachPermit"],
+                                    "token": prompts[-1]["details"]["token"]})["kind"] == "error"
+                    assert model.calls == expected_calls and session_entries() == entries
+                print(f"PASS {args.mode}: original Pi and observer remained live; {expected_prompts} bridge prompts, "
+                      f"{expected_calls} model calls")
             finally:
                 if process.poll() is None:
                     process.kill()

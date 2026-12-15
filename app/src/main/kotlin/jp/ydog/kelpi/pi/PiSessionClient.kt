@@ -87,9 +87,16 @@ class PiSshEndpoint(
 class PiSessionClient internal constructor(
     private val expected: LiveSession,
     private val scope: CoroutineScope,
+    initialPermit: String? = null,
     private val open: suspend () -> ByteStreamTransport,
 ) : SessionClient {
-    constructor(endpoint: PiSshEndpoint, scope: CoroutineScope) : this(endpoint.session, scope, endpoint::open)
+    constructor(endpoint: PiSshEndpoint, scope: CoroutineScope) : this(endpoint.session, scope, open = endpoint::open)
+
+    internal constructor(
+        attachment: PiAttachment,
+        scope: CoroutineScope,
+        open: suspend () -> ByteStreamTransport,
+    ) : this(attachment.session, scope, attachment.permit, open)
 
     private val lock = Mutex()
     private val sessionState = MutableStateFlow(listOf(SessionOption(expected.terminal, expected)))
@@ -100,6 +107,7 @@ class PiSessionClient internal constructor(
     private var submission: Submission? = null
     private var cursor = expected
     private var predecessor: String? = null
+    private var attachPermit = initialPermit
 
     override suspend fun send(
         session: LiveSession,
@@ -121,6 +129,7 @@ class PiSessionClient internal constructor(
                     put("text", text)
                     put("expected", identity(session))
                     put("priorToken", predecessor?.let(::JsonPrimitive) ?: JsonNull)
+                    attachPermit?.let { put("attachPermit", it) }
                 }
             if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
             submission = pending
@@ -128,6 +137,7 @@ class PiSessionClient internal constructor(
             worker =
                 scope.launch {
                     var receipt: Settlement? = null
+                    var refreshed: PiAttachment? = null
                     var terminalEvent = false
                     var rejection: SendOutcome? = null
                     try {
@@ -162,7 +172,7 @@ class PiSessionClient internal constructor(
                                     terminalEvent = true
                                     terminalRejection =
                                         when (error) {
-                                            "stale identity" -> SendOutcome.Stale
+                                            "stale identity", "stale attachment" -> SendOutcome.Stale
                                             "invalid input", "input too large", "busy, stale or duplicate" -> SendOutcome.Rejected(error)
                                             else -> null
                                         }
@@ -171,6 +181,7 @@ class PiSessionClient internal constructor(
                             }
                         }
                         rejection = terminalRejection
+                        if (rejection == SendOutcome.Stale) refreshed = refreshAttachment(session)
                     } catch (e: CancellationException) {
                         receipt = null
                         throw e
@@ -188,6 +199,11 @@ class PiSessionClient internal constructor(
                                 val settled = receipt
                                 when {
                                     rejected != null -> {
+                                        refreshed?.let {
+                                            predecessor = null
+                                            attachPermit = it.permit
+                                            publishCursor(it.session)
+                                        }
                                         runState.value = null
                                         result.complete(rejected)
                                     }
@@ -235,24 +251,45 @@ class PiSessionClient internal constructor(
             null
         }
 
+    private suspend fun refreshAttachment(session: LiveSession): PiAttachment? =
+        try {
+            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, open) }?.takeIf {
+                it.permit != null && it.session.copy(leaf = session.leaf) == session
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
     private fun settle(
         session: LiveSession,
         request: RequestId,
         pending: Submission,
         receipt: Settlement,
     ) {
-        cursor = session.copy(leaf = receipt.leaf)
         predecessor = pending.token
+        attachPermit = null
         runState.value = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
-        sessionState.value = listOf(SessionOption(cursor.terminal, cursor))
+        publishCursor(session.copy(leaf = receipt.leaf))
+    }
+
+    private fun publishCursor(session: LiveSession) {
+        cursor = session
+        sessionState.value = listOf(SessionOption(session.terminal, session))
     }
 }
 
-internal suspend fun discoverPiSession(
+internal data class PiAttachment(
+    val session: LiveSession,
+    val permit: String?,
+)
+
+internal suspend fun discoverPiAttachment(
     terminal: TerminalTarget,
     open: suspend () -> ByteStreamTransport,
-): LiveSession {
-    var discovered: LiveSession? = null
+): PiAttachment {
+    var discovered: PiAttachment? = null
     exchange(open, """{"op":"identity"}""".plus("\n").encodeToByteArray()) { record ->
         check(discovered == null && record.string("kind") == "identity")
         val fields = record["identity"] as? JsonObject ?: error("missing identity")
@@ -263,7 +300,13 @@ internal suspend fun discoverPiSession(
         val leafId = if (fields["leafId"] == JsonNull) null else fields.string("leafId")
         check(pid > 0 && startTicks.isNotEmpty() && startTicks.all { it in '0'..'9' })
         check(sessionId.isNotEmpty() && leafId != "")
-        discovered = LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId))
+        val permit = if ("attachPermit" in record) record.string("attachPermit") else null
+        check(permit == null || UUID.fromString(permit).toString() == permit)
+        discovered =
+            PiAttachment(
+                LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId)),
+                permit,
+            )
     }
     return checkNotNull(discovered)
 }
