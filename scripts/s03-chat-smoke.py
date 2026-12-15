@@ -6,6 +6,7 @@ Usage: python3 scripts/s03-chat-smoke.py /path/to/adb SERVER_PORT emulator-NNNN 
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from uuid import uuid4
 
@@ -18,6 +19,9 @@ if not re.fullmatch(r'[0-9]{1,5}', port) or not 1 <= int(port) <= 65535 or int(p
     sys.exit('Specify a private local ADB server port other than 5037.')
 base = [adb, '-H', '127.0.0.1', '-P', str(int(port)), '-s', serial]
 package = 'jp.ydog.kelpi'
+editor = 'android.widget.EditText'
+rejected = 'Debug rejection'
+stale = 'Session changed. Refresh before sending again.'
 dump = f'/data/local/tmp/kelpi-s03-{uuid4().hex}.xml'
 
 
@@ -27,33 +31,80 @@ def run(*args):
 
 def tree():
     run('shell', 'uiautomator', 'dump', dump)
-    return ET.fromstring(run('shell', 'cat', dump))
+    root = ET.fromstring(run('shell', 'cat', dump))
+    packages = {node.get('package') for node in root.iter('node')}
+    assert package in packages, f'Expected Kelpi in foreground, found {sorted(packages)}'
+    return root
 
 
-def find(key, value):
-    root = tree()
-    nodes = [n for n in root.iter('node') if n.get(key) == value]
-    if not nodes:
-        raise AssertionError(f'{key}={value!r} not found; visible: {[n.get("text") for n in root.iter("node") if n.get("text")]}')
-    return nodes[0]
+def bounds(node):
+    return tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
 
 
-def tap(key, value):
-    node = find(key, value)
-    x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds')))
+def scroll_chat(root):
+    viewport = root.find('.//node[@class="android.widget.ScrollView"][@scrollable="true"]')
+    if viewport is None:
+        return
+    left, top, right, bottom = bounds(viewport)
+    x = str(left + (right - left) // 25)
+    quarter = (bottom - top) // 4
+    run('shell', 'input', 'swipe', x, str(bottom - quarter), x, str(top + quarter), '300')
+
+
+def find(key, value, *, reveal=False, button_enabled=None, **attributes):
+    deadline = time.monotonic() + 10
+    while True:
+        root = tree()
+        parents = {child: parent for parent in root.iter('node') for child in parent}
+        for node in root.iter('node'):
+            if node.get(key) != value or any(node.get(k) != v for k, v in attributes.items()):
+                continue
+            if button_enabled is None:
+                return node
+            button = parents[node]
+            if button.get('clickable') == 'true' and button.get('enabled') == button_enabled:
+                return button
+        if time.monotonic() >= deadline:
+            visible = [(n.get('text'), n.get('bounds')) for n in root.iter('node') if n.get('text')]
+            raise AssertionError(f'{key}={value!r}, {attributes}, button enabled={button_enabled} not found; visible: {visible}')
+        if reveal:
+            scroll_chat(root)
+            reveal = False
+
+
+def tap(key, value, **options):
+    x1, y1, x2, y2 = bounds(find(key, value, **options))
     run('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
+def tap_send(*, enabled='true'):
+    tap('text', 'Send', reveal=True, button_enabled=enabled)
+
+
+def ime_visible():
+    windows = run('shell', 'dumpsys', 'window', 'displays')
+    return bool(re.search(r'^\s*InsetsSource .* type=ime .* visible=true\b', windows, re.M))
+
+
 def text(value):
-    tap('class', 'android.widget.EditText')
+    tap('class', editor, reveal=True)
+    find('class', editor, focused='true')
     run('shell', 'input', 'keycombination', 'KEYCODE_CTRL_LEFT', 'KEYCODE_A')
-    run('shell', 'input', 'text', value)
-    run('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    if value:
+        run('shell', 'input', 'text', value)
+    else:
+        run('shell', 'input', 'keyevent', 'KEYCODE_DEL')
+    expect_draft(value)
+    if ime_visible():
+        run('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        deadline = time.monotonic() + 5
+        while ime_visible():
+            assert time.monotonic() < deadline, 'Keyboard did not close'
+            time.sleep(0.1)
 
 
 def expect_draft(expected):
-    actual = find('class', 'android.widget.EditText').get('text')
-    assert actual == expected, f'Expected draft {expected!r}, got {actual!r}'
+    find('class', editor, reveal=True, text=expected)
 
 
 def absent(value):
@@ -69,7 +120,7 @@ def smoke():
     tap('text', 'debug:chat')
     tap('text', 'Hold')
     text('hello')
-    tap('text', 'Send')
+    tap_send()
     find('text', 'Sending…')
     tap('text', 'Release')
     find('text', 'Receiving…')
@@ -85,29 +136,43 @@ def smoke():
 
     tap('text', 'Reject')
     text('reject-me')
-    tap('text', 'Send')
-    find('text', 'Debug rejection')
+    tap_send()
+    find('text', rejected)
     expect_draft('reject-me')
 
     tap('text', 'Stale')
     text('stale-prompt')
-    tap('text', 'Send')
-    find('text', 'Session changed. Refresh before sending again.')
+    tap_send()
+    find('text', stale)
     expect_draft('stale-prompt')
 
     tap('text', 'Reject')
     tap('text', 'Hold')
     text('first-draft')
-    tap('text', 'Send')
+    tap_send()
     find('text', 'Sending…')
     text('new-draft')
     tap('text', 'Release')
-    find('text', 'Debug rejection')
+    find('text', rejected)
     expect_draft('new-draft')
+
+    for outcome, message in (('Reject', rejected), ('Stale', stale)):
+        tap('text', outcome)
+        tap('text', 'Hold')
+        text('draft-to-clear')
+        tap_send()
+        find('text', 'Sending…')
+        text('edited')
+        text('')
+        find('text', 'Sending…')
+        tap('text', 'Release')
+        find('text', message)
+        expect_draft('')
+        print(f'PASS blank edited draft survives {outcome.lower()}', flush=True)
 
     tap('text', 'Unknown')
     text('unconfirmed-prompt')
-    tap('text', 'Send')
+    tap_send()
     unknown = 'Send outcome unknown. It may have been received; it will not be resent automatically.'
     find('text', unknown)
     tap('text', 'debug:other')
@@ -116,7 +181,7 @@ def smoke():
     find('text', unknown)
     expect_draft('')
     tap('text', 'Hold')
-    tap('text', 'Send')
+    tap_send(enabled='false')
     find('text', unknown)
     tap('text', 'Release')
     tap('text', 'Interrupt')

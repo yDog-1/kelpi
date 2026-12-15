@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +59,7 @@ class ChatDriverActivity : ComponentActivity() {
             var outcome by remember { mutableStateOf("Accepted") }
             var terminalOpened by remember { mutableStateOf(false) }
             MaterialTheme {
-                Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().systemBarsPadding()) {
                     Text("Fake send outcome: $outcome")
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         Button(onClick = {
