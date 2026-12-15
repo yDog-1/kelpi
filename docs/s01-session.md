@@ -6,4 +6,22 @@ The app owns the types in `jp.ydog.kelpi.session`. Passing herdr-kt and Pi proto
 
 `FakeSessionClient` in the debug source set is the shared deterministic fixture for S03 tests and previews. Tests or previews supply session options, select the next send outcome, and update the current run. Reconnect does not change or replay submitted inputs. The fixture does not simulate SSH or a Pi bridge. Dialogs and other unproven structured operations are intentionally absent.
 
-Run `scripts/publish-herdr-kt.sh /path/to/herdr-kt` in the development shell before building. It archives the A01 commit and publishes its Maven metadata and AAR to `.herdr-maven`. The directory is local and ignored. Gradle verifies the source pin marker and publication digest before resolving it. The script refuses to replace an unrecognized directory. Run `./gradlew :app:verifyAndroidArtifact :app:assembleDebug :app:testDebugUnitTest ktlintCheck` to check artifact selection, build, tests, and style. Gradle's snapshot warning refers to the local publication. The Git commit used to create it is the source pin.
+Run `scripts/publish-herdr-kt.sh /path/to/herdr-kt` in the development shell before building. It archives the A01 commit and publishes its Maven metadata and AAR to `.herdr-maven`. The directory is local and ignored. Gradle verifies the source pin marker and publication digest before resolving it. Concurrent runs reuse the first valid publication. If validation fails, stop any builds and publishers, move `.herdr-maven` aside, and publish again.
+
+Run `./gradlew :app:verifyAndroidArtifact :app:assembleDebug :app:testDebugUnitTest ktlintCheck` to check artifact selection, build, tests, and style. Gradle's snapshot warning refers to the local publication. The Git commit used to create it is the source pin.
+
+To check concurrent first publication, run both publishers in one fresh scratch checkout in the development shell. Both must succeed, and Gradle must accept the resulting repository.
+
+```bash
+(
+    set -e
+    test ! -e .herdr-maven && test ! -L .herdr-maven || exit 1
+    scripts/publish-herdr-kt.sh /path/to/herdr-kt & first=$!
+    scripts/publish-herdr-kt.sh /path/to/herdr-kt & second=$!
+    status=0
+    wait "$first" || status=1
+    wait "$second" || status=1
+    test "$status" -eq 0
+    ./gradlew :app:verifyAndroidArtifact
+)
+```

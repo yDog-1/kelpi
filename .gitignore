@@ -38,3 +38,4 @@ google-services.json
 /.pre-commit-config.yaml
 
 .herdr-maven/
+/.herdr-publish.*
