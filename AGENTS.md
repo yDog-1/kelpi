@@ -26,6 +26,8 @@ The SDK publish needs the same Android SDK and JDK as the app and may download d
 | Build a debug APK | `./gradlew :app:assembleDebug` |
 | Evaluate all four Nix systems without building | `nix flake check --all-systems --no-build` |
 
+The optional [terminal development build](docs/evidence/s04-view/README.md) uses a separately bootstrapped renderer. Ordinary app builds do not need it or an NDK.
+
 The pre-commit hook checks Nix formatting when `flake.nix` changes. It also checks Kotlin style and runs the local unit tests. The tests run once per commit, without filenames or an Android device. If you use a custom Git hooks path, run the checks above directly.
 
 On `aarch64-linux` without a working Android toolchain, use `SKIP=gradle git commit` to run the Nix hook without the Gradle checks.

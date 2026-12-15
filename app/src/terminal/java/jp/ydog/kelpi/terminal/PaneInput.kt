@@ -1,4 +1,4 @@
-package jp.ydog.kelpi.s04view
+package jp.ydog.kelpi.terminal
 
 import kotlinx.coroutines.channels.Channel
 

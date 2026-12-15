@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.s04view
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
@@ -31,7 +32,11 @@ import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
+import jp.ydog.kelpi.terminal.Grid
+import jp.ydog.kelpi.terminal.PaneAttachment
+import jp.ydog.kelpi.terminal.TerminalPane
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
@@ -49,6 +54,7 @@ class ProbeActivity : ComponentActivity() {
                 var compact by remember { mutableStateOf(false) }
                 var keyboard by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
+                    verifyPaneThreadOwnership()
                     try {
                         val host = "127.0.0.1"
                         val port = required("port").toInt()
@@ -116,4 +122,28 @@ class ProbeActivity : ComponentActivity() {
     }
 
     private fun required(name: String): String = requireNotNull(intent.getStringExtra(name)) { "Missing $name" }
+}
+
+private suspend fun verifyPaneThreadOwnership() {
+    val grid = Grid(20u, 10u)
+    val pane = PaneAttachment(grid)
+    try {
+        withContext(Dispatchers.Default) {
+            check(runCatching { PaneAttachment(grid) }.exceptionOrNull() is IllegalStateException)
+            check(runCatching { pane.output(byteArrayOf(65)) }.exceptionOrNull() is IllegalStateException)
+            check(runCatching { pane.remoteResize(21u, 11u) }.exceptionOrNull() is IllegalStateException)
+            check(runCatching { pane.resizeViewport(Grid(22u, 12u)) }.exceptionOrNull() is IllegalStateException)
+            check(runCatching { pane.dispose() }.exceptionOrNull() is IllegalStateException)
+        }
+        check(pane.renderGrid == grid)
+        pane.remoteResize(21u, 11u)
+        check(pane.renderGrid == Grid(21u, 11u))
+    } finally {
+        pane.dispose()
+    }
+    pane.output(byteArrayOf(65))
+    pane.remoteResize(30u, 15u)
+    pane.dispose()
+    check(pane.renderGrid == Grid(21u, 11u))
+    Log.i("S04Verifier", "PASS Android main-thread ownership and disposed renderer")
 }

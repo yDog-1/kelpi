@@ -1,0 +1,52 @@
+S04 integrated replay, private API 36 x86_64 Android emulator
+
+Base: origin/main 02953b8939471d34cac2f05d185ab6fe8334b0e1, including S02 and #29.
+ConnectBot source: e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07
+Output-origin patch SHA-256: 927ded31bd8cce6677b554950b35e2105afd8f7cd9eed29b0b7b8cbc74dc28bf
+Patched tree: 9cf4d2ec32657516dcf74d0ca00b71f3fb17a59f
+Patched native tree: 7cb3c6a528ad091c01135123a93830b41c4d6b94
+Local AAR SHA-256: 75edc014c3d2388226c5233c609222feb9abdaa72797f98d6313862c5db27dd9
+herdr-kt source pin: d1cf92ff2b9772fce7d30c1bd3422b0246be2e44
+Packaged herdr-kt license SHA-256: dd1c655fe4a21f7c3a257706996c12607c012829bbb946654b03b167f64e9c75
+Packaged herdr-kt notice SHA-256: 253b4f2ac218d61f9d33d488e2d43c0cec0eece5557d5b20434c399cfc77ad40
+
+Renderer bootstrap: :lib:assembleDebug passed offline with JDK 21, NDK 28.2.13676358,
+CMake 3.22.1, and Gradle 9.5.1. The run used the already working NixOS SDK at
+/tmp/kelpi-s04-origin-probe/sdk and did not alter it. The bootstrap verified the complete
+ConnectBot and libvterm licenses against the pinned source. A cold, empty Gradle cache
+failed before download. An absent renderer failed the opted-in Gradle configuration with
+instructions to bootstrap.
+
+Ordinary app: With .terminal-renderer moved aside and an SDK with no NDK, ktlintCheck,
+:app:testDebugUnitTest (34 tests), :app:assembleDebug, and :app:verifyAndroidArtifact passed.
+The ordinary APK contained neither libjni_cb_term.so nor the verifier activity. The
+terminal variant adds lock entries without changing the ordinary app's locked configurations.
+
+Opted-in app: ktlintCheck, :app:testDebugUnitTest, :app:testTerminalUnitTest (31 tests),
+and :app:assembleTerminal passed offline on JDK 17 with the same NDK-free app SDK.
+PaneInputTest confirms the discarded generation drops pending and late callbacks and does
+not feed either writer. The driver verified all four packaged native libraries byte for byte
+against the source-built AAR and checked the five packaged license and notice files.
+The hashes identify artifacts in this run, not byte-reproducible debug binaries.
+
+Final run of docs/evidence/s04-view/drive.py on app/build/outputs/apk/terminal/app-terminal.apk:
+
+PASS APK native libraries and notices; SHA-256 c5f4b900ecf6566989a53d68c9834a31dc3a3aa34dba9af6793ae5317e3add97
+Private AVD s04viewrebased, API 36, ABI x86_64
+Core hc 0.1.23, SHA-256 1df105d8412000d9747d832a172080c71c11aa7275a0abfb93a505c1aec1cfbe
+PASS Android main-thread ownership and disposed renderer
+PASS screen 01-shell: #854393 cells in 01-shell.png
+PASS Android key input delivered as DATA on channel 1
+PASS screen 02-tui: #315AA5 cells in 02-tui.png
+PASS screen 03-selected: #258F5D cells in 03-selected.png
+PASS UI resize changed live PTY (47, 37) -> (26, 37)
+PASS live TUI got terminal reply kind=6 bytes=1b5b3f306e; peer kept PTY grid (53, 18)
+PASS screen 04-remote-grid: #258F5D cells in 04-remote-grid.png
+PASS injected inbound RESIZE applied (53, 18), reply bytes=1b50312472313b3533731b5c; no outbound RESIZE or DATA
+PASS screen 05-reattached: #258F5D cells in 05-reattached.png
+PASS screen 06-back-to-shell: #854393 cells in 06-back-to-shell.png
+PASS detach and reattach preserved terminal t1, PID 485049, start ticks 18378884 and TUI PID 485860; no old-channel frames
+PASS verifier removed and ADB reverse empty
+
+Local run output: /tmp/kelpi-s04-integrated.K5TE51E6/promoted-replay
+Full command and prerequisites: README.md
