@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.s04view
 
 import android.graphics.Typeface
+import android.os.Looper
 import android.text.TextPaint
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -119,7 +120,10 @@ internal fun TerminalPane(
     }
 }
 
-// Renderer callbacks and receive delivery are confined to the main thread.
+private fun checkMainThread() {
+    check(Looper.myLooper() == Looper.getMainLooper())
+}
+
 private class PaneAttachment(
     initial: Grid,
 ) : TerminalEngine {
@@ -135,6 +139,7 @@ private class PaneAttachment(
             initialRows = initial.rows.toInt(),
             initialCols = initial.columns.toInt(),
             onOutput = { bytes, origin ->
+                checkMainThread()
                 input.offer(
                     when (origin) {
                         TerminalOutputOrigin.Keyboard -> PaneInput.Keyboard(bytes)
@@ -145,6 +150,7 @@ private class PaneAttachment(
         )
 
     fun resizeViewport(grid: Grid) {
+        checkMainThread()
         if (disposed || grid == viewport) return
         viewport = grid
         resizeRenderer(grid)
@@ -152,6 +158,7 @@ private class PaneAttachment(
     }
 
     override fun output(bytes: ByteArray) {
+        checkMainThread()
         if (!disposed) emulator.writeInput(bytes)
     }
 
@@ -159,6 +166,7 @@ private class PaneAttachment(
         cols: UShort,
         rows: UShort,
     ) {
+        checkMainThread()
         if (disposed || cols.toInt() !in 1..MAX_COLUMNS || rows.toInt() !in 1..MAX_ROWS) return
         resizeRenderer(Grid(cols, rows))
     }
@@ -169,6 +177,7 @@ private class PaneAttachment(
     }
 
     fun dispose() {
+        checkMainThread()
         disposed = true
         input.discard()
         emulator.close()

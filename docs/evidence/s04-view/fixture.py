@@ -235,7 +235,7 @@ def relay(root, core):
                 if direction == "core" and channel > 0 and kind == DATA and resize_probe.exists():
                     grid = resize_probe.read_bytes()
                     resize_probe.unlink()
-                    query = b"\x1bP$qs\x1b\\"  # Read the renderer's right margin after applying the grid.
+                    query = b"\x1bP$qs\x1b\\"
                     record_frame("injected", channel, RESIZE, grid)
                     destination.write(frame(channel, RESIZE, grid) + frame(channel, DATA, query))
                 if channel > 0 and (direction == "app" or kind in (RESIZE, CLOSE)) and kind != CREDIT:

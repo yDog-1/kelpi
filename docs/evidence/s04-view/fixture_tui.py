@@ -40,7 +40,6 @@ def main():
                 dirty = False
             if Path("ask-terminal").exists():
                 Path("ask-terminal").unlink()
-                # Core 0.1.23 forwards this private status request to the viewer.
                 print("\x1b[?5n", end="", flush=True)
                 event(query=True)
             if Path("redraw-terminal").exists():
