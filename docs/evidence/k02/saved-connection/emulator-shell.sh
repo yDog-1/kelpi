@@ -10,22 +10,48 @@ export ANDROID_HOME=$sdk ANDROID_AVD_HOME="$root/avd" ANDROID_USER_HOME="$root/u
 export ADB_MDNS_AUTO_CONNECT=0 ANDROID_ADB_SERVER_PORT=$port
 unset ADB_SERVER_SOCKET
 adb=("$sdk/platform-tools/adb" -H 127.0.0.1 -P "$port")
-if ss -ltnH | awk '{print $4}' | grep -E ":($port|$console|$((console+1)))$"; then
+if ! listeners=$(timeout 10 ss -ltnH); then
+    echo 'Cannot inspect private ports' >&2
+    exit 1
+fi
+if printf '%s\n' "$listeners" | awk '{print $4}' | grep -E ":($port|$console|$((console+1)))$"; then
     echo 'K02 private port already in use' >&2
     exit 1
 fi
-"$sdk/platform-tools/adb" -P "$port" --one-device kelpi-k02-no-usb start-server
-export ADB_SERVER_SOCKET=tcp:127.0.0.1:$port
 cleanup() {
     if [[ -n ${emu:-} ]]; then
         kill -TERM "$emu" 2>/dev/null || true
+        ( sleep 5; kill -KILL "$emu" 2>/dev/null || true ) &
+        watchdog=$!
         wait "$emu" 2>/dev/null || true
+        kill "$watchdog" 2>/dev/null || true
+        wait "$watchdog" 2>/dev/null || true
     fi
-    "${adb[@]}" kill-server >/dev/null 2>&1 || true
+    if [[ -n ${adb_pid:-} ]]; then
+        kill -TERM "$adb_pid" 2>/dev/null || true
+        ( sleep 5; kill -KILL "$adb_pid" 2>/dev/null || true ) &
+        watchdog=$!
+        wait "$adb_pid" 2>/dev/null || true
+        kill "$watchdog" 2>/dev/null || true
+        wait "$watchdog" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+"$sdk/platform-tools/adb" -L "tcp:127.0.0.1:$port" --one-device kelpi-k02-no-usb server nodaemon >"$root/adb.log" 2>&1 &
+adb_pid=$!
+export ADB_SERVER_SOCKET=tcp:127.0.0.1:$port
+# Wait for the owned server to bind without letting an adb client start another server.
+for ((i=0; i<100; i++)); do
+    kill -0 "$adb_pid" 2>/dev/null || { echo 'Private ADB server exited' >&2; exit 1; }
+    if ! listeners=$(timeout 10 ss -ltnpH); then
+        echo 'Cannot inspect private ports' >&2; exit 1
+    fi
+    if printf '%s\n' "$listeners" | grep -E ":$port[[:space:]]" | grep -Fq "pid=$adb_pid,"; then break; fi
+    sleep 0.1
+done
+[[ $i -lt 100 ]] || { echo 'Private ADB server startup timed out' >&2; exit 1; }
 "$sdk/emulator/emulator" -avd k02saved -ports "$console,$((console+1))" -read-only -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-metrics > "$root/emulator.log" 2>&1 &
 emu=$!
 timeout 120 "${adb[@]}" -s "$serial" wait-for-device
@@ -49,5 +75,5 @@ else:
     raise SystemExit('Android boot timeout')
 print(f'Private emulator ready: ADB port {port}, serial {serial}')
 PY
-"${adb[@]}" -s "$serial" shell wm dismiss-keyguard
+timeout 10 "${adb[@]}" -s "$serial" shell wm dismiss-keyguard
 "$@"

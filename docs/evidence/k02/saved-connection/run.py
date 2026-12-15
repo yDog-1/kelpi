@@ -4,10 +4,13 @@ import argparse
 import json
 import os
 import signal
+import selectors
+import shlex
 import socket
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -30,17 +33,37 @@ def main():
         return subprocess.run([*adb, *command], input=input, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, check=True, timeout=90).stdout
 
-    fixture = subprocess.Popen([sys.executable, str(HERE / "fixture.py")],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    fixture = subprocess.Popen([sys.executable, str(HERE.parent.parent / "a02" / "fixture.py")],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     server = None
     key = None
     profile_id = str(uuid.uuid4())
+    def fixture_event():
+        deadline = time.monotonic() + 60
+        line = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(fixture.stdout, selectors.EVENT_READ)
+            while not line.endswith(b"\n"):
+                if not selector.select(timeout=max(0, deadline - time.monotonic())):
+                    raise RuntimeError("Fixture event timed out")
+                byte = os.read(fixture.stdout.fileno(), 1)
+                if not byte:
+                    raise RuntimeError("Fixture exited before emitting an event")
+                line.extend(byte)
+                if len(line) > 65536:
+                    raise RuntimeError("Fixture event too large")
+        return json.loads(line)
+
     try:
-        line = fixture.stdout.readline()
-        if not line:
-            raise RuntimeError("Fixture did not start")
-        details = json.loads(line)
-        key = bytearray(Path(details["clientKey"]).read_bytes())
+        details = fixture_event()
+        client_key = Path(details["clientKey"])
+        subprocess.run(["ssh-keygen", "-p", "-m", "PKCS8", "-P", "", "-N", "", "-f", str(client_key)],
+                       check=True, stdout=subprocess.DEVNULL, timeout=30)
+        wrapper = Path(details["command"])
+        command_log = wrapper.parent / "commands"
+        wrapper.write_text(wrapper.read_text().replace(
+            "#!/bin/sh\n", f"#!/bin/sh\necho invoked >> {shlex.quote(str(command_log))}\n", 1))
+        key = bytearray(client_key.read_bytes())
         server = socket.socket()
         server.bind(("127.0.0.1", 0))
         server.listen(1)
@@ -52,6 +75,7 @@ def main():
 
         def send_key():
             with server.accept()[0] as client:
+                client.settimeout(10)
                 client.sendall(key)
 
         sender = threading.Thread(target=send_key, daemon=True)
@@ -79,10 +103,9 @@ def main():
             raise
         call("shell", "am", "force-stop", PACKAGE)
         os.kill(details["pid"], signal.SIGUSR1)
-        event = json.loads(fixture.stdout.readline())
+        event = fixture_event()
         if event.get("event") != "hostKeyRotated":
             raise RuntimeError("Host key rotation failed")
-        command_log = Path(details["commandLog"])
         before = command_log.read_bytes()
         if not before:
             raise RuntimeError("Trusted command was not executed")
@@ -101,8 +124,14 @@ def main():
         if server:
             server.close()
         for port in (42201, 42202):
-            subprocess.run([*adb, "reverse", "--remove", f"tcp:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run([*adb, "uninstall", PACKAGE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                subprocess.run([*adb, "reverse", "--remove", f"tcp:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            subprocess.run([*adb, "uninstall", PACKAGE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
         fixture.terminate()
         try:
             fixture.wait(timeout=30)
