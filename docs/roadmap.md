@@ -72,4 +72,10 @@ These packets can proceed on separate branches. Attach and session identity chan
 
 ## Investigation record
 
-See the [initial feasibility findings](evidence/initial-feasibility.md) for observed results, source limits, and open checks. A local probe or a scratch build does not pass a checkpoint that calls for SSH or a physical Android device.
+See the [initial feasibility findings](evidence/initial-feasibility.md) for earlier observations and open checks.
+
+- [P01: interactive Pi fixture](evidence/p01/README.md) records same-session observation by a second local Core client.
+- [P02: first-flow operation inventory](evidence/p02/inventory.md) distinguishes documented operations from those that still need a live probe or stay in the terminal.
+- [A01: Android SDK consumption](evidence/a01/README.md) records a successful disposable consumer build against the pinned AAR at minSdk 26.
+
+These results do not pass the Pi SSH or Android device checkpoints.
