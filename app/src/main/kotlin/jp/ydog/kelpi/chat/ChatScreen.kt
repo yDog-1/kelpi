@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.PiProcess
+import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
@@ -70,14 +72,16 @@ internal data class Attempt(
     val phase: Phase,
 )
 
+private fun LiveSession.targetIdentity() = Triple(terminal, process, session)
+
 internal fun phaseFor(
     session: LiveSession,
     attempt: Attempt?,
     run: ChatRun?,
 ): Phase {
-    if (attempt?.session != session) return Phase.Idle
+    if (attempt == null || attempt.session.targetIdentity() != session.targetIdentity()) return Phase.Idle
     if (attempt.phase == Phase.Sending || attempt.phase is Phase.Rejected) return attempt.phase
-    if (run?.session != session || run.request != attempt.request) return attempt.phase
+    if (run?.session != attempt.session || run.request != attempt.request) return attempt.phase
     return when (run) {
         is ChatRun.Receiving -> Phase.Receiving(run.text.value)
         is ChatRun.Settled -> Phase.Settled(run.text.value, run.completeness)
@@ -92,7 +96,8 @@ internal fun canReconnect(
     run: ChatRun?,
 ): Boolean =
     run is ChatRun.Interrupted &&
-        attempt != null && session == attempt.session && session == run.session && attempt.request == run.request &&
+        attempt != null && session?.targetIdentity() == attempt.session.targetIdentity() &&
+        attempt.session == run.session && attempt.request == run.request &&
         (attempt.phase == Phase.Unknown || attempt.phase == Phase.Awaiting)
 
 @Composable
@@ -114,7 +119,7 @@ internal fun ChatScreen(
     var selected by remember(client) { mutableStateOf<TerminalId?>(null) }
     var attempt by remember(client) { mutableStateOf<Attempt?>(null) }
     var reconnecting by remember(client) { mutableStateOf(false) }
-    val drafts = remember(client) { mutableStateMapOf<LiveSession, String>() }
+    val drafts = remember(client) { mutableStateMapOf<Triple<TerminalTarget, PiProcess, PiSessionId>, String>() }
     val scope = rememberCoroutineScope()
     if (!visible) return
     val option = sessions.firstOrNull { it.terminal.id == selected }
@@ -189,39 +194,46 @@ internal fun ChatScreen(
                         }
                     }
                 }
-                val draft = drafts[chat].orEmpty()
+                val identity = chat.targetIdentity()
+                val draft = drafts[identity].orEmpty()
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { drafts[chat] = it },
+                    onValueChange = { drafts[identity] = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.chat_message)) },
                 )
-                Button(enabled = canSend && draft.isNotBlank() && !busy, onClick = {
-                    val request = RequestId(UUID.randomUUID().toString())
-                    attempt = Attempt(chat, request, Phase.Sending)
-                    drafts.remove(chat)
-                    scope.launch {
-                        val outcome =
-                            try {
-                                client.send(chat, request, draft)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                SendOutcome.Unknown
+                Button(
+                    enabled =
+                        canSend && draft.isNotBlank() && !busy && phase != Phase.Unknown &&
+                            phase !is Phase.Interrupted && !reconnecting &&
+                            (phase !is Phase.Settled || chat != attempt?.session),
+                    onClick = {
+                        val request = RequestId(UUID.randomUUID().toString())
+                        attempt = Attempt(chat, request, Phase.Sending)
+                        drafts.remove(identity)
+                        scope.launch {
+                            val outcome =
+                                try {
+                                    client.send(chat, request, draft)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    SendOutcome.Unknown
+                                }
+                            val next =
+                                when (outcome) {
+                                    SendOutcome.Accepted -> Phase.Awaiting
+                                    SendOutcome.Unknown -> Phase.Unknown
+                                    SendOutcome.Stale -> Phase.Rejected(null)
+                                    is SendOutcome.Rejected -> Phase.Rejected(outcome.reason)
+                                }
+                            if (attempt?.request == request) {
+                                if (next is Phase.Rejected && identity !in drafts) drafts[identity] = draft
+                                attempt = Attempt(chat, request, next)
                             }
-                        val next =
-                            when (outcome) {
-                                SendOutcome.Accepted -> Phase.Awaiting
-                                SendOutcome.Unknown -> Phase.Unknown
-                                SendOutcome.Stale -> Phase.Rejected(null)
-                                is SendOutcome.Rejected -> Phase.Rejected(outcome.reason)
-                            }
-                        if (attempt?.request == request) {
-                            if (next is Phase.Rejected && chat !in drafts) drafts[chat] = draft
-                            attempt = Attempt(chat, request, next)
                         }
-                    }
-                }) { Text(stringResource(R.string.chat_send)) }
+                    },
+                ) { Text(stringResource(R.string.chat_send)) }
             }
         }
     }

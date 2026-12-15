@@ -13,7 +13,7 @@ class PrototypeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                DevelopmentConnection("One-host development prototype · one send", fixture = false) {
+                DevelopmentConnection("One-host development prototype", fixture = false) {
                     val properties = Properties().apply { filesDir.resolve("s06.properties").inputStream().use { load(it) } }
                     HostConfig(
                         host = requireNotNull(properties.getProperty("host")),

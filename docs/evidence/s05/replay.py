@@ -101,10 +101,10 @@ def verify(device, fixture, output, mode):
         device.tap(fixture.terminal)
         device.shows(UNKNOWN)
         print("PASS Android offers reconnect only on the interrupted structured session", flush=True)
-        prompt, = [request for request in fixture.requests() if request["op"] == "prompt-v3"]
+        prompt, = [request for request in fixture.requests() if request["op"] == "prompt-v4"]
         status = {"op": "status", **{field: prompt[field] for field in ("version", "requestId", "token")}}
         query = (json.dumps(status, separators=(",", ":")) + "\n").encode()
-        wait_for(lambda: next(read_bridge(fixture.root, query)).startswith(b'{"kind":"status"'), "original Pi settled")
+        wait_for(lambda: next(read_bridge(fixture.root, query)).startswith(b'{"kind":"settled"'), "original Pi settled")
         wrong_token = fixture.root / "wrong-token"
         wrong_token.touch()
         device.tap("Reconnect")
@@ -132,9 +132,10 @@ def verify(device, fixture, output, mode):
     assert after["leafId"] != fixture.initial["leafId"]
     requests = fixture.requests()
     assert [req["op"] for req in requests] == (
-        ["identity", "prompt-v3", "status", "status"] if mode == "lost-ack" else ["identity", "prompt-v3"]
+        ["identity", "prompt-v4", "status", "status"] if mode == "lost-ack" else ["identity", "prompt-v4"]
     ), requests
     prompt = requests[1]
+    assert prompt["version"] == 4 and prompt["priorToken"] is None
     assert prompt["expected"] == fixture.initial and prompt["text"] == PROMPT
     for status in requests[2:]:
         assert status == {"op": "status", **{field: prompt[field] for field in ("version", "requestId", "token")}}

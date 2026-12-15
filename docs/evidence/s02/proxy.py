@@ -10,7 +10,9 @@ line = sys.stdin.buffer.readline(65537)
 if not line.endswith(b"\n") or len(line) > 65536:
     raise ValueError("expected one bounded JSONL request")
 request = json.loads(line)
-if request.get("op") == "prompt-v3" and request.get("requestId") == "s02-probe":
+if request.get("op") == "prompt-v4" and request.get("requestId") == "s02-probe":
+    if request["version"] != 4 or request["priorToken"] is not None:
+        raise ValueError("first prompt must use version 4 and a null prior token")
     (root / "submitted-token").write_text(request["token"])
 fault_path = root / "status-fault"
 fault = fault_path.read_text() if request.get("op") == "status" and fault_path.exists() else ""
@@ -21,7 +23,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
     bridge.sendall(line)
     with bridge.makefile("rb") as incoming:
         for answer in incoming:
-            if request.get("op") == "prompt-v3" and mode != "complete":
+            if request.get("op") == "prompt-v4" and mode != "complete":
                 kind = json.loads(answer)["kind"]
                 if mode in ("lost-ack", "mismatch") and kind == "accepted":
                     (root / "dropped-ack").touch()
@@ -30,7 +32,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
                 kind = None
             if fault:
                 status = json.loads(answer)
-                if status["kind"] != "status" or status["phase"] != "settled":
+                if status["kind"] != "settled":
                     raise ValueError("fault injection requires a real settled status")
                 if fault == "request":
                     status["requestId"] += "-other"
@@ -39,13 +41,13 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
                 elif fault == "accepted-leaf":
                     status["acceptedIdentity"]["leafId"] += "-other"
                 elif fault == "pid":
-                    status["currentIdentity"]["pid"] += 1
+                    status["settledIdentity"]["pid"] += 1
                 elif fault == "start-ticks":
-                    status["currentIdentity"]["startTicks"] += "1"
+                    status["settledIdentity"]["startTicks"] += "1"
                 elif fault == "session":
-                    status["currentIdentity"]["sessionId"] += "-other"
+                    status["settledIdentity"]["sessionId"] += "-other"
                 elif fault == "legacy":
-                    for key in ("version", "token", "acceptedIdentity", "currentIdentity"):
+                    for key in ("version", "token", "acceptedIdentity", "settledIdentity"):
                         del status[key]
                 elif fault not in ("malformed", "duplicate-key"):
                     raise ValueError("unknown fixture fault")
@@ -54,6 +56,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
                     answer = b'{"token":"wrong",' + answer[1:]
                 if fault == "malformed":
                     answer = answer[:-2] + b"\n"
+            if request.get("op") == "prompt-v4" and json.loads(answer)["kind"] == "settled":
+                (root / "stream-receipt").write_bytes(answer)
             sys.stdout.buffer.write(answer)
             sys.stdout.buffer.flush()
             if fault:

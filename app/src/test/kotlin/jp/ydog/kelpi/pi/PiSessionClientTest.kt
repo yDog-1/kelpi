@@ -13,7 +13,11 @@ import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -31,12 +35,12 @@ class PiSessionClientTest {
         val sent = mutableListOf<String>()
         assertEquals(
             session,
-            runBlocking { discoverPiSession(session.terminal) { ScriptedTransport(sent, identity) } },
+            runBlocking { discoverPiAttachment(session.terminal) { ScriptedTransport(sent, identity) }.session },
         )
         assertEquals(listOf("""{"op":"identity"}""" + "\n"), sent)
         for (invalid in listOf(identity + identity, identity.trimEnd(), identity.replace("42", "\"42\""))) {
             assertThrows(IllegalStateException::class.java) {
-                runBlocking { discoverPiSession(session.terminal) { ScriptedTransport(sent, invalid) } }
+                runBlocking { discoverPiAttachment(session.terminal) { ScriptedTransport(sent, invalid) } }
             }
         }
     }
@@ -62,7 +66,37 @@ class PiSessionClientTest {
             assertEquals("hello world", run.text.value)
             assertEquals(TextCompleteness.Unknown, run.completeness)
             assertTrue(sent.single().contains("\"leafId\":\"leaf\""))
-            assertEquals(SendOutcome.Rejected("one run only"), client.send(session, RequestId("r2"), "again"))
+            assertEquals(SendOutcome.Stale, client.send(session, RequestId("r2"), "again"))
+        }
+
+    @Test
+    fun sequentialSendsUseSettledIdentityAndPriorToken() =
+        runBlocking {
+            for (recover in listOf(false, true)) {
+                val sent = mutableListOf<String>()
+                val first = """{"kind":"accepted","requestId":"r1"}
+{"kind":"settled","requestId":"r1","text":"first"}
+"""
+                val second = """{"kind":"accepted","requestId":"r2"}
+{"kind":"settled","requestId":"r2","text":"second"}
+"""
+                val client = client(sent, if (recover) listOf("", status("first"), second) else listOf(first, second))
+                assertEquals(if (recover) SendOutcome.Unknown else SendOutcome.Accepted, client.send(session, request, "first"))
+                if (recover) client.reconnect() else yield()
+                assertEquals("first", (client.currentRun.value as ChatRun.Settled).text.value)
+                val advanced = session.copy(leaf = BranchLeafId("advanced"))
+                assertEquals(SendOutcome.Stale, client.send(session, RequestId("stale"), "stale"))
+                assertEquals(SendOutcome.Accepted, client.send(advanced, RequestId("r2"), "second"))
+                yield()
+                assertEquals("second", (client.currentRun.value as ChatRun.Settled).text.value)
+                val prompts = sent.filter { it.contains("\"op\":\"prompt-v4\"") }
+                assertEquals(2, prompts.size)
+                val firstToken = tokenField.find(prompts[0])!!.groupValues[1]
+                assertTrue(prompts[0].contains("\"priorToken\":null"))
+                assertTrue(prompts[1].contains("\"priorToken\":\"$firstToken\""))
+                assertTrue(prompts[1].contains("\"leafId\":\"advanced\""))
+                assertTrue(tokenField.find(prompts[1])!!.groupValues[1] != firstToken)
+            }
         }
 
     @Test
@@ -74,9 +108,9 @@ class PiSessionClientTest {
             client.reconnect()
             assertEquals("answer", (client.currentRun.value as ChatRun.Settled).text.value)
             assertEquals(2, sent.size)
-            assertTrue(sent[0].contains("\"op\":\"prompt-v3\""))
+            assertTrue(sent[0].contains("\"op\":\"prompt-v4\""))
             val token = tokenField.find(sent[0])!!.groupValues[1]
-            assertEquals("""{"op":"status","version":3,"requestId":"r1","token":"$token"}""" + "\n", sent[1])
+            assertEquals("""{"op":"status","version":4,"requestId":"r1","token":"$token"}""" + "\n", sent[1])
             client.reconnect()
             assertEquals(2, sent.size)
         }
@@ -108,8 +142,8 @@ class PiSessionClientTest {
                     "different session" to valid.replace(currentIdentity, currentIdentity.replace("\"pi\"", "\"other\"")),
                     "missing current leaf" to valid.replace(",\"leafId\":\"advanced\"", ""),
                     "original leaf still current" to valid.replace("\"advanced\"", "\"leaf\""),
-                    "wrong version" to valid.replace("\"version\":3", "\"version\":2"),
-                    "wrong version type" to valid.replace("\"version\":3", "\"version\":\"3\""),
+                    "wrong version" to valid.replace("\"version\":4", "\"version\":2"),
+                    "wrong version type" to valid.replace("\"version\":4", "\"version\":\"4\""),
                     "incomplete response" to valid.trimEnd(),
                     "multiple records" to valid + valid,
                 )
@@ -123,7 +157,7 @@ class PiSessionClientTest {
                 assertEquals(fault, interrupted, client.currentRun.value)
                 assertTrue(client.send(session, request, "prompt") is SendOutcome.Rejected)
                 assertEquals(2, sent.size)
-                assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v3\"") })
+                assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
             }
         }
 
@@ -178,7 +212,7 @@ class PiSessionClientTest {
             assertEquals("partial", (client.currentRun.value as ChatRun.Interrupted).text.value)
             client.reconnect()
             assertEquals("partial complete", (client.currentRun.value as ChatRun.Settled).text.value)
-            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v3\"") })
+            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
         }
 
     @Test
@@ -191,27 +225,64 @@ class PiSessionClientTest {
             assertTrue(client.currentRun.value is ChatRun.Interrupted)
             client.reconnect()
             assertTrue(client.currentRun.value is ChatRun.Interrupted)
-            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v3\"") })
+            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
         }
 
     @Test
-    fun staleBridgeRejectionClearsRunAndAllowsNewAttempt() =
+    fun staleSendRefreshesWithoutWritingUntilAnotherSend() =
         runBlocking {
             val sent = mutableListOf<String>()
             val client =
                 client(
                     sent,
                     listOf(
-                        """{"kind":"error","error":"stale identity"}
-""",
-                        """{"kind":"accepted","requestId":"r1"}
-{"kind":"settled","requestId":"r1","text":"ok"}
+                        staleIdentity,
+                        attachment(currentIdentity),
+                        """{"kind":"accepted","requestId":"r2"}
+{"kind":"settled","requestId":"r2","text":"ok"}
 """,
                     ),
                 )
             assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
             assertEquals(null, client.currentRun.value)
-            assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
+            val refreshed = session.copy(leaf = BranchLeafId("advanced"))
+            assertEquals(
+                refreshed,
+                client.sessions.value
+                    .single()
+                    .chat,
+            )
+            assertEquals(SendOutcome.Stale, client.send(session, RequestId("old-cursor"), "prompt"))
+            assertEquals(2, sent.size)
+            assertTrue(sent.first().contains("\"op\":\"prompt-v4\""))
+            assertEquals("""{"op":"identity"}""" + "\n", sent.last())
+            assertEquals(SendOutcome.Accepted, client.send(refreshed, RequestId("r2"), "prompt"))
+            assertTrue(sent.last().contains("\"attachPermit\":\"$permit\""))
+        }
+
+    @Test
+    fun staleSendDoesNotAdoptDifferentStableTargetOrUnavailablePermit() =
+        runBlocking {
+            val changes =
+                listOf(
+                    attachment(currentIdentity.replace("42", "43")),
+                    attachment(currentIdentity.replace("100", "101")),
+                    attachment(currentIdentity.replace("\"pi\"", "\"other\"")),
+                    """{"kind":"identity","identity":$currentIdentity}""" + "\n",
+                )
+            for (changed in changes) {
+                val sent = mutableListOf<String>()
+                val client = client(sent, listOf(staleIdentity, changed))
+                assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
+                assertEquals(
+                    session,
+                    client.sessions.value
+                        .single()
+                        .chat,
+                )
+                assertEquals(2, sent.size)
+                assertEquals("""{"op":"identity"}""" + "\n", sent.last())
+            }
         }
 
     @Test
@@ -233,6 +304,47 @@ class PiSessionClientTest {
         }
 
     @Test
+    fun disconnectCancelsAndClosesStatusHelper() =
+        runBlocking {
+            val owner = Job(coroutineContext[Job])
+            val scope = CoroutineScope(coroutineContext + owner)
+            val reading = CompletableDeferred<Unit>()
+            val closed = CompletableDeferred<Unit>()
+            val sent = mutableListOf<String>()
+            var opens = 0
+            val client =
+                PiSessionClient(session, scope) {
+                    val delegate = ScriptedTransport(sent, "")
+                    if (++opens == 1) {
+                        delegate
+                    } else {
+                        object : ByteStreamTransport by delegate {
+                            override suspend fun read(
+                                destination: ByteArray,
+                                offset: Int,
+                                length: Int,
+                            ): Int {
+                                reading.complete(Unit)
+                                awaitCancellation()
+                            }
+
+                            override fun close() {
+                                closed.complete(Unit)
+                            }
+                        }
+                    }
+                }
+            assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
+            val checking = async { client.reconnect() }
+            reading.await()
+            owner.cancelAndJoin()
+            assertTrue(closed.isCompleted)
+            checking.cancelAndJoin()
+            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
+            assertEquals(1, sent.count { it.contains("\"op\":\"status\"") })
+        }
+
+    @Test
     fun reconnectDoesNotCancelDelayedInitialOpen() =
         runBlocking {
             val sent = mutableListOf<String>()
@@ -249,13 +361,13 @@ class PiSessionClientTest {
             val send = async { client.send(session, request, "prompt") }
             opening.await()
             assertEquals(null, client.currentRun.value)
-            assertEquals(SendOutcome.Rejected("one run only"), client.send(session, RequestId("r2"), "other"))
+            assertEquals(SendOutcome.Rejected("run in progress or unconfirmed"), client.send(session, RequestId("r2"), "other"))
             client.reconnect()
             assertEquals(1, opens)
             assertTrue(sent.isEmpty())
             release.complete(Unit)
             assertEquals(SendOutcome.Accepted, send.await())
-            assertTrue(sent.single().contains("\"op\":\"prompt-v3\""))
+            assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
         }
 
     @Test
@@ -304,7 +416,7 @@ class PiSessionClientTest {
             client.reconnect()
             assertTrue(closed)
             assertEquals("recovered", (client.currentRun.value as ChatRun.Settled).text.value)
-            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v3\"") })
+            assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
         }
 
     @Test
@@ -383,14 +495,19 @@ class PiSessionClientTest {
         }
 
     private val currentIdentity = """{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"advanced"}"""
+    private val permit = "12345678-1234-4123-8123-123456789abc"
+    private val staleIdentity = """{"kind":"error","error":"stale identity"}""" + "\n"
+
+    private fun attachment(identity: String) = """{"kind":"identity","identity":$identity,"attachPermit":"$permit"}""" + "\n"
 
     private fun status(
         text: String,
         phase: String = "settled",
     ): String {
         val original = """{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}"""
-        return """{"kind":"status","version":3,"requestId":"r1","token":"$TOKEN_PLACEHOLDER","phase":"$phase","text":"$text",""" +
-            """"acceptedIdentity":$original,"currentIdentity":$currentIdentity}""" + "\n"
+        val kind = if (phase == "settled") "settled" else "status"
+        return """{"kind":"$kind","version":4,"requestId":"r1","token":"$TOKEN_PLACEHOLDER","phase":"$phase","text":"$text",""" +
+            """"acceptedIdentity":$original,"settledIdentity":$currentIdentity}""" + "\n"
     }
 
     private fun kotlinx.coroutines.CoroutineScope.client(
@@ -404,7 +521,17 @@ class PiSessionClientTest {
 
 private const val TOKEN_PLACEHOLDER = "test-token-placeholder"
 private val tokenField = Regex("\"token\":\"([^\"]+)\"")
-private val streamKind = Regex("\"kind\":\"(accepted|delta|settled)\",")
+
+private fun settlementFields(sent: List<String>): String {
+    val prompt = sent.last { it.contains("\"op\":\"prompt-v4\"") }
+    val identity = Regex("\"expected\":(\\{[^}]+})").find(prompt)!!.groupValues[1]
+    val leaf = Regex("\"leafId\":\"([^\"]+)\"").find(identity)!!.groupValues[1]
+    val next = if (leaf == "advanced") "advanced2" else "advanced"
+    val settled = identity.replace("\"leafId\":\"$leaf\"", "\"leafId\":\"$next\"")
+    return "\"acceptedIdentity\":$identity,\"settledIdentity\":$settled"
+}
+
+private val streamKind = Regex("\"kind\":\"(accepted|delta|settled)\",(?=\"requestId\")")
 
 private class ScriptedTransport(
     private val sent: MutableList<String>,
@@ -418,8 +545,15 @@ private class ScriptedTransport(
                 ?.get(1)
                 .orEmpty()
         streamKind
-            .replace(response) { "${it.value}\"version\":3,\"token\":\"$token\"," }
-            .replace(TOKEN_PLACEHOLDER, token)
+            .replace(
+                response.replace(
+                    Regex("(\\{\"kind\":\"settled\",\"requestId\":\"[^\"]+\",\"text\":\"[^\"]*\")(})"),
+                    "$1,SETTLEMENT_FIELDS$2",
+                ),
+            ) {
+                "${it.value}\"version\":4,\"token\":\"$token\","
+            }.replace(TOKEN_PLACEHOLDER, token)
+            .let { if ("SETTLEMENT_FIELDS" in it) it.replace("SETTLEMENT_FIELDS", settlementFields(sent)) else it }
             .toByteArray()
     }
     private var index = 0

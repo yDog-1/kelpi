@@ -2,6 +2,10 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 "$repo/scripts/publish-herdr-kt.sh" "${1:?Pass a local herdr-kt Git repository}"
+shift
+if [ "$#" -eq 0 ]; then
+    set -- complete lost-ack midstream mismatch collision mutation reattach peer-moved branch-return
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sources=("$repo/app/src/main/java/jp/ydog/kelpi/session/Session.kt" "$repo/app/src/main/kotlin/jp/ydog/kelpi/pi/PiSessionClient.kt")
@@ -23,7 +27,7 @@ sourceSets.main { kotlin.srcDirs("$repo/app/src/main/java/jp/ydog/kelpi/session"
 application { mainClass = "probe.AdapterProbeKt" }
 EOF
 "$repo/gradlew" -p "$tmp" --offline --no-daemon installDist
-for mode in complete lost-ack midstream mismatch collision mutation; do
+for mode in "$@"; do
     python3 "$repo/docs/evidence/s02/probe.py" --runner "$tmp/build/install/s02-probe/bin/s02-probe" --mode "$mode"
 done
 sha256sum -c "$tmp/source-hashes"

@@ -50,7 +50,7 @@ printf 'host=%s\nport=%s\nuser=%s\nhostKey=%s\nstructuredTerminal=%s\n' \
 2. Force-stop the prototype. Restage `s06.properties` with the original `hostKey` and reopen **Kelpi Prototype**. Expect the Core terminal IDs in `structuredTerminal` and `fallbackTerminal` to appear. Do not start an Android test runner.
 3. Select the configured terminal to see the chat composer. Select the other terminal to see terminal-only access.
 
-The prototype lists sessions when it connects. It still supports only one structured send per Pi process. See the [recorded S06 check](verification.md). The S07 repeatable-send and disconnect walkthrough is still open.
+The prototype lists sessions when it connects. See the [recorded S06 launcher check](verification.md). Use the [S07 host fixture](../s07/README.md) to check repeated sends, recovery, and disconnect.
 
 ## Clean up
 
