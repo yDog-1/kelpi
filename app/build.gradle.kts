@@ -6,12 +6,12 @@ plugins {
 }
 
 android {
-    namespace = "io.github.ydog1.kelpi"
+    namespace = "jp.ydog.kelpi"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "io.github.ydog1.kelpi"
+        applicationId = "jp.ydog.kelpi"
         minSdk = 24
         targetSdk = 36
         versionCode = 1

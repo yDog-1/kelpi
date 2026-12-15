@@ -1,4 +1,4 @@
-package io.github.ydog1.kelpi
+package jp.ydog.kelpi
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

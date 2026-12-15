@@ -1,4 +1,4 @@
-package io.github.ydog1.kelpi
+package jp.ydog.kelpi
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
