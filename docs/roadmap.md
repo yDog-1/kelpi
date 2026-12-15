@@ -38,7 +38,7 @@ Prove that Kelpi can work with a compatible Pi session started independently of 
 | S04 | A02 | Terminal view | Render and operate a herdr terminal on Android without replacing the session. Drive a custom interface and a session that provides no structured chat. |
 | S05 | S02, S03, S04 | App composition and live verification | On Android, select a compatible session started outside Kelpi, send a prompt in chat, receive a structured response, switch views, and keep the same session. Repeat with another herdr client attached. Interrupt a send and show an unknown outcome if unconfirmed. Reconnect without resending it. |
 
-S05 produces a development build with one host and test credentials. It is not a release or a claim of full Pi coverage.
+S05 produces a development build with one host and test credentials. The [Android app replay](evidence/s05/README.md) covers the startup-configured Pi, terminal fallback, and interrupted-send recovery. It is not a release or a claim of full Pi coverage.
 
 ## 3. Daily-use features
 

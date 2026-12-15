@@ -1,0 +1,56 @@
+S05 on a private Android 16 x86_64 emulator
+
+Base: main 8ef50128d4c2cfd841dc8d8f8fe18a2ae3dde6a5
+APK: app/build/outputs/apk/s05/app-s05.apk
+APK SHA-256: 3cf5a516e1566bf4646490c0843f1e0c3c858f906b1ed2a81222fa44b4d71518
+herdr-kt pin: d1cf92ff2b9772fce7d30c1bd3422b0246be2e44
+Worktree SDK publication digest: 8d27dd6085c2ff9f1dbe770d49d2857e88bac88236b4bb79a3cb8bd39412e8b0
+Renderer source: e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07
+Renderer patched tree: 9cf4d2ec32657516dcf74d0ca00b71f3fb17a59f
+Renderer AAR SHA-256: 204176116948a82503b4745e062c503990c7be92e2ab664821e6c2ef210517e3
+Core 0.1.23 SHA-256: 1df105d8412000d9747d832a172080c71c11aa7275a0abfb93a505c1aec1cfbe
+Pi 1.10.0 launcher SHA-256: 55b700996ae5b4c6bc4e6f24dfe85a02326198b49d9b3b69fec1231eaeb6e6a4
+
+The build used JDK 17, SDK 36, build-tools 36.0.0, the offline Gradle cache,
+and the local pinned publications. Kotlin style, 38 ordinary unit tests,
+debug and release APKs, and :app:verifyAndroidArtifact passed without the
+renderer directory. :app:testTerminalUnitTest and :app:assembleTerminal also
+passed. The ordinary debug and release APKs had neither fixture activity,
+INTERNET permission, nor renderer library. The S05 manifest required DUMP
+for its live activity and disabled backup. Gradle lockfiles were unchanged.
+All six S02 JVM regression cases passed against the changed adapter source.
+
+The driver used private ADB port 20668, serial emulator-20670, and AVD s05live.
+Each case started its own disposable Core, configured and unconfigured Pi,
+synthetic model, and key-only SSH server. The separate herdr observer in the
+last two cases attached before Android launched.
+
+PASS APK native libraries and notices; SHA-256 3cf5a516e1566bf4646490c0843f1e0c3c858f906b1ed2a81222fa44b4d71518
+Private AVD s05live, API 36, ABI x86_64
+PASS wrong SSH pin was rejected before a remote command ran
+PASS Android terminal input and switch preserved t2, PID 920699, start ticks 18671725, Pi session d89ee7b7-ad67-4690-b15b-e67e3610683c
+PASS unconfigured Pi offered terminal without a chat composer
+PASS [complete] Android shows the first structured fragment while the fake model is paused
+PASS Android terminal input and switch preserved t1, PID 920592, start ticks 18671652, Pi session 0716dbdc-64ba-4a78-8457-f3aa15d1634b
+PASS [complete] one submitted prompt, one Pi token, one model call; 0 bound status requests; no replay or cross-session reply
+PASS [observer] Android shows the first structured fragment while the fake model is paused
+PASS Android terminal input and switch preserved t1, PID 932019, start ticks 18679632, Pi session 8520f216-4f1e-463d-987d-6e2f0d7eb5b8
+PASS [observer] one submitted prompt, one Pi token, one model call; 0 bound status requests; no replay or cross-session reply
+PASS [observer] a second herdr client saw the same response
+PASS Android shows unknown after the SSH helper drops the acknowledgment
+PASS mismatched status did not clear unknown or display the reply
+PASS Android terminal input and switch preserved t1, PID 942377, start ticks 18685425, Pi session 4d511d7f-7a00-4bbf-bd65-966f1e717be4
+PASS [lost-ack] one submitted prompt, one Pi token, one model call; 2 bound status requests; no replay or cross-session reply
+PASS [lost-ack] a second herdr client saw the same response
+
+Replay exited 0. The app package was uninstalled and the reverse rule removed.
+The private ADB server and emulator exited. No other ADB server or device was used.
+
+Screenshots from the installed APK:
+4a68ecacabb4eff2ca7ce3d1d19330a9a6b9aeb6e351506f16e3b3f4f6a91eac  complete-terminal.png
+b5f7f3974a228d210086039f7276cfd80794aa58b3ec2fe924a1e79463868e12  unknown-before-reconnect.png
+e3013415a29a626caa16aca440a6df6703216a6b761cf6b4dcd569afee46476b  lost-ack-chat.png
+
+Reconnect used a new SSH helper for the run status. Core was still reachable
+through its separate SSH connection. This does not cover automatic recovery
+from a full network outage or recovery after an app or Pi restart.

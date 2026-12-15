@@ -14,16 +14,32 @@ import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PiSessionClientTest {
     private val session = LiveSession(TerminalTarget(TerminalId("term")), PiProcess(42, "100"), PiSessionId("pi"), BranchLeafId("leaf"))
     private val request = RequestId("r1")
+
+    @Test
+    fun discoveryRequiresOneCompleteIdentity() {
+        val identity = """{"kind":"identity","identity":{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}}""" + "\n"
+        val sent = mutableListOf<String>()
+        assertEquals(
+            session,
+            runBlocking { discoverPiSession(session.terminal) { ScriptedTransport(sent, identity) } },
+        )
+        assertEquals(listOf("""{"op":"identity"}""" + "\n"), sent)
+        for (invalid in listOf(identity + identity, identity.trimEnd(), identity.replace("42", "\"42\""))) {
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { discoverPiSession(session.terminal) { ScriptedTransport(sent, invalid) } }
+            }
+        }
+    }
 
     @Test
     fun streamsAndSettlesWithoutClaimingCompleteness() =
@@ -217,33 +233,55 @@ class PiSessionClientTest {
         }
 
     @Test
-    fun reconnectCancelsInflightStreamAndNeverReplays() =
+    fun reconnectDoesNotCancelDelayedInitialOpen() =
+        runBlocking {
+            val sent = mutableListOf<String>()
+            val opening = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var opens = 0
+            val client =
+                PiSessionClient(session, this) {
+                    opens++
+                    opening.complete(Unit)
+                    release.await()
+                    ScriptedTransport(sent, """{"kind":"accepted","requestId":"r1"}""" + "\n")
+                }
+            val send = async { client.send(session, request, "prompt") }
+            opening.await()
+            assertEquals(null, client.currentRun.value)
+            assertEquals(SendOutcome.Rejected("one run only"), client.send(session, RequestId("r2"), "other"))
+            client.reconnect()
+            assertEquals(1, opens)
+            assertTrue(sent.isEmpty())
+            release.complete(Unit)
+            assertEquals(SendOutcome.Accepted, send.await())
+            assertTrue(sent.single().contains("\"op\":\"prompt-v3\""))
+        }
+
+    @Test
+    fun reconnectLeavesReceivingStreamOpenUntilItActuallyStops() =
         runBlocking {
             val sent = mutableListOf<String>()
             val reading = CompletableDeferred<Unit>()
+            val disconnect = CompletableDeferred<Unit>()
             var closed = false
-            var first = true
+            var opens = 0
             val client =
                 PiSessionClient(session, this) {
-                    if (first) {
-                        first = false
-                        object : ByteStreamTransport {
-                            override suspend fun write(
-                                source: ByteArray,
-                                offset: Int,
-                                length: Int,
-                            ): Int {
-                                sent.add(source.copyOfRange(offset, offset + length).toString(Charsets.UTF_8))
-                                return length
-                            }
-
+                    if (++opens == 1) {
+                        val delegate = ScriptedTransport(sent, """{"kind":"accepted","requestId":"r1"}""" + "\n")
+                        object : ByteStreamTransport by delegate {
                             override suspend fun read(
                                 destination: ByteArray,
                                 offset: Int,
                                 length: Int,
                             ): Int {
-                                reading.complete(Unit)
-                                awaitCancellation()
+                                val count = delegate.read(destination, offset, length)
+                                if (count == -1) {
+                                    reading.complete(Unit)
+                                    disconnect.await()
+                                }
+                                return count
                             }
 
                             override fun close() {
@@ -254,12 +292,16 @@ class PiSessionClientTest {
                         ScriptedTransport(sent, status("recovered"))
                     }
                 }
-            val send = async { client.send(session, request, "prompt") }
+            assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
             reading.await()
-            val competing = async { client.send(session, RequestId("r2"), "other") }
             client.reconnect()
-            assertEquals(SendOutcome.Unknown, send.await())
-            assertEquals(SendOutcome.Rejected("one run only"), competing.await())
+            assertEquals(1, opens)
+            assertTrue(client.currentRun.value is ChatRun.Receiving)
+            assertTrue(!closed)
+            disconnect.complete(Unit)
+            yield()
+            assertTrue(client.currentRun.value is ChatRun.Interrupted)
+            client.reconnect()
             assertTrue(closed)
             assertEquals("recovered", (client.currentRun.value as ChatRun.Settled).text.value)
             assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v3\"") })
@@ -297,6 +339,7 @@ class PiSessionClientTest {
         runBlocking {
             val reading = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
+            val closed = CompletableDeferred<Unit>()
             var first = true
             val client =
                 PiSessionClient(session, this) {
@@ -318,6 +361,10 @@ class PiSessionClientTest {
                                 release.await()
                                 return delegate.read(destination, offset, length)
                             }
+
+                            override fun close() {
+                                closed.complete(Unit)
+                            }
                         }
                     } else {
                         ScriptedTransport(
@@ -331,7 +378,7 @@ class PiSessionClientTest {
             reading.await()
             send.cancel()
             release.complete(Unit)
-            while (client.currentRun.value != null) yield()
+            closed.await()
             assertEquals(SendOutcome.Stale, client.send(session, request, "retry"))
         }
 

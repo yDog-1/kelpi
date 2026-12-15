@@ -81,21 +81,42 @@ internal fun phaseFor(
     return when (run) {
         is ChatRun.Receiving -> Phase.Receiving(run.text.value)
         is ChatRun.Settled -> Phase.Settled(run.text.value, run.completeness)
-        is ChatRun.Interrupted -> Phase.Interrupted(run.text.value)
+        is ChatRun.Interrupted ->
+            if (attempt.phase == Phase.Unknown && run.text.value.isEmpty()) Phase.Unknown else Phase.Interrupted(run.text.value)
     }
 }
+
+internal fun canReconnect(
+    session: LiveSession?,
+    attempt: Attempt?,
+    run: ChatRun?,
+): Boolean =
+    run is ChatRun.Interrupted &&
+        attempt != null && session == attempt.session && session == run.session && attempt.request == run.request &&
+        (attempt.phase == Phase.Unknown || attempt.phase == Phase.Awaiting)
 
 @Composable
 fun ChatScreen(
     client: SessionClient,
+    onTerminal: (TerminalTarget) -> Unit,
+) = ChatScreen(client, visible = true, canSend = true, onTerminal = onTerminal)
+
+@Composable
+internal fun ChatScreen(
+    client: SessionClient,
+    visible: Boolean,
+    canSend: Boolean,
+    enableReconnect: Boolean = false,
     onTerminal: (TerminalTarget) -> Unit,
 ) {
     val sessions by client.sessions.collectAsState()
     val run by client.currentRun.collectAsState()
     var selected by remember(client) { mutableStateOf<TerminalId?>(null) }
     var attempt by remember(client) { mutableStateOf<Attempt?>(null) }
+    var reconnecting by remember(client) { mutableStateOf(false) }
     val drafts = remember(client) { mutableStateMapOf<LiveSession, String>() }
     val scope = rememberCoroutineScope()
+    if (!visible) return
     val option = sessions.firstOrNull { it.terminal.id == selected }
     val chat = option?.chat
     val phase = if (chat == null) Phase.Idle else phaseFor(chat, attempt, run)
@@ -129,6 +150,18 @@ fun ChatScreen(
             if (chat == null) {
                 Text(stringResource(R.string.chat_terminal_only))
             } else {
+                if (enableReconnect && canReconnect(chat, attempt, run)) {
+                    Button(enabled = !reconnecting, onClick = {
+                        reconnecting = true
+                        scope.launch {
+                            try {
+                                client.reconnect()
+                            } finally {
+                                reconnecting = false
+                            }
+                        }
+                    }) { Text(if (reconnecting) "Checking response…" else "Reconnect") }
+                }
                 when (val state = phase) {
                     Phase.Idle -> Text(stringResource(R.string.chat_idle))
                     Phase.Sending -> Text(stringResource(R.string.chat_sending))
@@ -163,7 +196,7 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.chat_message)) },
                 )
-                Button(enabled = draft.isNotBlank() && !busy, onClick = {
+                Button(enabled = canSend && draft.isNotBlank() && !busy, onClick = {
                     val request = RequestId(UUID.randomUUID().toString())
                     attempt = Attempt(chat, request, Phase.Sending)
                     drafts.remove(chat)

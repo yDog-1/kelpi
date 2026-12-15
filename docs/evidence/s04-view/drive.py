@@ -41,12 +41,15 @@ def verify_artifact(apk):
 
 
 class Device:
+    package = PACKAGE
+    avd_prefix = "s04view"
+
     def __init__(self, adb, port, serial, avd):
         if not (1 <= port <= 65535 and port != 5037 and re.fullmatch(r"emulator-\d+", serial)):
             raise SystemExit("Use a nondefault ADB port and a private emulator serial")
-        if not avd.startswith("s04view"):
-            raise SystemExit("Use a private AVD name starting with s04view")
-        base = [adb, "-P", str(port)]
+        if not avd.startswith(self.avd_prefix):
+            raise SystemExit(f"Use a private AVD name starting with {self.avd_prefix}")
+        base = [adb, "-H", "127.0.0.1", "-P", str(port)]
         self.args = base + ["-s", serial]
         devices = subprocess.check_output(base + ["devices"], text=True, timeout=10).splitlines()[1:]
         if [line.split() for line in devices if line.strip()] != [[serial, "device"]]:
@@ -55,8 +58,8 @@ class Device:
             raise SystemExit("Unexpected AVD name")
         if self.text("shell", "getprop", "sys.boot_completed").strip() != "1":
             raise SystemExit("Wait for the private emulator to boot")
-        if PACKAGE in self.text("shell", "pm", "list", "packages", PACKAGE):
-            raise SystemExit(f"The private emulator already has {PACKAGE} installed")
+        if self.package in self.text("shell", "pm", "list", "packages", self.package):
+            raise SystemExit(f"The private emulator already has {self.package} installed")
         print(f"Private AVD {avd}, API {self.text('shell', 'getprop', 'ro.build.version.sdk').strip()}, "
               f"ABI {self.text('shell', 'getprop', 'ro.product.cpu.abi').strip()}", flush=True)
 
@@ -67,8 +70,9 @@ class Device:
         return self.adb(*args, stdout=subprocess.PIPE, text=True).stdout
 
     def node(self, label):
-        self.adb("shell", "uiautomator", "dump", "/data/local/tmp/s04view.xml", stdout=subprocess.DEVNULL)
-        tree = ET.fromstring(self.text("shell", "cat", "/data/local/tmp/s04view.xml"))
+        dump = f"/data/local/tmp/{self.package}.xml"
+        self.adb("shell", "uiautomator", "dump", dump, stdout=subprocess.DEVNULL)
+        tree = ET.fromstring(self.text("shell", "cat", dump))
         for node in tree.iter("node"):
             if label in (node.get("text"), node.get("content-desc")):
                 return node.attrib
