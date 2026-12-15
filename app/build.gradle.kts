@@ -89,7 +89,13 @@ tasks.register("verifyAndroidArtifact") {
     }
 }
 
-if (providers.gradleProperty("kelpiTerminal").orNull == "true") {
+val terminalBuilds =
+    buildList {
+        if (providers.gradleProperty("kelpiTerminal").orNull == "true") add("terminal")
+        if (providers.gradleProperty("kelpiS05").orNull == "true") add("s05")
+    }
+
+if (terminalBuilds.isNotEmpty()) {
     val local = rootProject.file(".terminal-renderer")
     val renderer = local.resolve("termlib.aar")
     val pins =
@@ -115,35 +121,42 @@ if (providers.gradleProperty("kelpiTerminal").orNull == "true") {
     ) {
         "Missing or invalid terminal renderer. Run scripts/bootstrap-terminal-renderer.sh; see docs/evidence/s04-view."
     }
-    android {
-        buildTypes.create("terminal") {
-            initWith(buildTypes.getByName("debug"))
-            applicationIdSuffix = ".s04view"
-            matchingFallbacks += "debug"
+    for (type in terminalBuilds) {
+        android {
+            buildTypes.create(type) {
+                initWith(buildTypes.getByName("debug"))
+                applicationIdSuffix = if (type == "terminal") ".s04view" else ".s05"
+                matchingFallbacks += "debug"
+            }
+            sourceSets.getByName(type) {
+                assets.directories.add(local.resolve("assets").absolutePath)
+                if (type == "terminal") {
+                    kotlin.directories.add("src/s04Verifier/kotlin")
+                    manifest.srcFile("src/s04Verifier/AndroidManifest.xml")
+                } else {
+                    kotlin.directories.add("src/terminal/java")
+                    assets.directories.add("src/terminal/assets")
+                }
+            }
         }
-        sourceSets.getByName("terminal") {
-            assets.directories.add(local.resolve("assets").absolutePath)
-            kotlin.directories.add("src/s04Verifier/kotlin")
-            manifest.srcFile("src/s04Verifier/AndroidManifest.xml")
+        androidComponents {
+            val rendererVariant = selector().withBuildType(type)
+            beforeVariants(rendererVariant) { variant ->
+                if (type == "terminal") variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
+            }
+            onVariants(rendererVariant) { variant ->
+                variant.packaging.jniLibs.keepDebugSymbols
+                    .add("**/*.so")
+            }
         }
-    }
-    androidComponents {
-        val terminal = selector().withBuildType("terminal")
-        beforeVariants(terminal) { variant ->
-            variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
+        dependencies {
+            add("${type}Implementation", files(renderer))
+            add("${type}Implementation", platform("androidx.compose:compose-bom:2026.05.01"))
+            add("${type}Implementation", "androidx.appcompat:appcompat:1.7.1")
+            add("${type}Implementation", "androidx.core:core-ktx:1.18.0")
+            add("${type}Implementation", "androidx.compose.ui:ui-tooling-preview")
+            add("${type}Implementation", "com.google.android.material:material:1.14.0")
+            add("${type}Implementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
         }
-        onVariants(terminal) { variant ->
-            variant.packaging.jniLibs.keepDebugSymbols
-                .add("**/*.so")
-        }
-    }
-    dependencies {
-        add("terminalImplementation", files(renderer))
-        add("terminalImplementation", platform("androidx.compose:compose-bom:2026.05.01"))
-        add("terminalImplementation", "androidx.appcompat:appcompat:1.7.1")
-        add("terminalImplementation", "androidx.core:core-ktx:1.18.0")
-        add("terminalImplementation", "androidx.compose.ui:ui-tooling-preview")
-        add("terminalImplementation", "com.google.android.material:material:1.14.0")
-        add("terminalImplementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     }
 }

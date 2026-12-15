@@ -8,19 +8,22 @@ import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
+import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.PiProcess
+import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
+import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -34,6 +37,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -110,9 +114,8 @@ class PiSessionClient internal constructor(
         if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
         val result = CompletableDeferred<SendOutcome>()
         lock.withLock {
-            if (runState.value != null) return SendOutcome.Rejected("one run only")
+            if (worker?.isCompleted == false || runState.value != null) return SendOutcome.Rejected("one run only")
             submission = pending
-            runState.value = ChatRun.Interrupted(session, request, ChatText(""))
             worker =
                 scope.launch {
                     var terminalText: String? = null
@@ -120,7 +123,7 @@ class PiSessionClient internal constructor(
                     var rejection: SendOutcome? = null
                     try {
                         var terminalRejection: SendOutcome? = null
-                        exchange(prompt) { message ->
+                        exchange(open, prompt) { message ->
                             check(!terminalEvent)
                             when (message.string("kind")) {
                                 "accepted" -> {
@@ -173,8 +176,8 @@ class PiSessionClient internal constructor(
                             result.complete(rejected)
                         } else {
                             val current = runState.value
-                            if (current !is ChatRun.Settled && current != null) {
-                                runState.value = ChatRun.Interrupted(session, request, current.text)
+                            if (current !is ChatRun.Settled) {
+                                runState.value = ChatRun.Interrupted(session, request, current?.text ?: ChatText(""))
                             }
                             result.complete(SendOutcome.Unknown)
                         }
@@ -187,11 +190,7 @@ class PiSessionClient internal constructor(
 
     override suspend fun reconnect() {
         lock.withLock {
-            worker?.cancelAndJoin()
-            worker = null
-            val current = runState.value ?: return
-            if (current is ChatRun.Settled) return
-            runState.value = ChatRun.Interrupted(current.session, current.request, current.text)
+            val current = runState.value as? ChatRun.Interrupted ?: return
             val pending = checkNotNull(submission)
             val text = withTimeoutOrNull(STATUS_TIMEOUT_MILLIS) { pending.recoverText(current) } ?: return
             settle(current.session, current.request, text)
@@ -201,7 +200,7 @@ class PiSessionClient internal constructor(
     private suspend fun Submission.recoverText(run: ChatRun): String? =
         try {
             var recovered: String? = null
-            exchange(encode("status")) { record ->
+            exchange(open, encode("status")) { record ->
                 check(recovered == null)
                 requireMatch(record)
                 recovered = record.verifiedSettledText(run)
@@ -221,51 +220,72 @@ class PiSessionClient internal constructor(
         check(text.length <= MAX_TEXT)
         runState.value = ChatRun.Settled(session, request, ChatText(text), TextCompleteness.Unknown)
     }
+}
 
-    private suspend fun exchange(
-        bytes: ByteArray,
-        receive: suspend (JsonObject) -> Unit,
-    ) {
-        val transport =
-            try {
-                open()
-            } catch (e: SshTransportException.HostKeyRejected) {
-                throw HostKeyRejectedBeforeWrite(e)
-            }
+internal suspend fun discoverPiSession(
+    terminal: TerminalTarget,
+    open: suspend () -> ByteStreamTransport,
+): LiveSession {
+    var discovered: LiveSession? = null
+    exchange(open, """{"op":"identity"}""".plus("\n").encodeToByteArray()) { record ->
+        check(discovered == null && record.string("kind") == "identity")
+        val fields = record["identity"] as? JsonObject ?: error("missing identity")
+        val pid = (fields["pid"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        checkNotNull(pid)
+        val startTicks = fields.string("startTicks")
+        val sessionId = fields.string("sessionId")
+        val leafId = if (fields["leafId"] == JsonNull) null else fields.string("leafId")
+        check(pid > 0 && startTicks.isNotEmpty() && startTicks.all { it in '0'..'9' })
+        check(sessionId.isNotEmpty() && leafId != "")
+        discovered = LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId))
+    }
+    return checkNotNull(discovered)
+}
+
+private suspend fun exchange(
+    open: suspend () -> ByteStreamTransport,
+    bytes: ByteArray,
+    receive: suspend (JsonObject) -> Unit,
+) {
+    val transport =
         try {
-            var offset = 0
-            while (offset < bytes.size) {
-                val count = transport.write(bytes, offset, bytes.size - offset)
-                check(count > 0)
-                offset += count
-            }
-            val buffer = ByteArray(4096)
-            val line = ByteArrayOutputStream()
-            while (true) {
-                val count = transport.read(buffer, 0, buffer.size)
-                if (count < 0) break
-                check(count > 0)
-                for (index in 0 until count) {
-                    if (buffer[index] == '\n'.code.toByte()) {
-                        val decoded =
-                            Charsets.UTF_8
-                                .newDecoder()
-                                .decode(java.nio.ByteBuffer.wrap(line.toByteArray()))
-                                .toString()
-                        val obj = Json.parseToJsonElement(decoded) as? JsonObject ?: error("invalid record")
-                        check(obj.toString() == decoded) { "expected compact JSON without duplicate keys" }
-                        line.reset()
-                        receive(obj)
-                    } else {
-                        check(line.size() < MAX_LINE)
-                        line.write(buffer[index].toInt())
-                    }
+            open()
+        } catch (e: SshTransportException.HostKeyRejected) {
+            throw HostKeyRejectedBeforeWrite(e)
+        }
+    try {
+        var offset = 0
+        while (offset < bytes.size) {
+            val count = transport.write(bytes, offset, bytes.size - offset)
+            check(count > 0)
+            offset += count
+        }
+        val buffer = ByteArray(4096)
+        val line = ByteArrayOutputStream()
+        while (true) {
+            val count = transport.read(buffer, 0, buffer.size)
+            if (count < 0) break
+            check(count > 0)
+            for (index in 0 until count) {
+                if (buffer[index] == '\n'.code.toByte()) {
+                    val decoded =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(java.nio.ByteBuffer.wrap(line.toByteArray()))
+                            .toString()
+                    val obj = Json.parseToJsonElement(decoded) as? JsonObject ?: error("invalid record")
+                    check(obj.toString() == decoded) { "expected compact JSON without duplicate keys" }
+                    line.reset()
+                    receive(obj)
+                } else {
+                    check(line.size() < MAX_LINE)
+                    line.write(buffer[index].toInt())
                 }
             }
-            check(line.size() == 0)
-        } finally {
-            transport.close()
         }
+        check(line.size() == 0)
+    } finally {
+        transport.close()
     }
 }
 

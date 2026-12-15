@@ -10,6 +10,8 @@ import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatPhaseTest {
@@ -31,11 +33,26 @@ class ChatPhaseTest {
     fun outcomeRemainsUnknownUntilMatchingEvidenceArrives() {
         val unknown = attempt.copy(phase = Phase.Unknown)
         assertEquals(Phase.Unknown, phaseFor(session, unknown, null))
-        assertEquals(Phase.Interrupted("partial"), phaseFor(session, unknown, ChatRun.Interrupted(session, request, ChatText("partial"))))
+        val unconfirmed = ChatRun.Interrupted(session, request, ChatText(""))
+        assertEquals(Phase.Unknown, phaseFor(session, unknown, unconfirmed))
+        val interrupted = unconfirmed.copy(text = ChatText("partial"))
+        assertEquals(Phase.Interrupted("partial"), phaseFor(session, unknown, interrupted))
         assertEquals(
             Phase.Settled("done", TextCompleteness.Unknown),
             phaseFor(session, unknown, ChatRun.Settled(session, request, ChatText("done"), TextCompleteness.Unknown)),
         )
+    }
+
+    @Test
+    fun reconnectRequiresAnInterruptedAttemptInTheSelectedStructuredSession() {
+        val run = ChatRun.Interrupted(session, request, ChatText(""))
+        assertFalse(canReconnect(session, attempt.copy(phase = Phase.Sending), run))
+        assertFalse(canReconnect(null, attempt, run))
+        assertFalse(canReconnect(other, attempt, run))
+        assertFalse(canReconnect(session, attempt, run.copy(request = RequestId("old"))))
+        assertFalse(canReconnect(session, attempt, ChatRun.Receiving(session, request, ChatText("part"))))
+        assertTrue(canReconnect(session, attempt, run))
+        assertTrue(canReconnect(session, attempt.copy(phase = Phase.Unknown), run))
     }
 
     @Test
