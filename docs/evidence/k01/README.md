@@ -19,4 +19,4 @@ The probe creates the imported private key independently with OpenSSL. It instal
 
 On Linux x86-64 with JDK 17.0.21, the script exited 0. The SDK publication and probe builds passed. The probe reported generated and imported key authentication, wrong-key rejection, and wrong-host-pin rejection. An earlier attempt to check remote command completion returned status 1 on this NixOS host. The authentication check does not depend on that command's exit status.
 
-This is JVM and OpenSSH evidence, not an Android runtime test. `java.util.Base64` requires Android API 26, the minimum selected by A01. The app uses that minimum after the S01 toolchain integration. No key material is committed or printed by the probe.
+This result is JVM and OpenSSH evidence. The [Android probe](android/README.md) separately tests generated and imported keys on API 36. `java.util.Base64` requires Android API 26, the minimum selected by A01. The app uses that minimum after the S01 toolchain integration. No key material is committed or printed by the probe.
