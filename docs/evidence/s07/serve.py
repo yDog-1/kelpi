@@ -26,7 +26,7 @@ class Model(host.Model):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for part in ("synthetic ", "loopback response"):
+        for part in ("synthetic ", f"loopback response {call}"):
             chunk = {"id": "synthetic", "object": "chat.completion.chunk", "created": 1,
                      "model": "p05-synthetic", "choices": [{"index": 0,
                      "delta": {"role": "assistant", "content": part}, "finish_reason": None}]}
@@ -78,10 +78,14 @@ def dispatch(root, core):
         for answer in host.read_bridge(root, line):
             reply = json.loads(answer)
             marker = root / "drop-next-ack"
-            if request.get("op") == "prompt-v4" and reply.get("kind") == "accepted" and marker.exists():
-                marker.unlink()
-                host.record(root, "dropped-acks", {"request": request, "reply": reply})
-                return
+            if request.get("op") == "prompt-v4" and reply.get("kind") == "accepted":
+                try:
+                    marker.unlink()
+                except FileNotFoundError:
+                    pass
+                else:
+                    host.record(root, "dropped-acks", {"request": request, "reply": reply})
+                    return
             sys.stdout.buffer.write(answer)
             sys.stdout.buffer.flush()
     finally:

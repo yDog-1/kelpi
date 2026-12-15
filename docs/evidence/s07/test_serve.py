@@ -28,7 +28,7 @@ class FixtureTest(unittest.TestCase):
                     response.readline()
                     serve.host.wait_for(lambda: (root / f"fragment-{call}").exists(), "first fragment")
                     (root / f"release-{call}").touch()
-                    self.assertIn(b"loopback response", response.read())
+                    self.assertIn(f"loopback response {call}".encode(), response.read())
                     connection.close()
                 self.assertEqual(2, len(serve.host.json_lines(root / "model-calls")))
             finally:
