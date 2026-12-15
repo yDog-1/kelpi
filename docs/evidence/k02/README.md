@@ -12,7 +12,7 @@ At herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`, `SshCredentials.K
 
 ## Verification and remaining checks
 
-The [storage failure probe](storage-failures.md) records the Android emulator checks, their limits, and commands to rerun them without the SDK. The [encrypted KeyFiles probe](encrypted/README.md) records a separate API 36 handshake with the pinned SDK. It does not test this store or production credential provisioning.
+The [storage failure probe](storage-failures.md) records the Android emulator checks, their limits, and commands to rerun them without the SDK. The [encrypted KeyFiles probe](encrypted/README.md) records a separate API 36 handshake with the pinned SDK. It does not test this store or production credential provisioning. The [Android-generated key probe](android-generated/README.md) records a separate trusted handshake and its limits.
 
 An independent emulator probe using unpublished herdr-kt commit `90bac349` reported `K02_SAVE_PASS`, `K02_TRUSTED_PASS`, `K02_CHANGED_PASS`, and `K02_LOG_AND_APP_DATA_SCAN_PASS` after force-stopping the probe between phases. This is not evidence for the pinned SDK, a physical device, or backup and restore. The probe was run from a disposable workspace and is not part of this candidate.
 
