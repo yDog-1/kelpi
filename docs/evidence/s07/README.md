@@ -39,6 +39,15 @@ The fragment and release files are numbered by model call, not by UI action. If 
 
 Record the APK revision, Android and host versions, prompts, host identity, observations, connection and request evidence, setup, cleanup, and any limits. Host logs can contain prompt text and bindings; treat them as private.
 
+## Check draft clearing while chat is hidden
+
+Use a fresh fixture and a stable `draftProfileId`. Enter a distinctive draft and verify that it returns after a force-stop and relaunch before sending it.
+
+1. Drop the send acknowledgement and release the model response as in step 3. Confirm the outcome is unknown and the draft is still visible.
+2. Run `touch "$ROOT/hold-status"`, then select **Reconnect**. Wait for `$ROOT/status-held`, then select **Open terminal**. Confirm the terminal pane is visible before you run `touch "$ROOT/release-status"`. The fixture holds the reply for at most 24 seconds.
+3. Wait for `$ROOT/status-sent`. Verify the request log still has one `prompt-v4` and the model log has one call. Leave the terminal open and allow time for the asynchronous draft clear. Force-stop and relaunch without returning to chat first. Select the original session and verify that the draft is gone.
+4. Repeat with a fresh fixture. Before **Reconnect**, edit the draft and change it back to the exact sent text. After relaunch, verify that the draft remains. The edit creates a new revision even though the text matches.
+
 ## Cleanup
 
 Uninstall the prototype as in S06. Detach the second client. Stop the fixture with `kill -TERM "$HOST_PID"; wait "$HOST_PID"`; it stops its own Core and SSH processes and removes its keys and temporary root. Remove `HOST_DIR`, the emulator port mapping if one was created, and the private emulator and ADB server. Do not stop unrelated host processes or services.

@@ -135,23 +135,23 @@ internal fun ChatScreen(
     draftController: DraftController? = null,
     onTerminal: (TerminalTarget) -> Unit,
 ) {
-    val sessions by client.sessions.collectAsState()
     val run by client.currentRun.collectAsState()
     var selected by remember(client) { mutableStateOf<TerminalId?>(null) }
     var attempt by remember(client) { mutableStateOf<Attempt?>(null) }
     var reconnecting by remember(client) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val controller = draftController ?: remember(client) { DraftController(InMemoryDraftPersistence(), scope, draftIoDispatcher) }
-    val drafts by controller.drafts.collectAsState()
+    LaunchedEffect(controller, attempt, run) {
+        val current = attempt ?: return@LaunchedEffect
+        confirmedDraft(current, run)?.let { controller.clearIfUnchanged(current.session.session, it.text, it.revision) }
+    }
     if (!visible) return
+    val sessions by client.sessions.collectAsState()
+    val drafts by controller.drafts.collectAsState()
     val option = sessions.firstOrNull { it.terminal.id == selected }
     val chat = option?.chat
     LaunchedEffect(controller, chat?.session) { chat?.session?.let(controller::load) }
     val phase = if (chat == null) Phase.Idle else phaseFor(chat, attempt, run)
-    LaunchedEffect(attempt, run) {
-        val current = attempt
-        confirmedDraft(current, run)?.let { controller.clearIfUnchanged(current!!.session.session, it.text, it.revision) }
-    }
     val active = attempt?.let { phaseFor(it.session, it, run) }
     val busy = active == Phase.Sending || active == Phase.Awaiting || active is Phase.Receiving
 
