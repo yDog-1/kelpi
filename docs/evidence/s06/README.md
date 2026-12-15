@@ -44,6 +44,10 @@ printf 'host=%s\nport=%s\nuser=%s\nhostKey=%s\nstructuredTerminal=%s\n' \
 	"$HOST" "$PORT" "$USER_NAME" "$HOST_KEY" "$STRUCTURED_TERMINAL" | stage s06.properties
 ```
 
+To persist chat drafts, generate a UUID once for this disposable host profile and append `draftProfileId=<uuid>` to `s06.properties`. Reuse that same UUID after each restart. Do not derive it from the host address, name, process ID, or host key. A different UUID isolates drafts. Without this property, drafts remain in memory only. Drafts are limited to 65,536 characters; storage errors are shown in chat and require an explicit retry. Writes are asynchronous. Process death or activity recreation can discard queued writes. An in-flight database operation can finish after cancellation; a recreated controller serializes its reads after that operation. Disconnect keeps the activity's draft writer alive, but closing or recreating the activity cancels its queue. There is no saved indicator. Responses and tool history are not stored.
+
+For a restart check, enter a draft, allow time for the asynchronous write, force-stop and reopen the app, then select the same Pi session. Verify that its draft returns, that another profile UUID does not expose it, and that accepted sends clear only the unchanged submitted draft. Verify rejected and unconfirmed sends retain it. This check requires the original Pi session ID to remain stable.
+
 ## Check launcher and host-key verification
 
 1. With a fresh fixture, stage its `wrongKey` value as `HOST_KEY` before the first launch. Open **Kelpi Prototype** in the Android launcher. Expect **Host key rejected** and no entries at the fixture's `commandLog` path.

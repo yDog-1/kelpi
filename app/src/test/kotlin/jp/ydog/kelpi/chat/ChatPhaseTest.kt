@@ -44,6 +44,19 @@ class ChatPhaseTest {
     }
 
     @Test
+    fun onlyExplicitlyReconnectedMatchingSettlementConfirmsDraft() {
+        val snapshot = DraftSnapshot("draft", 1)
+        val unknown = attempt.copy(phase = Phase.Unknown, draft = snapshot)
+        val settled = ChatRun.Settled(session, request, ChatText("done"), TextCompleteness.Unknown)
+        assertEquals(null, confirmedDraft(unknown, settled))
+        val reconnect = unknown.copy(reconnectRequested = true)
+        assertEquals(null, confirmedDraft(reconnect, settled.copy(request = RequestId("other"))))
+        assertEquals(null, confirmedDraft(reconnect, settled.copy(session = other)))
+        assertEquals(null, confirmedDraft(reconnect, ChatRun.Interrupted(session, request, ChatText(""))))
+        assertEquals(snapshot, confirmedDraft(reconnect, settled))
+    }
+
+    @Test
     fun reconnectRequiresAnInterruptedAttemptInTheSelectedStructuredSession() {
         val run = ChatRun.Interrupted(session, request, ChatText(""))
         assertFalse(canReconnect(session, attempt.copy(phase = Phase.Sending), run))

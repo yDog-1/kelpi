@@ -23,4 +23,7 @@
     <string name="chat_completeness_unknown">Response completeness is unknown.</string>
     <string name="chat_message">Message</string>
     <string name="chat_send">Send</string>
+    <string name="draft_storage_failed">Draft storage failed. Your changes may not be saved.</string>
+    <string name="draft_storage_retry">Retry draft storage</string>
+    <string name="draft_memory_only">Drafts are in memory only</string>
 </resources>
