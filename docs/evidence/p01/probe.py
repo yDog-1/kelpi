@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
 import pty
@@ -12,9 +13,11 @@ import time
 if not __debug__:
     raise SystemExit("Run without Python optimization so the probe assertions execute")
 
-PI = shutil.which("pi")
+PI = "/nix/store/h27rjbijzailqyynvnrjq0jq9zpan72z-pi-1.10.0/bin/pi"
 CORE = shutil.which("herdr-core")
-assert PI and CORE, "pi and herdr-core must be on PATH"
+assert os.path.isfile(PI) and CORE, "Install the pinned Pi executable and put herdr-core on PATH"
+with open(PI, "rb") as binary:
+    assert hashlib.sha256(binary.read()).hexdigest() == "55b700996ae5b4c6bc4e6f24dfe85a02326198b49d9b3b69fec1231eaeb6e6a4", "Unexpected Pi executable"
 assert subprocess.check_output([PI, "--version"], text=True).strip() == "1.10.0"
 assert subprocess.check_output([CORE, "--version"], text=True).strip() == "hc 0.1.23"
 
