@@ -5,5 +5,8 @@
             android:name=".chat.ChatDriverActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize" />
+        <receiver
+            android:name=".persistence.DraftStoreVerifier"
+            android:exported="true" />
     </application>
 </manifest>
