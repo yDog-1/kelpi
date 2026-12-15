@@ -14,13 +14,13 @@ The runner validates or publishes the SDK pin. It builds the adapter and S01 con
 
 ## Reconnect protocol
 
-`prompt-v4` sends version 4, a request ID, a fresh random token, the expected Pi identity, the text, and `priorToken`. A continuation uses the token from its preceding verified receipt and must still be on that receipt's leaf. A newly attached client sends a null `priorToken` and an `attachPermit` from read-only identity discovery. The bridge issues a permit only while Pi is idle and its slot is empty or settled. It keeps one permit for the current identity and invalidates it on dispatch. A bare null `priorToken` is accepted only while the slot is empty.
+`prompt-v4` sends version 4, a request ID, a fresh random token, the expected Pi identity, the text, and `priorToken`. A continuation uses the token from its preceding verified receipt and must still be on that receipt's leaf. A newly attached client sends a null `priorToken` and an `attachPermit` from read-only identity discovery. The bridge issues a permit only while Pi is idle and its slot is empty or settled. It keeps one permit for the current identity. It retires the permit and the continuation token on dispatch, a leaf change reported by `session_tree`, successful compaction, or `message_start` for a user or custom message. Returning to a previous leaf does not restore permission to write. A revoked permit or continuation token gets `stale attachment`, which allows the adapter to refresh without resending. A bare null `priorToken` is accepted only while the slot is empty.
 
 The helper and bridge use the authenticated SSH connection and private Unix socket. Before dispatch the bridge requires exact current identity, idle Pi, and a request ID and token it has not used. It submits the text through Pi's `sendMessage` API as a displayable custom message with the token in message details, not through the terminal user-input pipeline.
 
 The bridge checks the token at `before_agent_start`. It acknowledges the request only after the matching custom message appears both in the active branch and in Pi's model context. An identical terminal prompt has no token. Competing user input interrupts the tracked run instead of adopting the other response. If the custom message changes or disappears before settlement, the bridge cannot report settled status for it.
 
-`{"op":"status","version":4,"requestId":"…","token":"…"}` requests the settled result. Both the stream and status return the same receipt: `kind` is `settled`, followed by `version`, `requestId`, `token`, `acceptedIdentity`, `settledIdentity`, and `text`. Each identity contains `pid`, Linux `startTicks`, `sessionId`, and `leafId`. The bridge serves status only while Pi is on the leaf it captured at settlement.
+`{"op":"status","version":4,"requestId":"…","token":"…"}` requests the settled result. Both the stream and status return the same receipt: `kind` is `settled`, followed by `version`, `requestId`, `token`, `acceptedIdentity`, `settledIdentity`, and `text`. Each identity contains `pid`, Linux `startTicks`, `sessionId`, and `leafId`. The bridge serves status only while Pi is on the leaf it captured at settlement. Returning to that leaf allows status again without restoring the continuation token for writes.
 
 The adapter requires one complete receipt. It compares all fields of `acceptedIdentity` with the original selection and compares the stable fields of `settledIdentity` with that same selection. The current leaf may advance as the original run settles. Records use compact JSON lines; a round-trip check rejects duplicate keys instead of applying last-key-wins parsing. Invalid, mismatched, legacy, or missing status leaves the run `Interrupted`. `reconnect` only requests status for the original binding. After a definitive stale rejection, the adapter can read identity again and update the cursor only for the same terminal, process, and Pi session. The rejected Send does not submit again. A new Send needs a separate user action.
 
@@ -36,12 +36,15 @@ The adapter requires one complete receipt. It compares all fields of `acceptedId
 | Mutation | An extra Pi hook replaces the custom message token. The adapter cannot verify acceptance or recover its response. |
 | Fresh attachment | A new adapter discovers the same Pi after a confirmed turn and sends another prompt. |
 | Peer input between turns | A peer turn moves the leaf. The stale Send does not reach Pi. Read-only discovery permits a second explicit Send on the new leaf. |
+| Branch return | Pi leaves and returns to the same leaf without identity discovery in between. Both old write credentials are rejected. The original receipt is still readable. Fresh discovery permits a new Send and normal continuation. |
 
 The fixture checks that the observer sees the synthetic response in the original Pi process. It also checks the model call count, the Pi session ID and process start ticks, and one token-bearing custom message per valid submission. A duplicate-key prompt request must be rejected before the valid prompt is sent.
 
 ## Recorded result
 
-All eight v4 cases passed against Pi 1.10.0 and herdr-core 0.1.23 on Linux. The adapter and S01 contract source hashes matched before and after the probe. In the peer-input case, the fixture observed two completed turns before offering the second explicit Send. Only the second Send added another Kelpi prompt.
+The v4 cases passed against Pi 1.10.0 and herdr-core 0.1.23 on Linux. The adapter and S01 contract source hashes matched before and after the probe. In the peer-input case, the fixture observed two completed turns before offering the second explicit Send. Only the second Send added another Kelpi prompt.
+
+With the bridge at `bbefb56`, both an old permit and an old continuation token independently started a new run after Pi returned to the same leaf. With the fix, both requests got `stale attachment` and neither reached the model. Status returned the original receipt. Only the first Send, the Send after fresh discovery, and its continuation reached the model.
 
 ## Limits
 

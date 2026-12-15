@@ -63,6 +63,7 @@ export default function (pi: ExtensionAPI) {
   let server: Server | undefined;
   let run: Run | undefined;
   let attach: { identity: Identity; permit: string } | undefined;
+  let predecessor: string | undefined;
   let subscriber: Socket | undefined;
   const requestIds = new Set<string>();
   const tokens = new Set<string>();
@@ -147,13 +148,13 @@ export default function (pi: ExtensionAPI) {
             return send(socket, { kind: "error", error: "stale attachment" }, true);
           }
         } else if (request.attachPermit === undefined && typeof request.priorToken === "string" && uuid.test(request.priorToken)) {
-          if (!run || request.priorToken !== run.token || !matches(run.settledIdentity, expected)) {
+          if (!run || request.priorToken !== predecessor || !matches(run.settledIdentity, expected)) {
             return send(socket, { kind: "error", error: "stale attachment" }, true);
           }
         } else if (run || request.priorToken !== null || request.attachPermit !== undefined) {
           return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
         }
-        attach = undefined;
+        retireWrites();
         requestIds.add(request.requestId);
         tokens.add(request.token);
         run = { requestId: request.requestId, token: request.token, phase: "pending", prompt: request.text, expected };
@@ -182,6 +183,17 @@ export default function (pi: ExtensionAPI) {
     server = bridge;
   });
 
+  function retireWrites() {
+    attach = undefined;
+    predecessor = undefined;
+  }
+
+  pi.on("session_tree", (event) => {
+    if (event.newLeafId !== event.oldLeafId) retireWrites();
+  });
+
+  pi.on("session_compact", retireWrites);
+
   function interrupt(request: Binding) {
     run = { requestId: request.requestId, token: request.token, phase: "unconfirmed" };
     subscriber?.end();
@@ -207,7 +219,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("message_start", (event) => {
-    if (run?.phase === "accepted" && (event.message.role === "user" || event.message.role === "custom")) interrupt(run);
+    if (event.message.role !== "user" && event.message.role !== "custom") return;
+    retireWrites();
+    if (run?.phase === "accepted") interrupt(run);
   });
 
   pi.on("input", () => {
@@ -236,6 +250,7 @@ export default function (pi: ExtensionAPI) {
         settledIdentity.leafId === null || settledIdentity.leafId === run.acceptedIdentity.leafId ||
         settledIdentity.leafId === accepted.entryId) return interrupt(run);
     run = { ...run, phase: "settled", settledIdentity };
+    predecessor = run.token;
     if (subscriber) send(subscriber, receipt(run), true);
     subscriber = undefined;
   });

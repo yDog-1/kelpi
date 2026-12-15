@@ -4,7 +4,7 @@ repo=$(cd "$(dirname "$0")/../../.." && pwd)
 "$repo/scripts/publish-herdr-kt.sh" "${1:?Pass a local herdr-kt Git repository}"
 shift
 if [ "$#" -eq 0 ]; then
-    set -- complete lost-ack midstream mismatch collision mutation reattach peer-moved
+    set -- complete lost-ack midstream mismatch collision mutation reattach peer-moved branch-return
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

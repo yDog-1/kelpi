@@ -71,7 +71,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", required=True, help="compiled JVM runner command")
     parser.add_argument("--mode", choices=("complete", "lost-ack", "midstream", "mismatch", "collision", "mutation",
-                                           "reattach", "peer-moved"), default="complete")
+                                           "reattach", "peer-moved", "branch-return"), default="complete")
     args = parser.parse_args()
     if not __debug__:
         raise SystemExit("Run without Python optimization")
@@ -166,11 +166,15 @@ def main():
 
             ssh, port = setup_ssh()
 
-            def request(message):
+            def exchange(message):
                 line = message if isinstance(message, str) else json.dumps(message, separators=(",", ":"), ensure_ascii=False)
                 output = subprocess.check_output(ssh, input=line + "\n", env=env, text=True, timeout=10)
                 assert output.endswith("\n"), output
-                return json.loads(output)
+                return [json.loads(reply) for reply in output.splitlines()]
+
+            def request(message):
+                reply, = exchange(message)
+                return reply
 
             status_query = {"op": "status", "version": 4, "requestId": "s02-probe"}
 
@@ -189,7 +193,7 @@ def main():
                 agent = root / "agent"
                 (agent / "extensions").mkdir(parents=True)
                 shutil.copy(BRIDGE, agent / "extensions/bridge.ts")
-                if args.mode == "mismatch":
+                if args.mode in ("mismatch", "branch-return"):
                     shutil.copy(HERE / "branch-control.ts", agent / "extensions/branch-control.ts")
                 if args.mode == "mutation":
                     shutil.copy(HERE / "mutate-prompt.ts", agent / "extensions/mutate-prompt.ts")
@@ -270,9 +274,10 @@ def main():
             assert request(duplicate) == {"kind": "error", "error": "invalid input"}
 
             hostkey = (root / "host.pub").read_text().split()[1]
+            runner_mode = "complete" if args.mode == "branch-return" else args.mode
             runner = shlex.split(args.runner) + [str(root), str(port),
                         pwd.getpwuid(os.getuid()).pw_name, hostkey, str(pid), start,
-                        session, identity["leafId"], args.mode, terminal]
+                        session, identity["leafId"], runner_mode, terminal]
             process = subprocess.Popen(runner, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             try:
                 def partial():
@@ -318,7 +323,7 @@ def main():
                 assert set(status) == {"kind", "version", "requestId", "token", "acceptedIdentity", "settledIdentity", "text"}, status
                 assert status["version"] == 4 and status["token"] == status_query["token"], status
                 assert status["acceptedIdentity"] == identity, status
-                if args.mode == "complete":
+                if runner_mode == "complete":
                     receipt_path = root / "stream-receipt"
                     wait_for(receipt_path.exists, "stream settlement receipt")
                     assert json.loads(receipt_path.read_text()) == status
@@ -357,7 +362,6 @@ def main():
                 if process.returncode:
                     raise RuntimeError(f"adapter exited {process.returncode}: {out}")
                 print(out, end="")
-                assert observer.poll() is None and ticks(pid) == start
                 after = request({"op": "identity"})["identity"]
                 assert (after["pid"], after["startTicks"], after["sessionId"]) == (pid, start, session)
                 entries = session_entries()
@@ -378,6 +382,43 @@ def main():
                     assert request({**attempt, "attachPermit": new_attach["attachPermit"],
                                     "token": prompts[-1]["details"]["token"]})["kind"] == "error"
                     assert model.calls == expected_calls and session_entries() == entries
+                if args.mode == "branch-return":
+                    attach = request({"op": "identity"})
+                    assert attach["identity"] == current
+                    hc("send", terminal, f"/s02-branch {prompts[0]['id']}")
+                    wait_for(lambda: request(status_query).get("error") == "stale settled run", "Pi left the settled leaf")
+                    # Pi restores the selected custom prompt to the editor. Clear it without submitting.
+                    hc("keys", terminal, "end", "ctrl+u")
+                    hc("send", terminal, f"/s02-branch {current['leafId']}")
+                    assert wait_for(original_status, "Pi returned to the settled leaf") == status
+
+                    def send_prompt(prior_token, **fields):
+                        return exchange({"op": "prompt-v4", "version": 4, "requestId": str(uuid.uuid4()),
+                                         "token": str(uuid.uuid4()), "text": PROMPT, "expected": current,
+                                         "priorToken": prior_token, **fields})
+
+                    for source, fields in (("attachment", {"prior_token": None, "attachPermit": attach["attachPermit"]}),
+                                           ("continuation", {"prior_token": status["token"]})):
+                        replies = send_prompt(**fields)
+                        assert replies == [{"kind": "error", "error": "stale attachment"}], (
+                            f"old {source} after branch return: {[reply['kind'] for reply in replies]}")
+                    assert model.calls == 1 and session_entries() == entries
+
+                    fresh = request({"op": "identity"})
+                    assert fresh["identity"] == current and fresh["attachPermit"] != attach["attachPermit"]
+
+                    def require_settlement(replies):
+                        assert replies[0]["kind"] == "accepted" and replies[-1]["kind"] == "settled", replies
+                        assert replies[-1]["token"] == replies[0]["token"] and replies[-1]["text"] == RESPONSE, replies
+                        return replies[-1]
+
+                    status = require_settlement(send_prompt(None, attachPermit=fresh["attachPermit"]))
+                    current = status["settledIdentity"]
+                    require_settlement(send_prompt(status["token"]))
+                    expected_prompts = expected_calls = 3
+                    assert model.calls == expected_calls and completed_turns(expected_calls)
+                    assert sum(entry.get("customType") == "kelpi-s02-prompt" for entry in session_entries()) == expected_prompts
+                assert observer.poll() is None and ticks(pid) == start
                 print(f"PASS {args.mode}: original Pi and observer remained live; {expected_prompts} bridge prompts, "
                       f"{expected_calls} model calls")
             finally:
