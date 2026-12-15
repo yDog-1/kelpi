@@ -11,7 +11,7 @@ S05 already proves the core flow in an automated, loopback-only Android fixture.
 | S06 | S05 | Launchable one-host development build | Launch the prototype from Android without a test runner. Use one developer-provisioned endpoint on a disposable SSH host, a pinned host key, and a disposable test credential. List existing Core sessions. Reject a wrong host key before issuing a remote command. Keep the prototype entry point and test configuration out of ordinary debug and release builds. |
 | S07 | S02, S06 | Repeatable foreground flow and manual verification | Run the prototype walkthrough below on Android with a second herdr client attached. Verify that the chat and terminal use the same Pi process and session. |
 
-The prototype is complete when another developer can follow the setup and run this walkthrough without the replay driver. Use one private emulator and one controlled test host. Start Pi with the supported extension before opening Kelpi.
+The prototype is complete when another developer can follow the [S06 setup](evidence/s06/README.md) and run this walkthrough without the replay driver. Use one private emulator and one controlled test host. Start Pi with the supported extension before opening Kelpi.
 
 1. Select the existing Pi session. Send two successive prompts and watch both responses stream.
 2. Switch to the same terminal and back. Open a session without the extension and check that it offers terminal access without a chat composer. Keep standard dialogs and custom Pi interfaces in the terminal.

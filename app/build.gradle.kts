@@ -93,6 +93,7 @@ val terminalBuilds =
     buildList {
         if (providers.gradleProperty("kelpiTerminal").orNull == "true") add("terminal")
         if (providers.gradleProperty("kelpiS05").orNull == "true") add("s05")
+        if (providers.gradleProperty("kelpiS06").orNull == "true") add("s06")
     }
 
 if (terminalBuilds.isNotEmpty()) {
@@ -125,7 +126,12 @@ if (terminalBuilds.isNotEmpty()) {
         android {
             buildTypes.create(type) {
                 initWith(buildTypes.getByName("debug"))
-                applicationIdSuffix = if (type == "terminal") ".s04view" else ".s05"
+                applicationIdSuffix =
+                    when (type) {
+                        "terminal" -> ".s04view"
+                        "s05" -> ".s05"
+                        else -> ".s06"
+                    }
                 matchingFallbacks += "debug"
             }
             sourceSets.getByName(type) {
@@ -134,6 +140,7 @@ if (terminalBuilds.isNotEmpty()) {
                     kotlin.directories.add("src/s04Verifier/kotlin")
                     manifest.srcFile("src/s04Verifier/AndroidManifest.xml")
                 } else {
+                    kotlin.directories.add("src/development/kotlin")
                     kotlin.directories.add("src/terminal/java")
                     assets.directories.add("src/terminal/assets")
                 }
