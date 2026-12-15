@@ -8,13 +8,13 @@ export default function (pi: ExtensionAPI) {
   let server: Server | undefined;
   pi.on("session_start", async (event, ctx) => {
     const identity = { pid: process.pid, session: ctx.sessionManager.getSessionId() };
-    log({ type: "start", reason: event.reason, ...identity });
     const bridge = createServer((socket) => socket.end(JSON.stringify(identity) + "\n"));
     await new Promise<void>((resolve, reject) => {
       bridge.once("error", reject);
       bridge.listen(`${root}/bridge.sock`, resolve);
     });
     server = bridge;
+    log({ type: "start", reason: event.reason, ...identity });
   });
   pi.on("session_shutdown", async (event) => {
     const bridge = server;
