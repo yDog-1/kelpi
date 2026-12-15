@@ -39,7 +39,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-"$sdk/platform-tools/adb" -L "tcp:127.0.0.1:$port" --one-device kelpi-k02-no-usb server nodaemon >"$root/adb.log" 2>&1 &
+"$sdk/platform-tools/adb" -L "tcp:$port" --one-device kelpi-k02-no-usb server nodaemon >"$root/adb.log" 2>&1 &
 adb_pid=$!
 export ADB_SERVER_SOCKET=tcp:127.0.0.1:$port
 # Wait for the owned server to bind without letting an adb client start another server.
@@ -48,7 +48,7 @@ for ((i=0; i<100; i++)); do
     if ! listeners=$(timeout 10 ss -ltnpH); then
         echo 'Cannot inspect private ports' >&2; exit 1
     fi
-    if printf '%s\n' "$listeners" | grep -E ":$port[[:space:]]" | grep -Fq "pid=$adb_pid,"; then break; fi
+    if printf '%s\n' "$listeners" | grep -F "127.0.0.1:$port " | grep -Fq "pid=$adb_pid,"; then break; fi
     sleep 0.1
 done
 [[ $i -lt 100 ]] || { echo 'Private ADB server startup timed out' >&2; exit 1; }
