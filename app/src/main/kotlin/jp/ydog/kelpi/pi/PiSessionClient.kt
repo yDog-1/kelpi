@@ -165,7 +165,7 @@ class PiSessionClient internal constructor(
                     } catch (_: HostKeyRejectedBeforeWrite) {
                         rejection = SendOutcome.Rejected("host key rejected")
                     } catch (_: Exception) {
-                        // The bridge may have accepted input before the connection failed.
+                        rejection = null
                     } finally {
                         val rejected = rejection
                         if (rejected != null) {
