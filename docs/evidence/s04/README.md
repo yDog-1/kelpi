@@ -1,25 +1,31 @@
 # ConnectBot output origin and close candidate
 
-`connectbot-origin-close.patch` applies to ConnectBot termlib commit `e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07`. The patch SHA-256 is `cdf3ffe5eb08ab68ef8fe466379c9039d6a4c17d513a3c28b3c918868351e227`. It is a source candidate, not an integrated Kelpi renderer.
+`connectbot-origin-close.patch` applies to ConnectBot termlib commit `e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07`. Its SHA-256 is `196f33149156e958392fd3f4bd0ac7b590680715a0259c36d37add1bd8a0c8c6`. It is a source candidate, not an integrated Kelpi renderer.
 
-The native callback marks output generated while processing terminal input as `TerminalReply`. Keyboard dispatch produces `Keyboard`. The origin travels with the bytes before the handler posts them. `TerminalEmulator.close()` prevents new native use and serializes destruction with in-flight native calls. An already executing callback is not cancelled. `onOutput`, when set, replaces the legacy origin-blind callback.
+The native callback marks output generated while processing terminal input as `TerminalReply`. Keyboard dispatch produces `Keyboard`. The origin travels with the bytes before the handler posts them. `onOutput`, when set, replaces the legacy origin-blind callback.
 
-`replay.txt` records a fresh-clone build and four tests on a private x86_64 API 36 emulator. The tests check a queued terminal reply and keyboard event, resize and its effect on a cursor-position reply, repeated close before use, and concurrent input and close. A race test does not prove all possible interleavings. The close-before-use test does not observe native allocation. Host unit tests were not run because the scratch host CMake setup could not find JNI AWT and JVM libraries.
+`TerminalEmulator.close()` prevents new native use and serializes destruction with in-flight native calls. Queued handler callbacks check whether the terminal is closed. That check is not atomic with invocation: a callback that passed the check can start or finish after close returns. Close does not wait for foreign callbacks, and does not invoke them under the lifecycle lock. Pending snapshot processing ignores the specific closed-terminal exception, not unrelated `IllegalStateException`s.
+
+`replay.txt` records a fresh-clone build and five tests on a private x86_64 API 36 emulator. The tests cover queued terminal reply and keyboard output, resize and a cursor-position reply, repeated close before use, concurrent input and close, and a running callback that completes after close. The race test does not prove all interleavings. The close-before-use test does not observe native allocation. No test injects an unrelated exception during the close race. Host unit tests were not run because the scratch host CMake setup could not find JNI AWT and JVM libraries.
 
 This does not complete S04. The custom interface, terminal-only session, live herdr transport, and physical-device behavior remain unverified.
 
+## Source notices
+
+The patch modifies five files from ConnectBot termlib, copyright 2025 Kenny Root, under the [Apache License 2.0](CONNECTBOT-APACHE-2.0.txt). Each changed source file retains its original header and identifies the modification. The pinned tree has no `NOTICE` file. The patch does not modify or include libvterm source. A distribution containing libvterm, including a compiled library, must retain the complete MIT license and copyright notice in the pinned source at `lib/src/main/cpp/libvterm/LICENSE`.
+
 ## Reproduce
 
-Use a private booted API 36 emulator on an isolated ADB server. The script installs a test APK on the serial you provide. It creates a new source clone and does not change the baseline checkout. This run used the repaired scratch SDK from `/tmp/kelpi-s04-origin-probe/sdk`, copied to `/tmp/kelpi-s04-instrumentation/sdk`. The SDK repair and baseline build are recorded in `/tmp/kelpi-s04-origin-probe/reproduce-baseline.sh` and `reproduce.log`. Gradle dependencies may require network access.
+Use JDK 21, a working Android SDK and a private booted API 36 emulator on an isolated ADB server. The script installs a test APK on the specified serial. It clones the pinned baseline and does not modify it. Gradle dependencies may require network access.
 
 ```sh
-export ANDROID_HOME=/tmp/kelpi-s04-instrumentation/sdk
-export JAVA_HOME=/nix/store/74icc1j3bvsjqs51mih1qh9gafawpdq2-openjdk-21.0.13.0.2+1
-export ADB=/tmp/kelpi-sdk-root/platform-tools/adb
+export ANDROID_HOME=/path/to/android-sdk
+export JAVA_HOME=/path/to/jdk-21
+export ADB="$ANDROID_HOME/platform-tools/adb"
 export ANDROID_ADB_SERVER_PORT=5039 ANDROID_SERIAL=emulator-5580
-export AAPT2=/tmp/kelpi-sdk-root/build-tools/36.0.0/aapt2
-export BASELINE_SOURCE=/tmp/kelpi-s04-origin-probe/source
+export AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+export BASELINE_SOURCE=/path/to/connectbot-termlib-checkout
 bash docs/evidence/s04/run-origin-test.sh
 ```
 
-The run used an API 36 Google APIs x86_64 AVD under `/tmp/kelpi-s04-instrumentation/avd` and the emulator in `/tmp/kelpi-sdk-root/emulator`. Its ADB server and emulator were separate from user devices. The test manifest adds the Android test libraries only to the disposable test build.
+Choose an unused ADB server port and emulator serial. The test manifest adds Android test libraries only to the disposable test build.

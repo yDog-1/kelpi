@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Requires the repaired SDK, a private ADB server and its booted API 36 emulator.
-: "${ANDROID_HOME:?Set ANDROID_HOME to the repaired scratch SDK}"
+# Requires an Android SDK, a private ADB server and its booted API 36 emulator.
+: "${ANDROID_HOME:?Set ANDROID_HOME to an Android SDK}"
 : "${JAVA_HOME:?Set JAVA_HOME to JDK 21}"
 : "${ADB:?Set ADB to the platform-tools adb binary}"
 : "${ANDROID_ADB_SERVER_PORT:?Set the private ADB server port}"
@@ -11,7 +11,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/kelpi-s04-replay.XXXXXXXX")
 echo "Replay directory: $work"
-echo 'cdf3ffe5eb08ab68ef8fe466379c9039d6a4c17d513a3c28b3c918868351e227  '"$here/connectbot-origin-close.patch" | sha256sum -c -
+echo '196f33149156e958392fd3f4bd0ac7b590680715a0259c36d37add1bd8a0c8c6  '"$here/connectbot-origin-close.patch" | sha256sum -c -
 git clone --quiet --no-hardlinks "$BASELINE_SOURCE" "$work/source"
 cd "$work/source"
 git checkout --quiet e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07
@@ -31,4 +31,4 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME" PATH="$JAVA_HOME/bin:$PATH"
 "$ADB" -s "$ANDROID_SERIAL" wait-for-device
 "$ADB" -s "$ANDROID_SERIAL" install -r lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk
 "$ADB" -s "$ANDROID_SERIAL" shell am instrument -w -r -e class org.connectbot.terminal.OriginLifecycleTest org.connectbot.terminal.test/android.test.InstrumentationTestRunner | tee "$work/instrumentation.log"
-grep -q 'OK (4 tests)' "$work/instrumentation.log"
+grep -q 'OK (5 tests)' "$work/instrumentation.log"

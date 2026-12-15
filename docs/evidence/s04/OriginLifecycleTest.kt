@@ -32,6 +32,29 @@ class OriginLifecycleTest : InstrumentationTestCase() {
         } finally { release.countDown(); terminal.close(); thread.quitSafely() }
     }
 
+    fun testCloseDoesNotWaitForRunningOutputCallback() {
+        val thread = HandlerThread("running-output").apply { start() }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val terminal = TerminalEmulatorFactory.create(looper = thread.looper, onOutput = { _, _ ->
+            entered.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            finished.countDown()
+        })
+        try {
+            terminal.dispatchCharacter(0, 'x'.code)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val closer = Thread { terminal.close() }
+            closer.start()
+            closer.join(5000)
+            assertFalse("close waited for callback", closer.isAlive)
+            assertEquals(1L, finished.count)
+            release.countDown()
+            assertTrue(finished.await(5, TimeUnit.SECONDS))
+        } finally { release.countDown(); terminal.close(); thread.quitSafely() }
+    }
+
     fun testCloseBeforeLazyInitializationAndRepeatedClose() {
         val terminal = TerminalEmulatorFactory.create()
         terminal.close()

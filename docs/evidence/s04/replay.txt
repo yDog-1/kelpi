@@ -1,5 +1,5 @@
-Replay directory: /tmp/kelpi-s04-replay.qdYz8FsE
-/home/ydog-1/.local/share/ghq/github.com/yDog-1/kelpi/.claude/worktrees/agent-a60b7a53a631fad36/docs/evidence/s04/connectbot-origin-close.patch: OK
+Replay directory: /tmp/kelpi-s04-replay.N0f41kSn
+/home/ydog-1/.local/share/ghq/github.com/yDog-1/kelpi/.claude/worktrees/agent-a4ccc345e66005392/docs/evidence/s04/connectbot-origin-close.patch: OK
 Note: switching to 'e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07'.
 
 You are in 'detached HEAD' state. You can look around, make experimental
@@ -44,21 +44,16 @@ WARNING: The option setting 'android.jetifier.ignorelist=bcprov-jdk15on' is expe
 > Task :lib:parseDebugLocalResources FROM-CACHE
 > Task :lib:generateDebugRFile FROM-CACHE
 > Task :lib:copyDebugJniLibsProjectAndLocalJars
-> Task :lib:extractDebugAnnotations FROM-CACHE
+> Task :lib:extractDebugAnnotations
 > Task :lib:extractDeepLinksForAarDebug FROM-CACHE
 > Task :lib:generateDebugAssets UP-TO-DATE
 > Task :lib:mergeDebugAssets
-> Task :lib:compileDebugKotlin FROM-CACHE
 > Task :lib:javaPreCompileDebug FROM-CACHE
-> Task :lib:compileDebugJavaWithJavac NO-SOURCE
-> Task :lib:mergeDebugGeneratedProguardFiles
-> Task :lib:mergeDebugConsumerProguardFiles
 > Task :lib:prepareDebugArtProfile
 > Task :lib:prepareLintJarForPublish
 > Task :lib:processDebugManifest FROM-CACHE
-> Task :lib:processDebugJavaRes
-> Task :lib:writeDebugAarMetadata
 > Task :lib:preDebugAndroidTestBuild UP-TO-DATE
+> Task :lib:writeDebugAarMetadata
 > Task :lib:generateDebugAndroidTestResources FROM-CACHE
 > Task :lib:packageDebugAndroidTestResources FROM-CACHE
 > Task :lib:processDebugAndroidTestNavigationResources FROM-CACHE
@@ -66,54 +61,68 @@ WARNING: The option setting 'android.jetifier.ignorelist=bcprov-jdk15on' is expe
 > Task :lib:generateDebugAndroidTestRFile FROM-CACHE
 > Task :lib:javaPreCompileDebugAndroidTest FROM-CACHE
 > Task :lib:generateDebugAndroidTestAssets UP-TO-DATE
-> Task :lib:bundleLibCompileToJarDebug
 > Task :lib:mergeDebugAndroidTestAssets
-> Task :lib:mergeDebugJavaResource
-> Task :lib:compileDebugAndroidTestKotlin FROM-CACHE
-> Task :lib:syncDebugLibJars FROM-CACHE
-> Task :lib:bundleDebugAar
-> Task :lib:assembleDebug
-> Task :lib:compileDebugAndroidTestJavaWithJavac NO-SOURCE
 > Task :lib:compressDebugAndroidTestAssets FROM-CACHE
 > Task :lib:generateDebugAndroidTestGlobalSynthetics FROM-CACHE
 > Task :lib:generateDebugAndroidTestJacocoPropertiesFile
-> Task :lib:processDebugAndroidTestJavaRes
-> Task :lib:checkDebugAndroidTestDuplicateClasses
 > Task :lib:desugarDebugAndroidTestFileDependencies FROM-CACHE
-> Task :lib:mergeExtDexDebugAndroidTest FROM-CACHE
+> Task :lib:checkDebugAndroidTestDuplicateClasses
 > Task :lib:checkDebugAndroidTestAarMetadata
 > Task :lib:mapDebugAndroidTestSourceSetPaths
+> Task :lib:mergeExtDexDebugAndroidTest FROM-CACHE
 > Task :lib:compileDebugAndroidTestNavigationResources FROM-CACHE
 > Task :lib:mapDebugSourceSetPaths
 > Task :lib:compileDebugLibraryResources FROM-CACHE
-> Task :lib:bundleLibRuntimeToDirDebug
 > Task :lib:mergeDebugAndroidTestResources FROM-CACHE
-> Task :lib:mergeLibDexDebugAndroidTest FROM-CACHE
 > Task :lib:extractDeepLinksDebug FROM-CACHE
-> Task :lib:mergeDebugAndroidTestJavaResource
 > Task :lib:processDebugAndroidTestManifest
 > Task :lib:processDebugAndroidTestResources FROM-CACHE
-> Task :lib:dexBuilderDebugAndroidTest FROM-CACHE
-> Task :lib:mergeProjectDexDebugAndroidTest FROM-CACHE
 > Task :lib:mergeDebugAndroidTestJniLibFolders
 > Task :lib:copyDebugJniLibsProjectOnly
 > Task :lib:validateSigningDebugAndroidTest
-> Task :lib:writeDebugAndroidTestSigningConfigVersions
 > Task :lib:mergeDebugAndroidTestNativeLibs
+> Task :lib:writeDebugAndroidTestSigningConfigVersions
 > Task :lib:stripDebugAndroidTestDebugSymbols
+> Task :lib:compileDebugKotlin
+w: file:///tmp/kelpi-s04-replay.N0f41kSn/source/lib/src/main/java/org/connectbot/terminal/AccessibilityOverlay.kt:73:28 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///tmp/kelpi-s04-replay.N0f41kSn/source/lib/src/main/java/org/connectbot/terminal/Terminal.kt:425:28 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///tmp/kelpi-s04-replay.N0f41kSn/source/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt:318:30 This class is not recommended for use in Kotlin. Use 'kotlin.Any' instead.
+
+> Task :lib:compileDebugJavaWithJavac NO-SOURCE
+> Task :lib:mergeDebugGeneratedProguardFiles
+> Task :lib:mergeDebugConsumerProguardFiles
+> Task :lib:processDebugJavaRes
+> Task :lib:bundleLibRuntimeToDirDebug
+> Task :lib:bundleLibCompileToJarDebug
+> Task :lib:mergeDebugJavaResource
+> Task :lib:syncDebugLibJars
+> Task :lib:bundleDebugAar
+> Task :lib:assembleDebug
+
+> Task :lib:compileDebugAndroidTestKotlin
+w: file:///tmp/kelpi-s04-replay.N0f41kSn/source/lib/src/androidTest/java/org/connectbot/terminal/OriginLifecycleTest.kt:5:8 'class InstrumentationTestCase : TestCase' is deprecated. Deprecated in Java.
+w: file:///tmp/kelpi-s04-replay.N0f41kSn/source/lib/src/androidTest/java/org/connectbot/terminal/OriginLifecycleTest.kt:10:29 'constructor(): InstrumentationTestCase' is deprecated. Deprecated in Java.
+w: file:///tmp/kelpi-s04-replay.N0f41kSn/source/lib/src/androidTest/java/org/connectbot/terminal/OriginLifecycleTest.kt:10:29 'class InstrumentationTestCase : TestCase' is deprecated. Deprecated in Java.
+
+> Task :lib:compileDebugAndroidTestJavaWithJavac NO-SOURCE
+> Task :lib:processDebugAndroidTestJavaRes
+> Task :lib:mergeDebugAndroidTestJavaResource
+> Task :lib:dexBuilderDebugAndroidTest
+> Task :lib:mergeProjectDexDebugAndroidTest
+> Task :lib:mergeLibDexDebugAndroidTest
 > Task :lib:packageDebugAndroidTest
 > Task :lib:createDebugAndroidTestApkListingFileRedirect
 > Task :lib:assembleDebugAndroidTest
 
-BUILD SUCCESSFUL in 33s
-71 actionable tasks: 41 executed, 30 from cache
+BUILD SUCCESSFUL in 1m 59s
+71 actionable tasks: 48 executed, 23 from cache
 Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.5.1/userguide/configuration_cache_enabling.html
 Performing Streamed Install
 Success
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
 INSTRUMENTATION_STATUS: current=1
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=
 org.connectbot.terminal.OriginLifecycleTest:
 INSTRUMENTATION_STATUS: test=testCloseBeforeLazyInitializationAndRepeatedClose
@@ -121,57 +130,71 @@ INSTRUMENTATION_STATUS_CODE: 1
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
 INSTRUMENTATION_STATUS: current=1
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=.
 INSTRUMENTATION_STATUS: test=testCloseBeforeLazyInitializationAndRepeatedClose
 INSTRUMENTATION_STATUS_CODE: 0
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
 INSTRUMENTATION_STATUS: current=2
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=
-INSTRUMENTATION_STATUS: test=testConcurrentNativeUseAndClose
+INSTRUMENTATION_STATUS: test=testCloseDoesNotWaitForRunningOutputCallback
 INSTRUMENTATION_STATUS_CODE: 1
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
 INSTRUMENTATION_STATUS: current=2
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=testCloseDoesNotWaitForRunningOutputCallback
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=testConcurrentNativeUseAndClose
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=.
 INSTRUMENTATION_STATUS: test=testConcurrentNativeUseAndClose
 INSTRUMENTATION_STATUS_CODE: 0
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
-INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: current=4
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=
 INSTRUMENTATION_STATUS: test=testDsrAndKeyboardQueuedBeforeDispatch
 INSTRUMENTATION_STATUS_CODE: 1
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
-INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: current=4
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=.
 INSTRUMENTATION_STATUS: test=testDsrAndKeyboardQueuedBeforeDispatch
 INSTRUMENTATION_STATUS_CODE: 0
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
-INSTRUMENTATION_STATUS: current=4
+INSTRUMENTATION_STATUS: current=5
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=
 INSTRUMENTATION_STATUS: test=testResizeAndReplyReflectNativeDimensions
 INSTRUMENTATION_STATUS_CODE: 1
 INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
-INSTRUMENTATION_STATUS: current=4
+INSTRUMENTATION_STATUS: current=5
 INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
-INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: numtests=5
 INSTRUMENTATION_STATUS: stream=.
 INSTRUMENTATION_STATUS: test=testResizeAndReplyReflectNativeDimensions
 INSTRUMENTATION_STATUS_CODE: 0
 INSTRUMENTATION_RESULT: stream=
-Test results for InstrumentationTestRunner=....
-Time: 1.554
+Test results for InstrumentationTestRunner=.....
+Time: 0.306
 
-OK (4 tests)
+OK (5 tests)
 
 
 INSTRUMENTATION_CODE: -1
