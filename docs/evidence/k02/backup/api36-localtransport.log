@@ -1,0 +1,64 @@
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>
+* daemon not running; starting now at tcp:15571
+* daemon started successfully
+emulator pid=1723822
+BOOT_READY
+36
+network namespace: net:[4026534230], emulator PID: 1723822
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Performing Streamed Install
+Success
+INSTRUMENTATION_RESULT: stream=
+SEED_PASS
+
+INSTRUMENTATION_CODE: -1
+network namespace: net:[4026534230], emulator PID: 1723822
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Backup Manager now enabled
+network namespace: net:[4026534230], emulator PID: 1723822
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Running incremental backup for 1 requested packages.
+Package @pm@ with result: Success
+Package jp.ydog.kelpi.k02backup with progress: 512/1024
+Package jp.ydog.kelpi.k02backup with progress: 2048/1024
+Package jp.ydog.kelpi.k02backup with progress: 2560/1024
+Package jp.ydog.kelpi.k02backup with progress: 3072/1024
+Package jp.ydog.kelpi.k02backup with result: Success
+Backup finished with result: Success
+network namespace: net:[4026534230], emulator PID: 1723822
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+RESTORE_SETS
+  1 : Local disk image
+WAITING_FOR_RESTORE_TOKEN
+network namespace: net:[4026534230], emulator PID: 1723822
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Auto restore is now disabled for user 0
+Success
+Performing Streamed Install
+Success
+network namespace: net:[4026534230], emulator PID: 1723822
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+RESTORE_OUTPUT
+Scheduling restore: Local disk image
+restoreStarting: 1 packages
+onUpdate: 1 = jp.ydog.kelpi.k02backup
+restoreFinished: 0
+done
+INSTRUMENTATION_RESULT: stream=
+RESTORE_PASS
+
+INSTRUMENTATION_CODE: -1
+PROOF_PASS
+CLEANUP exit=0

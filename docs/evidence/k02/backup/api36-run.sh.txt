@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+D=/tmp/kelpi-k02-backup-run.uFd22s
+ROOT=/home/ydog-1/.local/share/ghq/github.com/yDog-1/kelpi/.claude/worktrees/agent-a7caa5ebf0627682b
+export ANDROID_HOME=/nix/store/3x7d9bx21ir9pm8hq7m4w0x1fiz4k4sv-androidsdk/libexec/android-sdk
+export ANDROID_AVD_HOME="$D/avd" HOME="$D/home"
+export PATH=/tmp/kelpi-s04-sdk-no-ndk-499710/platform-tools:$PATH
+export K02_ADB_SERVER_PORT=15571 ANDROID_ADB_SERVER_PORT=15571 ANDROID_SERIAL=emulator-15574
+unset ADB_SERVER_SOCKET
+mkdir -p "$HOME"
+cleanup() {
+  code=$?
+  echo "CLEANUP exit=$code"
+  adb -H 127.0.0.1 -P "$K02_ADB_SERVER_PORT" kill-server || true
+  if [[ ${K02_EMULATOR_PID:-} ]]; then kill "$K02_EMULATOR_PID" 2>/dev/null || true; wait "$K02_EMULATOR_PID" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+ip link set lo up
+ip -brief link
+adb -P "$K02_ADB_SERVER_PORT" start-server
+"$ANDROID_HOME/emulator/emulator" -avd k02backup -port 15574 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect > "$D/emulator.log" 2>&1 &
+export K02_EMULATOR_PID=$!
+echo "emulator pid=$K02_EMULATOR_PID"
+a=(adb -H 127.0.0.1 -P "$K02_ADB_SERVER_PORT" -s "$ANDROID_SERIAL")
+ready=0
+for i in $(seq 1 240); do
+  kill -0 "$K02_EMULATOR_PID" || { echo 'emulator exited'; exit 1; }
+  if [[ $("${a[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then ready=1; break; fi
+  sleep 2
+done
+[[ $ready == 1 ]] || { echo 'boot timed out'; exit 1; }
+echo 'BOOT_READY'
+"${a[@]}" shell getprop ro.build.version.sdk
+# Wait for the service to initialize without changing its state.
+for i in $(seq 1 60); do
+  if "${a[@]}" shell bmgr list transports 2>/dev/null | tr -d '\r' | grep -q 'com.android.localtransport/.LocalTransport'; then break; fi
+  sleep 2
+done
+guard() { "$ROOT/docs/evidence/k02/backup/guard.sh"; }
+guard
+"${a[@]}" install "$D/fixture.apk"
+seed=$("${a[@]}" shell am instrument -w -r -e phase seed jp.ydog.kelpi.k02backup/.BackupFixture | tr -d '\r')
+printf '%s\n' "$seed"
+grep -qx SEED_PASS <<< "$seed"; grep -qx 'INSTRUMENTATION_CODE: -1' <<< "$seed"
+guard
+"${a[@]}" shell bmgr enable true
+guard
+backup=$("${a[@]}" shell bmgr backupnow jp.ydog.kelpi.k02backup | tr -d '\r')
+printf '%s\n' "$backup"
+grep -Eq 'Package jp\.ydog\.kelpi\.k02backup with result: Success' <<< "$backup"
+guard
+sets=$("${a[@]}" shell bmgr list sets | tr -d '\r')
+printf 'RESTORE_SETS\n%s\n' "$sets"
+echo 'WAITING_FOR_RESTORE_TOKEN'
+for i in $(seq 1 180); do [[ -f "$D/token" ]] && break; sleep 2; done
+[[ -f "$D/token" ]] || { echo 'Token wait timed out'; exit 1; }
+token=$(< "$D/token")
+[[ $token =~ ^[0-9a-fA-F]+$ ]] || { echo 'Invalid restore token'; exit 1; }
+# Disable automatic restore so the explicitly requested restore is the source of the positive control.
+guard
+"${a[@]}" shell bmgr autorestore false
+"${a[@]}" uninstall jp.ydog.kelpi.k02backup
+"${a[@]}" install "$D/fixture.apk"
+guard
+restore=$("${a[@]}" shell bmgr restore "$token" jp.ydog.kelpi.k02backup | tr -d '\r')
+printf 'RESTORE_OUTPUT\n%s\n' "$restore"
+grep -Eq 'restoreFinished: 0' <<< "$restore"
+verify=$("${a[@]}" shell am instrument -w -r -e phase verify jp.ydog.kelpi.k02backup/.BackupFixture | tr -d '\r')
+printf '%s\n' "$verify"
+grep -qx RESTORE_PASS <<< "$verify"; grep -qx 'INSTRUMENTATION_CODE: -1' <<< "$verify"
+echo PROOF_PASS
