@@ -28,14 +28,14 @@ fixture=$(dirname "${fields[6]}")
 "${adb[@]}" shell am instrument -w -r -e phase trusted -e host 127.0.0.1 -e port 32170 -e user "${fields[1]}" -e hostKey "${fields[2]}" -e changedHostKey "${fields[3]}" -e command "${fields[4]}" -e terminal "${fields[5]}" "$package/.ProbeInstrumentation" > "$root/result.log" 2>&1 &
 probe=$!
 for ((i=0;i<200;i++)); do
-  if "${adb[@]}" shell run-as "$package" test -s files/client.pub 2>/dev/null; then break; fi
-  kill -0 "$probe" || { wait "$probe" || true; exit 1; }
+  if "${adb[@]}" exec-out run-as "$package" cat files/client.pub > "$root/client.pub" 2>/dev/null && grep -q '^ssh-rsa ' "$root/client.pub"; then break; fi
+  if ! kill -0 "$probe" 2>/dev/null; then "${adb[@]}" shell run-as "$package" ls files || true; wait "$probe" || true; exit 1; fi
   sleep .1
 done
 "${adb[@]}" exec-out run-as "$package" cat files/client.pub > "$root/client.pub"
 ssh-keygen -lf "$root/client.pub" >/dev/null
 cp "$root/client.pub" "$fixture/authorized_keys"
-"${adb[@]}" shell run-as "$package" touch files/operator-ready
+"${adb[@]}" shell "run-as $package sh -c 'echo ready > files/operator-ready'"
 wait "$probe"
 grep -Fx 'INSTRUMENTATION_RESULT: result=A02_TRUSTED_PASS' "$root/result.log"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$root/result.log"
