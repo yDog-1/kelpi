@@ -79,6 +79,7 @@ See the [initial feasibility findings](evidence/initial-feasibility.md) for earl
 - [P03: native Pi access](evidence/p03/README.md) found no documented structured access to the original interactive process and demonstrated fresh RPC as a separate process.
 - [P04: Pi extension lifecycle](evidence/p04/README.md) verified local structured identity access after startup installation and after an idle operator-assisted reload.
 - [P05: original-process recovery over SSH](evidence/p05/README.md) verified response recovery without input replay after lost acknowledgment and mid-stream disconnects. Both cases passed with a separate herdr observer attached.
+- [P06: standard dialogs in interactive Pi](evidence/p06/README.md) verified terminal answers and cancellations for selection, input, and confirmation. Pi 1.10.0 exposes lifecycle notifications but no documented resolver for an observer of an existing interactive dialog. Keep these dialogs in the terminal.
 - [A01: Android SDK consumption](evidence/a01/README.md) records a successful disposable consumer build against the pinned AAR at minSdk 26.
 - [A02: Android SSH foreground probe](evidence/a02/README.md) verified real session retrieval and changed host key rejection on an emulator. The physical-device check is open.
 - [H01: retained Pi history](evidence/h01/README.md) verified reads of live and ended fixtures and resumed the ended fixture in a new process.
