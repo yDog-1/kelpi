@@ -2,7 +2,7 @@
 
 This sibling of the [encrypted KeyFiles probe](../encrypted/README.md) generates an RSA key on Android and encrypts its PKCS#8 private key with Bouncy Castle. The host authorizes the generated public key in the existing A02 SSH fixture. The pinned SDK reads the encrypted file through `SshCredentials.KeyFiles` and calls `terminal.list`.
 
-The original scratch run on an API 36 x86-64 emulator reported `A02_TRUSTED_PASS`, instrumentation code `-1`, and one fixture forced command. The scratch runner checked those results. The overlay below packages that scratch; it has not itself been replayed. It does not establish wrong-passphrase or changed-host-key behavior for an Android-generated key. It does not test API 26, a physical device, production credential storage, process death, or the K02 store. The passphrase is held in process memory as a string, and the probe deletes the private file on normal completion or caught failure, not necessarily after process death.
+An independent run of the packaged overlay on an API 36 x86-64 emulator reported `A02_TRUSTED_PASS`, instrumentation code `-1`, and one fixture forced command. The runner verified that `terminal.list` returned the fixture terminal. This does not establish wrong-passphrase or changed-host-key behavior for an Android-generated key. It does not test API 26, a physical device, production credential storage, process death, or the K02 store. The passphrase is held in process memory as a string, and the probe deletes the private file on normal completion or caught failure, not necessarily after process death.
 
 ## Prepare
 
