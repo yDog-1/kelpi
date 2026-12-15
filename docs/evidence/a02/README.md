@@ -1,6 +1,6 @@
 # A02: Android SSH foreground probe
 
-**Emulator observed; A02 remains open for a physical device.** This disposable Android consumer publishes the A01-pinned herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44` to a temporary Maven repository and verifies that the Android AAR is selected. The snapshot version is not the pin: the archived Git commit is. It uses A01's AGP 9.2.0, Kotlin/Compose compiler 2.4.21, JDK 17, SDK 36, and minSdk 26. The fixture and credentials are synthetic. Do not use a production SSH key or host.
+**A02 passed on an emulator and a physical device.** This disposable Android consumer publishes the A01-pinned herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44` to a temporary Maven repository and verifies that the Android AAR is selected. The snapshot version is not the pin: the archived Git commit is. It uses A01's AGP 9.2.0, Kotlin/Compose compiler 2.4.21, JDK 17, SDK 36, and minSdk 26. The fixture and credentials are synthetic. Do not use a production SSH key or host.
 
 The trusted phase pins a supplied SSH host key, authenticates with a test private key, connects to framed Core, and checks that `terminal.list` contains the expected live terminal address. After the server's host key is rotated at the **same endpoint**, the changed phase retains the original pin and requires `HostKeyRejected` with reason `CHANGED` and the expected new key fingerprint. The keys must be distinct and have the same algorithm. Separate invocations mean the operator must preserve the endpoint and original pin between phases; the probe does not persist trust. A successful run is not evidence of secure credential storage or lifecycle behavior.
 
@@ -64,4 +64,8 @@ INSTRUMENTATION_RESULT: result=A02_CHANGED_PASS
 INSTRUMENTATION_CODE: -1
 ```
 
-The first phase obtained the fixture's live terminal address through `terminal.list`; the second required `CHANGED` for the replacement key while retaining the original pin. The test also passed against a separately prepared loopback fixture using the emulator's `10.0.2.2` host address. No physical device was available, and no physical-device result is claimed. Repeat both phases on an explicitly selected physical device to complete A02. A foreground pass does not establish background operation or secure credential storage.
+The first phase obtained the fixture's live terminal address through `terminal.list`. The second required `CHANGED` for the replacement key while retaining the original pin. The test also passed against a separately prepared loopback fixture using the emulator's `10.0.2.2` host address.
+
+On a USB-connected Samsung SCV45 running Android 12 (API 31), the pinned AAR consumer used `adb reverse` to reach the checked-in fixture. The trusted phase returned `A02_TRUSTED_PASS`. After the fixture rotated its host key on the same port, the changed phase returned `A02_CHANGED_PASS`. Both instrumentation runs returned code `-1`. The probe app and reverse mapping were removed after the run.
+
+These results establish foreground SSH behavior for the tested setups. They do not establish background operation or secure credential storage.

@@ -81,8 +81,8 @@ See the [initial feasibility findings](evidence/initial-feasibility.md) for earl
 - [P05: original-process recovery over SSH](evidence/p05/README.md) verified response recovery without input replay after lost acknowledgment and mid-stream disconnects. Both cases passed with a separate herdr observer attached.
 - [P06: standard dialogs in interactive Pi](evidence/p06/README.md) verified terminal answers and cancellations for selection, input, and confirmation. Pi 1.10.0 exposes lifecycle notifications but no documented resolver for an observer of an existing interactive dialog. Keep these dialogs in the terminal.
 - [A01: Android SDK consumption](evidence/a01/README.md) records a successful disposable consumer build against the pinned AAR at minSdk 26.
-- [A02: Android SSH foreground probe](evidence/a02/README.md) verified real session retrieval and changed host key rejection on an emulator. The physical-device check is open.
+- [A02: Android SSH foreground probe](evidence/a02/README.md) passed on an Android 16 emulator and a Samsung SCV45 running Android 12. Both retrieved real session data from a trusted host and rejected its changed host key.
 - [H01: retained Pi history](evidence/h01/README.md) verified reads of live and ended fixtures and resumed the ended fixture in a new process.
 - [N01: Pi status and reconnect](evidence/n01/README.md) verified local status transitions and showed that a fresh snapshot does not replay missed transitions.
 
-P05 used a disposable, startup-configured Pi session on one test host. A02 remains open until both foreground SSH checks pass on a physical Android device.
+P05 used a disposable, startup-configured Pi session on one test host. With P05 and A02 complete, S01 and S04 can start in parallel. A03 can also start and does not block the first end-to-end flow.
