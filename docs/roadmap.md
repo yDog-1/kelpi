@@ -1,16 +1,36 @@
 # Kelpi roadmap
 
-Prove that Kelpi can work with a compatible Pi session started independently of the app. In parallel, prove that an Android app consuming herdr-kt can connect over SSH. Then verify one host on Android before expanding the release scope. The [product and host direction](direction.md) defines the first release. The [requirements](requirements.md) describe broader goals.
+The next milestone is a hands-on, one-host Android prototype. A developer can open an existing Pi session, send prompts in chat, and switch to the same terminal. The prototype uses a disposable test host and is not a release. The [product and host direction](direction.md) still defines the first release. The [requirements](requirements.md) describe the longer-term product.
+
+## 1. Complete the prototype
+
+S05 already proves the core flow in an automated, loopback-only Android fixture. It has no launcher entry and supports one structured run per Pi. Keep the [S05 replay](evidence/s05/README.md) as a regression check. The remaining work is to make the flow usable by a person in a separate development build.
+
+| ID | Needs | Owned area | Acceptance check |
+| --- | --- | --- | --- |
+| S06 | S05 | Launchable one-host development build | Launch the prototype from Android without a test runner. Use one developer-provisioned endpoint on a disposable SSH host, a pinned host key, and a disposable test credential. List existing Core sessions. Reject a wrong host key before issuing a remote command. Keep the prototype entry point and test configuration out of ordinary debug and release builds. |
+| S07 | S02, S06 | Repeatable foreground flow and manual verification | Run the prototype walkthrough below on Android with a second herdr client attached. Verify that the chat and terminal use the same Pi process and session. |
+
+The prototype is complete when another developer can follow the setup and run this walkthrough without the replay driver. Use one private emulator and one controlled test host. Start Pi with the supported extension before opening Kelpi.
+
+1. Select the existing Pi session. Send two successive prompts and watch both responses stream.
+2. Switch to the same terminal and back. Open a session without the extension and check that it offers terminal access without a chat composer. Keep standard dialogs and custom Pi interfaces in the terminal.
+3. Interrupt a send before Kelpi can confirm its outcome. Check that Kelpi shows the uncertainty. Reconnect explicitly and verify that Kelpi checks the original run without resending the prompt. Automatic recovery after a full network outage is out of scope.
+4. Disconnect in Kelpi. Check that Kelpi closes its own connections and the second herdr client can still use the original session.
+
+Record the APK, the tested Android and host versions, the setup and cleanup steps, and the limits of the run.
+
+Use the pinned SDK and renderer. Provision the disposable test credential outside the app UI. Keep it out of the repository and APK, and remove it during cleanup. Do not use real keys. SDK publication proceeds separately and does not gate the prototype. Production credential storage and a persistent host service are outside this milestone.
 
 ## Run the work in parallel
 
-- Start `P01`, `P02`, and `A01` independently. The tables are in dependency order, not merge order. Start any packet once its prerequisites pass.
+- Start a packet once its prerequisites pass. Prioritize S06 and S07. Work below the prototype milestone does not block it.
 - Use one PR and one worktree per packet. Branch from main after prerequisites merge. Competing probes use separate scratch directories and synthetic sessions on hosts the developer controls.
 - A packet owns the area named in its row and its tests. Use a separate directory under `docs/evidence/` for each packet's evidence. Keep changes to shared build files or app wiring in integration PRs. If two packets need the same wiring, land it in one PR before the other uses it. Route a shared contract change through its owner before changing consumers.
 - Check behavior in tests and run the real interface named in the acceptance check. A fake is useful for parallel UI work, but does not pass a live integration checkpoint. For performance-sensitive work, record the baseline, workload, metric, and fail threshold before comparing implementations. Keep a rerunnable probe and its results with the packet.
 - Review user-facing interaction changes before merging them. Passing a packet does not set repository-wide merge policy or approve a release.
 
-## 1. Feasibility probes
+## 2. Prototype foundations and prior evidence
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
@@ -19,16 +39,12 @@ Prove that Kelpi can work with a compatible Pi session started independently of 
 | P03 | P01 | Native structured-access probe | Test documented Pi interfaces against the running session. Record whether they can receive a structured event and submit supported input without a new Pi process. Compare with fresh RPC startup. |
 | P04 | P01 | Pi bridge and SSH helper probe | Test an extension loaded by a supported launch setup and use a temporary SSH helper if needed. Compare with an idle operator-initiated `/reload`. Record installation, intervention, lifecycle effects, and cleanup for each path. |
 | P05 | P02, P03, P04 | Pi attach decision and evidence | Over SSH, send one prompt to the original Pi process and stream its structured response. Check process, session, and branch identity before writing. Drop the connection after Pi accepts input but before its acknowledgment arrives, then test a separate drop during streaming. Reconnect with a fresh helper, recover the response, and verify no input replay. Repeat with a second attached herdr viewer. |
-| P06 | P05 | Pi dialog feasibility probe | In the original interactive process, open one selection, input, and confirmation dialog. Show whether a structured client can answer or cancel each once while terminal operation remains available. Record unsupported operations and the upstream interface needed. |
 | A01 | None | SDK consumption and toolchain decision | Build a disposable Kelpi consumer with a pinned herdr-kt AAR. Resolve the minimum Android API and Kotlin metadata mismatches without suppressing compatibility checks. Record the chosen API and toolchain. |
 | A02 | A01 | Android SSH foreground probe | Using the consumed AAR and a test key, retrieve real herdr session data on an emulator and a physical device. A trusted host connects and a changed host key is rejected. |
-| A03 | A02 | Android lifecycle probe | Exercise two test endpoints through app switching, screen off, network loss and recovery, explicit exit, and reboot. Record device, OS, and power settings. Distinguish keeping a connection open from reconnecting. |
 
-**Pi checkpoint.** Starting another Pi process, resuming a session file, and reading terminal output alone do not pass P05. A session started outside Kelpi with a supported Pi extension qualifies for the first release. Operator-assisted attach is evidence only for that path. An unconfigured session gets terminal access. If P05 fails, keep structured chat blocked and identify whether the failure is missing Pi access or a host lifecycle problem. A persistent host service is a candidate only under the [adoption criteria](direction.md#decide-when-to-add-a-host-service). Terminal, Android, history, and live-notification probes can continue.
+**Pi checkpoint.** A compatible session starts outside Kelpi with the supported extension. Starting a new Pi process, resuming a session file, or reading terminal output alone does not pass P05. The operator-assisted reload probe only covers that attach path. Revisit a persistent host service only under the [adoption criteria](direction.md#decide-when-to-add-a-host-service).
 
-**Android checkpoint.** A02 is the foreground gate for the first app integration. A03 is an independent probe for production background behavior. Do not promise continuous screen-off connectivity based on foreground or emulator tests.
-
-## 2. First end-to-end Android flow
+### First end-to-end Android flow
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
@@ -40,21 +56,32 @@ Prove that Kelpi can work with a compatible Pi session started independently of 
 
 S05 produces a development build with one host and test credentials. The [Android app replay](evidence/s05/README.md) covers the startup-configured Pi, terminal fallback, and interrupted-send recovery. It is not a release or a claim of full Pi coverage.
 
-## 3. Daily-use features
+## 3. After the prototype: first release
 
-These packets can proceed on separate branches. Attach and session identity changes belong to the Pi adapter owner. The integration packets verify the real app after the separate changes land.
+Keep the release focused on one foreground host. The production credential path and upgrade to a published SDK do not block S06 or S07. The [credential store and backup tests](evidence/k02/README.md) do not replace live SSH integration. The [draft store test](evidence/d01/README.md) does not replace wiring the app to the store.
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
+| K01 | A02 | SSH key generation and import | A generated key and an imported key each authenticate against an isolated test host. Password login stays unsupported. |
+| K02 | A02 | Host profile and credential storage | Trusted host identity and credentials survive an app restart. Changed host keys are rejected. Confirm the AAR does not require a durable plaintext copy. Private keys do not appear in logs or backups. |
+| K03 | K01, K02, S05 | SSH setup UI and wiring | Add a host in Kelpi, generate or import a key, connect, and reopen the saved connection after restart. |
+| D01 | S01 | Settings and draft storage | App settings and unsent drafts survive process death and restart. Drafts remain associated with the correct host and session. Chat history and tool results stay memory-only by default. |
+| R01 | S07, K03, D01 | First-release verification | On supported Android devices and host setups, verify the one-host flow, strict host-key checks, secure key storage, two-client coexistence, terminal fallback, reconnect without replay, and explicit disconnect. |
+| R02 | R01 | Release scope and compatibility notes | Publish tested versions, host setup steps, and known limitations. Verify any optional feature before advertising it. Do not describe untested behavior as supported. |
+
+## 4. Later features
+
+The first release does not depend on these packets. Add them when their own acceptance checks pass. Keep unsupported Pi actions in the terminal. Do not promise continuous screen-off connectivity or delivery of missed notifications based on foreground evidence.
+
+| ID | Needs | Owned area | Acceptance check |
+| --- | --- | --- | --- |
+| P06 | P05 | Pi dialog feasibility probe | In the original interactive process, open one selection, input, and confirmation dialog. Show whether a structured client can answer or cancel each once while terminal operation remains available. Record unsupported operations and the upstream interface needed. |
 | C01 | P06, S01 | Pi dialog mapping | Represent selection, input, confirmation, cancellation, and a dialog resolved by another client. Keep unsupported dialog actions out of chat until the probe finds a working path. |
 | C02 | C01 | Compose dialog view | Complete or cancel each standard dialog from chat on Android. A dialog answered in the terminal is dismissed without submitting a second reply. |
 | C03 | P02, S05 | Pi operation coverage outside standard dialogs | Drive the remaining operation inventory on the supported Pi versions. Verify chat actions and terminal fallback for custom extension UI. Record gaps instead of claiming parity. |
-| K01 | A02 | SSH key generation and import | A generated key and an imported key each authenticate against an isolated test host. Password login stays unsupported. |
-| K02 | A02 | Host profile and credential storage | Trusted host identity and credentials survive an app restart; changed host keys are rejected. Confirm the AAR does not require a durable plaintext copy. Private keys do not appear in logs or backups. |
-| K03 | K01, K02, S05 | SSH setup UI and wiring | Add a host in Kelpi, generate or import a key, connect, and reopen the saved connection after restart. |
+| A03 | A02 | Android lifecycle probe | Exercise two test endpoints through app switching, screen off, network loss and recovery, explicit exit, and reboot. Record device, OS, and power settings. Distinguish keeping a connection open from reconnecting. |
 | B01 | A03, S01 | Per-host connection lifecycle | Run two connections on a physical device. Interrupt one and recover it without interrupting the other or replaying user input. |
 | B02 | B01, K03 | Android background and exit behavior | Verify app switching, screen off, network recovery, explicit exit, and reboot on supported devices. Exit stops all connections and reboot does not start Kelpi. Report screen-off limits. |
-| D01 | S01 | Settings and draft storage | App settings and unsent drafts survive process death and restart. Drafts remain associated with the correct host and session. Chat history and tool results stay memory-only by default. |
 | H01 | P01 | Host history access probe | Enumerate and read live and ended Pi conversations on a test host. Establish how to identify a conversation and how to resume it without confusing it with live attachment. |
 | H02 | H01, S01 | History query and resume logic | Browse, search, and resume fixture conversations, including ended sessions. Measure search latency and traffic before considering a persistent index. |
 | H03 | H02, S05 | History UI and wiring | Browse, search, and resume real host conversations from Android. Reconnect and check that the result still refers to the selected conversation without duplicate entries. |
@@ -62,13 +89,6 @@ These packets can proceed on separate branches. Attach and session identity chan
 | N02 | S04 | Terminal notification event mapping | Trigger BEL and OSC in a test terminal. Only supported notification events reach the notification interface. |
 | N03 | D01, S01 | Android notification presentation and settings | Test each configured disclosure level against synthetic events. Hidden content stays hidden in the notification and on the lock screen. |
 | N04 | B02, N01, N02, N03 | Multi-host notification integration | Trigger every supported event across two hosts. Reconnecting does not repeat old notifications. Document unrecoverable events. SSH failures and custom Pi extension notifications remain out of scope. |
-
-## 4. Release readiness
-
-| ID | Needs | Owned area | Acceptance check |
-| --- | --- | --- | --- |
-| R01 | S05, K03, D01 | First-release verification | On supported Android devices and host setups, verify the one-host flow, strict host-key checks, secure key storage, two-client coexistence, terminal fallback, reconnect without replay, and explicit disconnect. |
-| R02 | R01 | Release scope and compatibility notes | Publish tested versions, host setup steps, and known limitations. Run the applicable daily-use packet before advertising its feature. Do not describe untested behavior as supported. |
 
 ## Investigation record
 
@@ -85,4 +105,4 @@ See the [initial feasibility findings](evidence/initial-feasibility.md) for earl
 - [H01: retained Pi history](evidence/h01/README.md) verified reads of live and ended fixtures and resumed the ended fixture in a new process.
 - [N01: Pi status and reconnect](evidence/n01/README.md) verified local status transitions and showed that a fresh snapshot does not replay missed transitions.
 
-P05 used a disposable, startup-configured Pi session on one test host. With P05 and A02 complete, S01 and S04 can start in parallel. A03 can also start and does not block the first end-to-end flow.
+P05 used a disposable Pi session with the extension loaded at startup. S05 exercised that setup through the Android fixture. The hand-run prototype check in S07 is still open.
