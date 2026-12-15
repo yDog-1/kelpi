@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Kelpi A03 probe" android:allowBackup="false">
+        <activity android:name=".ProbeActivity" android:exported="false" />
+    </application>
+    <instrumentation android:name=".ProbeInstrumentation" android:targetPackage="jp.ydog.kelpi.a03" />
+</manifest>
