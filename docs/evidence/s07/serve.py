@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run the manual S07 host without controlling Android."""
 
 import json
 import os
