@@ -22,7 +22,9 @@ herdr-core over SSH using herdr-kt.
 - Session and workspace management
 - Native Android notifications
 - Native IME support
-- Direct SSH connectivity without an additional server
+- SSH connectivity, with an optional host control service if needed
+
+See the [product and host direction](docs/direction.md) for the first release scope and the criteria for adding a host service.
 
 ## Technology Stack
 
