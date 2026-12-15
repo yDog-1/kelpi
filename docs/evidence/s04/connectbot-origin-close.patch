@@ -1,0 +1,346 @@
+diff --git a/lib/src/main/cpp/Terminal.cpp b/lib/src/main/cpp/Terminal.cpp
+index b727c1b1..85ff037b 100644
+--- a/lib/src/main/cpp/Terminal.cpp
++++ b/lib/src/main/cpp/Terminal.cpp
+@@ -96,7 +96,7 @@ Terminal::Terminal(JNIEnv* env, jobject callbacks, int rows, int cols)
+     if (!mClearScrollbackMethod) {
+         LOGE("Failed to find clearScrollback method");
+     }
+-    mKeyboardInputMethod = env->GetMethodID(callbacksClass, "onKeyboardInput", "([B)I");
++    mKeyboardInputMethod = env->GetMethodID(callbacksClass, "onKeyboardInput", "([BZ)I");
+     if (!mKeyboardInputMethod) {
+         LOGE("Failed to find onKeyboardInput method");
+     }
+@@ -287,10 +287,12 @@ int Terminal::writeInput(const uint8_t* data, size_t length) {
+     }
+ 
+     // Feed data to libvterm for processing
++    mProcessingInput = true;
+     size_t written = vterm_input_write(mVt, (const char*)data, length);
+ 
+     // Flush screen state to trigger callbacks
+     vterm_screen_flush_damage(mVts);
++    mProcessingInput = false;
+ 
+     return static_cast<int>(written);
+ }
+@@ -1061,7 +1063,7 @@ void Terminal::invokeKeyboardOutput(const char* data, size_t len) {
+     ScopedLocalRef<jbyteArray> array(env, env->NewByteArray(len));
+     env->SetByteArrayRegion(array, 0, len, reinterpret_cast<const jbyte*>(data));
+ 
+-    env->CallIntMethod(mCallbacks, mKeyboardInputMethod, array.get());
++    env->CallIntMethod(mCallbacks, mKeyboardInputMethod, array.get(), static_cast<jboolean>(mProcessingInput));
+     JNI_CHECK_EXCEPTION(env);
+ }
+ 
+diff --git a/lib/src/main/cpp/Terminal.h b/lib/src/main/cpp/Terminal.h
+index 03010d9d..14e6a229 100644
+--- a/lib/src/main/cpp/Terminal.h
++++ b/lib/src/main/cpp/Terminal.h
+@@ -193,6 +193,7 @@ private:
+     // Thread safety. Native entrypoints are serialized by this non-recursive
+     // mutex. Java callbacks invoked from libvterm must not synchronously call
+     // back into Terminal methods; post/defer any work that needs native state.
++    bool mProcessingInput = false;
+     mutable std::mutex mLock;
+ };
+ 
+diff --git a/lib/src/main/java/org/connectbot/terminal/TerminalCallbacks.kt b/lib/src/main/java/org/connectbot/terminal/TerminalCallbacks.kt
+index e280b552..9b4dd562 100644
+--- a/lib/src/main/java/org/connectbot/terminal/TerminalCallbacks.kt
++++ b/lib/src/main/java/org/connectbot/terminal/TerminalCallbacks.kt
+@@ -111,7 +111,7 @@ internal interface TerminalCallbacks {
+      * @param data Byte array containing the data to write to PTY
+      * @return 0 on success
+      */
+-    fun onKeyboardInput(data: ByteArray): Int
++    fun onKeyboardInput(data: ByteArray, isTerminalReply: Boolean): Int
+ 
+     /**
+      * Called when an OSC (Operating System Command) sequence is received.
+diff --git a/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt b/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt
+index 0f4275e1..af3f671f 100644
+--- a/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt
++++ b/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt
+@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import java.nio.ByteBuffer
++import java.util.concurrent.CountDownLatch
+ 
+ /**
+  * URL discovered in terminal output.
+@@ -73,7 +74,11 @@ sealed class UrlScanScope {
+  * so it may be run in a Service on Android. It handles the management of
+  * the terminal emulation state.
+  */
+-sealed interface TerminalEmulator {
++/** Origin of bytes emitted by the terminal for the transport. */
++enum class TerminalOutputOrigin { Keyboard, TerminalReply }
++
++sealed interface TerminalEmulator : AutoCloseable {
++    override fun close()
+     /**
+      * Write data to the terminal (from PTY/transport).
+      */
+@@ -217,6 +222,7 @@ class TerminalEmulatorFactory {
+          *                       when no OSC 8 hyperlink covers the column. Defaults to false.
+          *                       [TerminalEmulator.getUrls] always performs its own one-shot
+          *                       regex URL scan regardless of this setting.
++         * @param onOutput Optional origin-aware output callback. When set, it replaces onKeyboardInput.
+          * @param boldAsBright Whether bold text using low-intensity ANSI colors (0–7) promotes to
+          *                     the corresponding bright palette color (8–15), matching xterm's
+          *                     default boldColors behavior. Defaults to true.
+@@ -234,6 +240,7 @@ class TerminalEmulatorFactory {
+             onProgressChange: ((ProgressState, Int) -> Unit)? = null,
+             autoDetectUrls: Boolean = false,
+             boldAsBright: Boolean = true,
++            onOutput: ((ByteArray, TerminalOutputOrigin) -> Unit)? = null,
+         ): TerminalEmulator = TerminalEmulatorImpl(
+             looper = looper,
+             initialRows = initialRows,
+@@ -247,6 +254,7 @@ class TerminalEmulatorFactory {
+             onProgressChange = onProgressChange,
+             autoDetectUrls = autoDetectUrls,
+             boldAsBright = boldAsBright,
++            onOutput = onOutput,
+         )
+     }
+ }
+@@ -294,6 +302,7 @@ internal class TerminalEmulatorImpl(
+     private val onProgressChange: ((ProgressState, Int) -> Unit)? = null,
+     override val autoDetectUrls: Boolean = false,
+     override val boldAsBright: Boolean = true,
++    private val onOutput: ((ByteArray, TerminalOutputOrigin) -> Unit)? = null,
+ ) : TerminalEmulator,
+     TerminalCallbacks {
+ 
+@@ -360,7 +369,10 @@ internal class TerminalEmulatorImpl(
+     }
+ 
+     // Native terminal instance - MUST be initialized AFTER damageLock and other state
+-    private val terminalNative by lazy {
++    private val lifecycleLock = Any()
++    @Volatile private var closed = false
++    private val closeComplete = CountDownLatch(1)
++    private val nativeDelegate = lazy {
+         TerminalNative(this).apply {
+             resize(initialRows, initialCols)
+             if (setBoldHighbright(boldAsBright) != 0) {
+@@ -369,6 +381,39 @@ internal class TerminalEmulatorImpl(
+         }
+     }
+ 
++    private val terminalNative: TerminalNative
++        get() = synchronized(lifecycleLock) {
++            check(!closed) { "Terminal has been closed" }
++            nativeDelegate.value
++        }
++
++    override fun close() {
++        var owner = false
++        val native = synchronized(lifecycleLock) {
++            if (!closed) {
++                closed = true
++                owner = true
++                if (nativeDelegate.isInitialized()) nativeDelegate.value else null
++            } else {
++                null
++            }
++        }
++        if (!owner) {
++            closeComplete.await()
++            return
++        }
++        try {
++            native?.close()
++            handler.removeCallbacksAndMessages(null)
++        } finally {
++            closeComplete.countDown()
++        }
++    }
++
++    private fun postIfOpen(block: () -> Unit) {
++        handler.post { if (!closed) block() }
++    }
++
+     // Parser for OSC sequences
+     private val oscParser = OscParser()
+ 
+@@ -429,7 +474,7 @@ internal class TerminalEmulatorImpl(
+         invalidateDisplay()
+ 
+         // Resize callback - post to handler to avoid blocking native thread
+-        handler.post {
++        postIfOpen {
+             onResize?.invoke(TerminalDimensions(rows = rows, columns = cols))
+         }
+     }
+@@ -640,7 +685,7 @@ internal class TerminalEmulatorImpl(
+ 
+     override fun bell(): Int {
+         // Bell callback - post to handler to avoid blocking native thread
+-        handler.post {
++        postIfOpen {
+             onBell?.invoke()
+         }
+         return 0
+@@ -770,10 +815,10 @@ internal class TerminalEmulatorImpl(
+         return 1
+     }
+ 
+-    override fun onKeyboardInput(data: ByteArray): Int {
+-        // Keyboard output callback - post to handler
+-        handler.post {
+-            onKeyboardInput.invoke(data)
++    override fun onKeyboardInput(data: ByteArray, isTerminalReply: Boolean): Int {
++        val origin = if (isTerminalReply) TerminalOutputOrigin.TerminalReply else TerminalOutputOrigin.Keyboard
++        postIfOpen {
++            if (onOutput != null) onOutput.invoke(data, origin) else onKeyboardInput.invoke(data)
+         }
+         return 0
+     }
+@@ -806,14 +851,14 @@ internal class TerminalEmulatorImpl(
+ 
+                     is OscParser.Action.ClipboardCopy -> {
+                         // Post clipboard copy to handler thread to avoid blocking native callback
+-                        handler.post {
++                        postIfOpen {
+                             onClipboardCopy?.invoke(action.data)
+                         }
+                     }
+ 
+                     is OscParser.Action.SetProgress -> {
+                         // Post progress change to handler thread to avoid blocking native callback
+-                        handler.post {
++                        postIfOpen {
+                             onProgressChange?.invoke(action.state, action.progress)
+                         }
+                     }
+@@ -879,6 +924,15 @@ internal class TerminalEmulatorImpl(
+      * Process pending updates and emit new snapshot.
+      * This runs on the Handler thread, NOT in the JNI callback.
+      */
++    private fun processPendingUpdatesIfOpen() {
++        if (closed) return
++        try {
++            processPendingUpdates()
++        } catch (e: IllegalStateException) {
++            if (!closed) throw e
++        }
++    }
++
+     @VisibleForTesting
+     fun processPendingUpdates() {
+         // Collect pending changes
+@@ -1330,14 +1384,14 @@ internal class TerminalEmulatorImpl(
+         if (damagePosted) return
+         damagePosted = true
+         if (looper == Looper.getMainLooper()) {
+-            handler.post {
++            postIfOpen {
+                 Choreographer.getInstance().postFrameCallback {
+-                    processPendingUpdates()
++                    processPendingUpdatesIfOpen()
+                 }
+             }
+         } else {
+-            handler.post {
+-                processPendingUpdates()
++            postIfOpen {
++                processPendingUpdatesIfOpen()
+             }
+         }
+     }
+diff --git a/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt b/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt
+index 4aa9178e..4f1340a6 100644
+--- a/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt
++++ b/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt
+@@ -51,6 +51,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param length Number of bytes to read
+      * @return Number of bytes consumed
+      */
++    @Synchronized
+     fun writeInput(buffer: ByteBuffer, length: Int): Int {
+         checkNotClosed()
+         return nativeWriteInputBuffer(nativePtr, buffer, length)
+@@ -65,6 +66,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param length Number of bytes to read
+      * @return Number of bytes consumed
+      */
++    @Synchronized
+     fun writeInput(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Int {
+         checkNotClosed()
+         return nativeWriteInputArray(nativePtr, data, offset, length)
+@@ -77,6 +79,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param cols Number of columns
+      * @return 0 on success
+      */
++    @Synchronized
+     fun resize(rows: Int, cols: Int): Int {
+         checkNotClosed()
+         return nativeResize(nativePtr, rows, cols)
+@@ -90,6 +93,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param key VTermKey value
+      * @return true if handled
+      */
++    @Synchronized
+     fun dispatchKey(modifiers: Int, key: Int): Boolean {
+         checkNotClosed()
+         return nativeDispatchKey(nativePtr, modifiers, key)
+@@ -103,6 +107,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param character Unicode codepoint
+      * @return true if handled
+      */
++    @Synchronized
+     fun dispatchCharacter(modifiers: Int, character: Int): Boolean {
+         checkNotClosed()
+         return nativeDispatchCharacter(nativePtr, modifiers, character)
+@@ -117,6 +122,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param run CellRun object to fill (reusable, call reset() first)
+      * @return Number of cells in the run
+      */
++    @Synchronized
+     fun getCellRun(row: Int, col: Int, run: CellRun): Int {
+         checkNotClosed()
+         return nativeGetCellRun(nativePtr, row, col, run)
+@@ -132,6 +138,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param count Number of colors to set (max 16, default: min(colors.size, 16))
+      * @return Number of colors set, or -1 on error
+      */
++    @Synchronized
+     fun setPaletteColors(colors: IntArray, count: Int = colors.size.coerceAtMost(16)): Int {
+         checkNotClosed()
+         require(count <= 16) { "Can only set up to 16 ANSI palette colors" }
+@@ -149,6 +156,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param background ARGB background color
+      * @return 0 on success, -1 on error
+      */
++    @Synchronized
+     fun setDefaultColors(foreground: Int, background: Int): Int {
+         checkNotClosed()
+         return nativeSetDefaultColors(nativePtr, foreground, background)
+@@ -163,6 +171,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param row Row index (0-based)
+      * @return true if this line is a continuation of the previous line
+      */
++    @Synchronized
+     fun getLineContinuation(row: Int): Boolean {
+         checkNotClosed()
+         return nativeGetLineContinuation(nativePtr, row)
+@@ -177,6 +186,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * @param enabled true to enable bold-as-bright, false to disable
+      * @return 0 on success, -1 on error
+      */
++    @Synchronized
+     fun setBoldHighbright(enabled: Boolean): Int {
+         checkNotClosed()
+         return nativeSetBoldHighbright(nativePtr, enabled)
+@@ -186,6 +196,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+      * Close the terminal and release native resources.
+      * After calling this, the Terminal instance cannot be used.
+      */
++    @Synchronized
+     override fun close() {
+         if (nativePtr != 0L) {
+             nativeDestroy(nativePtr)

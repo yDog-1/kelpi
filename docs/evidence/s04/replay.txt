@@ -1,0 +1,177 @@
+Replay directory: /tmp/kelpi-s04-replay.qdYz8FsE
+/home/ydog-1/.local/share/ghq/github.com/yDog-1/kelpi/.claude/worktrees/agent-a60b7a53a631fad36/docs/evidence/s04/connectbot-origin-close.patch: OK
+Note: switching to 'e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.5.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+
+> Configure project :lib
+WARNING: The option setting 'android.aapt2FromMavenOverride=/tmp/kelpi-sdk-root/build-tools/36.0.0/aapt2' is experimental.
+WARNING: The option setting 'android.jetifier.ignorelist=bcprov-jdk15on' is experimental.
+
+> Task :lib:preBuild UP-TO-DATE
+> Task :lib:preDebugBuild UP-TO-DATE
+> Task :lib:checkDebugAarMetadata
+> Task :lib:configureCMakeDebug[arm64-v8a]
+> Task :lib:buildCMakeDebug[arm64-v8a]
+> Task :lib:configureCMakeDebug[armeabi-v7a]
+> Task :lib:buildCMakeDebug[armeabi-v7a]
+> Task :lib:configureCMakeDebug[x86]
+> Task :lib:buildCMakeDebug[x86]
+> Task :lib:configureCMakeDebug[x86_64]
+> Task :lib:buildCMakeDebug[x86_64]
+> Task :lib:mergeDebugJniLibFolders
+> Task :lib:mergeDebugNativeLibs
+> Task :lib:generateDebugResources FROM-CACHE
+> Task :lib:packageDebugResources FROM-CACHE
+> Task :lib:processDebugNavigationResources FROM-CACHE
+> Task :lib:stripDebugDebugSymbols
+> Task :lib:parseDebugLocalResources FROM-CACHE
+> Task :lib:generateDebugRFile FROM-CACHE
+> Task :lib:copyDebugJniLibsProjectAndLocalJars
+> Task :lib:extractDebugAnnotations FROM-CACHE
+> Task :lib:extractDeepLinksForAarDebug FROM-CACHE
+> Task :lib:generateDebugAssets UP-TO-DATE
+> Task :lib:mergeDebugAssets
+> Task :lib:compileDebugKotlin FROM-CACHE
+> Task :lib:javaPreCompileDebug FROM-CACHE
+> Task :lib:compileDebugJavaWithJavac NO-SOURCE
+> Task :lib:mergeDebugGeneratedProguardFiles
+> Task :lib:mergeDebugConsumerProguardFiles
+> Task :lib:prepareDebugArtProfile
+> Task :lib:prepareLintJarForPublish
+> Task :lib:processDebugManifest FROM-CACHE
+> Task :lib:processDebugJavaRes
+> Task :lib:writeDebugAarMetadata
+> Task :lib:preDebugAndroidTestBuild UP-TO-DATE
+> Task :lib:generateDebugAndroidTestResources FROM-CACHE
+> Task :lib:packageDebugAndroidTestResources FROM-CACHE
+> Task :lib:processDebugAndroidTestNavigationResources FROM-CACHE
+> Task :lib:parseDebugAndroidTestLocalResources FROM-CACHE
+> Task :lib:generateDebugAndroidTestRFile FROM-CACHE
+> Task :lib:javaPreCompileDebugAndroidTest FROM-CACHE
+> Task :lib:generateDebugAndroidTestAssets UP-TO-DATE
+> Task :lib:bundleLibCompileToJarDebug
+> Task :lib:mergeDebugAndroidTestAssets
+> Task :lib:mergeDebugJavaResource
+> Task :lib:compileDebugAndroidTestKotlin FROM-CACHE
+> Task :lib:syncDebugLibJars FROM-CACHE
+> Task :lib:bundleDebugAar
+> Task :lib:assembleDebug
+> Task :lib:compileDebugAndroidTestJavaWithJavac NO-SOURCE
+> Task :lib:compressDebugAndroidTestAssets FROM-CACHE
+> Task :lib:generateDebugAndroidTestGlobalSynthetics FROM-CACHE
+> Task :lib:generateDebugAndroidTestJacocoPropertiesFile
+> Task :lib:processDebugAndroidTestJavaRes
+> Task :lib:checkDebugAndroidTestDuplicateClasses
+> Task :lib:desugarDebugAndroidTestFileDependencies FROM-CACHE
+> Task :lib:mergeExtDexDebugAndroidTest FROM-CACHE
+> Task :lib:checkDebugAndroidTestAarMetadata
+> Task :lib:mapDebugAndroidTestSourceSetPaths
+> Task :lib:compileDebugAndroidTestNavigationResources FROM-CACHE
+> Task :lib:mapDebugSourceSetPaths
+> Task :lib:compileDebugLibraryResources FROM-CACHE
+> Task :lib:bundleLibRuntimeToDirDebug
+> Task :lib:mergeDebugAndroidTestResources FROM-CACHE
+> Task :lib:mergeLibDexDebugAndroidTest FROM-CACHE
+> Task :lib:extractDeepLinksDebug FROM-CACHE
+> Task :lib:mergeDebugAndroidTestJavaResource
+> Task :lib:processDebugAndroidTestManifest
+> Task :lib:processDebugAndroidTestResources FROM-CACHE
+> Task :lib:dexBuilderDebugAndroidTest FROM-CACHE
+> Task :lib:mergeProjectDexDebugAndroidTest FROM-CACHE
+> Task :lib:mergeDebugAndroidTestJniLibFolders
+> Task :lib:copyDebugJniLibsProjectOnly
+> Task :lib:validateSigningDebugAndroidTest
+> Task :lib:writeDebugAndroidTestSigningConfigVersions
+> Task :lib:mergeDebugAndroidTestNativeLibs
+> Task :lib:stripDebugAndroidTestDebugSymbols
+> Task :lib:packageDebugAndroidTest
+> Task :lib:createDebugAndroidTestApkListingFileRedirect
+> Task :lib:assembleDebugAndroidTest
+
+BUILD SUCCESSFUL in 33s
+71 actionable tasks: 41 executed, 30 from cache
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.5.1/userguide/configuration_cache_enabling.html
+Performing Streamed Install
+Success
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=
+org.connectbot.terminal.OriginLifecycleTest:
+INSTRUMENTATION_STATUS: test=testCloseBeforeLazyInitializationAndRepeatedClose
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=testCloseBeforeLazyInitializationAndRepeatedClose
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=testConcurrentNativeUseAndClose
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=testConcurrentNativeUseAndClose
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=testDsrAndKeyboardQueuedBeforeDispatch
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=testDsrAndKeyboardQueuedBeforeDispatch
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=4
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=testResizeAndReplyReflectNativeDimensions
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=org.connectbot.terminal.OriginLifecycleTest
+INSTRUMENTATION_STATUS: current=4
+INSTRUMENTATION_STATUS: id=InstrumentationTestRunner
+INSTRUMENTATION_STATUS: numtests=4
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=testResizeAndReplyReflectNativeDimensions
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+Test results for InstrumentationTestRunner=....
+Time: 1.554
+
+OK (4 tests)
+
+
+INSTRUMENTATION_CODE: -1
