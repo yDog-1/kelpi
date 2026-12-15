@@ -1,0 +1,36 @@
+# Kelpi development
+
+Kelpi is a native Android client for herdr-core. The starter app previews a draft message locally. It does not connect to herdr-core yet.
+
+Read the [product requirements](docs/requirements.md) before changing product behavior. Use the [roadmap](docs/roadmap.md) to find the next milestone and its completion criteria.
+
+## Set up and run
+
+1. Review the [Android SDK license](https://developer.android.com/studio/terms). Enter the shell only if you accept the license.
+2. Run `nix develop` from the repository root. The shell installs the Git pre-commit hook unless you use a custom Git hooks path. Commit from inside the shell so the hook can use its tools.
+3. Start an Android emulator or connect a device with USB debugging enabled.
+4. Run `./gradlew :app:installDebug`, then open **Kelpi** on the device.
+
+Nix provides JDK 17, Android SDK 36, and the Git hook runner. On `aarch64-linux`, the shell does not bundle an Android SDK. Configure a working SDK and toolchain separately, or use an `x86_64-linux` host for Android builds and tests.
+
+The Gradle wrapper pins Gradle. Gradle manages and locks the build plugins, Kotlin and Compose libraries, and project checks. The first Gradle run needs network access to download its dependencies.
+
+## Run checks
+
+| Task | Command |
+| --- | --- |
+| Format Kotlin | `./gradlew ktlintFormat` |
+| Check Kotlin formatting and style | `./gradlew ktlintCheck` |
+| Run local unit tests | `./gradlew :app:testDebugUnitTest` |
+| Build a debug APK | `./gradlew :app:assembleDebug` |
+| Evaluate all four Nix systems without building | `nix flake check --all-systems --no-build` |
+
+The pre-commit hook checks Nix formatting when `flake.nix` changes. It also checks Kotlin style and runs the local unit tests. The tests run once per commit, without filenames or an Android device. If you use a custom Git hooks path, run the checks above directly.
+
+On `aarch64-linux` without a working Android toolchain, use `SKIP=gradle git commit` to run the Nix hook without the Gradle checks.
+
+The sandboxed Nix check runs the Nix formatting hook only. Run the Gradle checks in the development shell so Gradle can download dependencies.
+
+## Open decisions
+
+- Which checks must pass before a pull request can merge?

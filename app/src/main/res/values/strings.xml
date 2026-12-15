@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kelpi</string>
+    <string name="local_preview_description">Local preview only. No remote connection.</string>
+    <string name="message_label">Message draft</string>
+    <string name="preview_button">Preview message</string>
+    <string name="preview_label">Message preview</string>
+</resources>
