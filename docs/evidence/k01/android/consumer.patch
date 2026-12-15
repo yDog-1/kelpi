@@ -1,0 +1,82 @@
+--- a/build.gradle.kts	2026-12-16 08:08:41.842945983 +0900
++++ b/build.gradle.kts	2026-12-16 08:08:41.847970852 +0900
+@@ -21,0 +22,3 @@
++    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
++    implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
++    implementation("org.bouncycastle:bcutil-jdk18on:1.79")
+--- a/src/main/java/jp/ydog/kelpi/a02/ProbeInstrumentation.kt	2026-12-16 08:08:41.843412309 +0900
++++ b/src/main/java/jp/ydog/kelpi/a02/ProbeInstrumentation.kt	2026-12-16 08:08:54.465087147 +0900
+@@ -6,0 +7,14 @@
++import jp.ydog.kelpi.keys.SshKey
++import java.io.ByteArrayOutputStream
++import java.io.DataOutputStream
++import java.security.KeyPairGenerator
++import java.security.SecureRandom
++import java.security.interfaces.RSAPublicKey
++import org.bouncycastle.asn1.DERNull
++import org.bouncycastle.asn1.nist.NISTObjectIdentifiers
++import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
++import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
++import org.bouncycastle.asn1.x509.AlgorithmIdentifier
++import org.bouncycastle.jce.provider.BouncyCastleProvider
++import org.bouncycastle.pkcs.PKCS8EncryptedPrivateKeyInfoBuilder
++import org.bouncycastle.pkcs.jcajce.JcePKCSPBEOutputEncryptorBuilder
+@@ -39,2 +53,38 @@
+-                    check(phase == "trusted" || phase == "changed") { "phase must be trusted or changed" }
+-                    check(key.isFile) { "Missing private test key" }
++                    check(phase == "trusted")
++                    val random = SecureRandom()
++                    val credential = when (required("source")) {
++                        "generated" -> SshKey.generate()
++                        "imported" -> {
++                            val generator = KeyPairGenerator.getInstance("RSA")
++                            generator.initialize(2048, random)
++                            val der = generator.generateKeyPair().private.encoded
++                            val pem = ("-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder(64, byteArrayOf(10)).encodeToString(der) + "\n-----END PRIVATE KEY-----\n").toByteArray(Charsets.US_ASCII)
++                            der.fill(0)
++                            try { SshKey.import(pem.inputStream()) } finally { pem.fill(0) }
++                        }
++                        else -> error("Unknown source")
++                    }
++                    val secretBytes = ByteArray(32).also { random.nextBytes(it) }
++                    val pass = Base64.getEncoder().encodeToString(secretBytes).toCharArray()
++                    secretBytes.fill(0)
++                    val pem = credential.privateKeyPem()
++                    val text = pem.toString(Charsets.US_ASCII)
++                    val plain = Base64.getMimeDecoder().decode(text.substringAfter("-----BEGIN PRIVATE KEY-----").substringBefore("-----END PRIVATE KEY-----"))
++                    pem.fill(0)
++                    val encryptor = JcePKCSPBEOutputEncryptorBuilder(NISTObjectIdentifiers.id_aes256_CBC)
++                        .setProvider(BouncyCastleProvider())
++                        .setPRF(AlgorithmIdentifier(PKCSObjectIdentifiers.id_hmacWithSHA256, DERNull.INSTANCE))
++                        .setIterationCount(100000).setRandom(random).build(pass)
++                    val encrypted = PKCS8EncryptedPrivateKeyInfoBuilder(PrivateKeyInfo.getInstance(plain)).build(encryptor).encoded
++                    plain.fill(0)
++                    key.writeText("-----BEGIN ENCRYPTED PRIVATE KEY-----\n" + Base64.getMimeEncoder(64, byteArrayOf(10)).encodeToString(encrypted) + "\n-----END ENCRYPTED PRIVATE KEY-----\n")
++                    File(context.filesDir, "client.pub").writeText(credential.authorizedKey + "\n")
++                    val ready = File(context.filesDir, "operator-ready")
++                    val deadline = System.nanoTime() + 20_000_000_000L
++                    while (!ready.exists() && System.nanoTime() < deadline) Thread.sleep(100)
++                    check(ready.exists()) { "operator-ready timeout" }
++                    check(key.bufferedReader().use { it.readLine() } == "-----BEGIN ENCRYPTED PRIVATE KEY-----") {
++                        "Expected an encrypted PKCS#8 PEM key"
++                    }
++                    val testPassphrase = String(pass)
++                    pass.fill('\u0000')
+@@ -45 +95,3 @@
+-                            credentials = SshCredentials.KeyFiles(listOf(key.toPath())),
++                            credentials = SshCredentials.KeyFiles(listOf(key.toPath())) {
++                                testPassphrase.toByteArray(Charsets.US_ASCII)
++                            },
+@@ -64,0 +117,9 @@
++                    } else if (phase == "wrong") {
++                        try {
++                            SshExecTransport.open(config(trusted)).close()
++                            error("Wrong passphrase unexpectedly accepted")
++                        } catch (rejected: SshTransportException.AuthenticationFailed) {
++                            check(rejected.javaClass == SshTransportException.AuthenticationFailed::class.java)
++                            result.putString("exception", rejected.javaClass.name)
++                            result.putString("cause", rejected.cause?.message)
++                        }
+@@ -73,0 +135,2 @@
++                            result.putString("exception", rejected.javaClass.name)
++                            result.putString("reason", rejected.reason.name)
