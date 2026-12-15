@@ -1,10 +1,10 @@
 # P01: interactive Pi and second Core observer
 
-**PASS**, local Linux x86-64, 2026-12-15. Pi **1.10.0** and herdr-core **0.1.23** (`hc 0.1.23`) are the pinned versions; the probe rejects any other version. The observed binaries were Nix store `/nix/store/li4nyc27bvhpgfva80q5ndfhd81brdhv-pi/bin/pi` (launcher SHA-256 `f919b39f11a122c35265828972864f33d130f109df9710d1ea2dae330aa36524`) and `/nix/store/2k6wivdphwnlliai1df0csgx96syiljw-herdr-core-0.1.23/bin/herdr-core` (SHA-256 `1df105d8412000d9747d832a172080c71c11aa7275a0abfb93a505c1aec1cfbe`). These are version checks, not a dependency installer or a portable binary pin.
+**Pass** on Linux x86-64, 2026-12-15, with Pi **1.10.0** and herdr-core **0.1.23** (`hc 0.1.23`). The probe checks both versions and verifies the SHA-256 of the direct Pi executable at `/nix/store/h27rjbijzailqyynvnrjq0jq9zpan72z-pi-1.10.0/bin/pi`. It does not use `pi` from `PATH`, where a launcher can load credentials despite a clean environment. The probe does not install dependencies.
 
 ## Rerun
 
-On Linux with Python 3 and the pinned `pi` and `herdr-core` on PATH:
+On Linux with Python 3, the direct Pi executable above, and `herdr-core` 0.1.23 on `PATH`:
 
 ```sh
 python3 docs/evidence/p01/probe.py
