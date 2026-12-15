@@ -1,0 +1,37 @@
+C03 Android author witness, 2026-12-16
+
+Base: 09e16c0f8ef5db18b917bbda250e5db2a7517d54
+APK: offline build of -PkelpiS05=true :app:assembleS05
+APK SHA-256: c854f1582ff3d293ddae7de4d87ba26ab02d0f6443bbf0b7195ba60d7d3c4db9
+herdr-kt pin: d1cf92ff2b9772fce7d30c1bd3422b0246be2e44
+Renderer AAR SHA-256: 204176116948a82503b4745e062c503990c7be92e2ab664821e6c2ef210517e3
+Pi: 1.10.0, pinned launcher SHA-256 55b700996ae5b4c6bc4e6f24dfe85a02326198b49d9b3b69fec1231eaeb6e6a4
+Core: hc 0.1.23
+Android: disposable API 36 x86-64 AVD, isolated ADB port 24668,
+emulator ports 24670 and 24671. No default ADB server was used.
+
+The driver checked the APK native libraries and notices against the local
+renderer publication. The fresh S05 app installed and selected the synthetic
+Pi. The Core screen showed the C03 custom prompt and the callback file was
+empty. The driver attempted Android input z, observed no callback, and saw the
+prompt still in Core. It then captured android-custom-ui.png and sent x from
+Android. The callback contained exactly completed-x and the original PID and
+current session ID. The address, PID and start ticks stayed unchanged through
+return to the selected chat. The author inspected the screenshot and saw the
+custom prompt in the Android terminal. The screenshot contains only synthetic
+fixture text. No private key or host address appears in the retained evidence.
+
+Driver output (paths, transient port, and install chatter omitted):
+PASS APK native libraries and notices; SHA-256 c854f1582ff3d293ddae7de4d87ba26ab02d0f6443bbf0b7195ba60d7d3c4db9
+Private AVD s05c03, API 36, ABI x86_64
+PASS Android terminal input completed the custom callback on the original Pi; returned to chat
+
+The first attempt to start the private server with -H failed before the
+emulator started; starting it with the explicit -P port succeeded. The replay
+uninstalled its package, removed its owned reverse, stopped its emulator and
+fixture processes, and the operator stopped the private ADB server. No listener
+remained on the three private ports. The temporary AVD and logs were removed.
+
+The z check does not prove z was delivered. The screen is a human-inspected
+capture, not an automated pixel assertion. This is one component, one key,
+one emulator and the pinned Pi, Core and renderer, not general UI parity.
