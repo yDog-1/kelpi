@@ -78,9 +78,10 @@ See the [initial feasibility findings](evidence/initial-feasibility.md) for earl
 - [P02: first-flow operation inventory](evidence/p02/inventory.md) distinguishes documented operations from those that still need a live probe or stay in the terminal.
 - [P03: native Pi access](evidence/p03/README.md) found no documented structured access to the original interactive process and demonstrated fresh RPC as a separate process.
 - [P04: Pi extension lifecycle](evidence/p04/README.md) verified local structured identity access after startup installation and after an idle operator-assisted reload.
+- [P05: original-process recovery over SSH](evidence/p05/README.md) verified response recovery without input replay after lost acknowledgment and mid-stream disconnects. Both cases passed with a separate herdr observer attached.
 - [A01: Android SDK consumption](evidence/a01/README.md) records a successful disposable consumer build against the pinned AAR at minSdk 26.
 - [A02: Android SSH foreground probe](evidence/a02/README.md) verified real session retrieval and changed host key rejection on an emulator. The physical-device check is open.
 - [H01: retained Pi history](evidence/h01/README.md) verified reads of live and ended fixtures and resumed the ended fixture in a new process.
 - [N01: Pi status and reconnect](evidence/n01/README.md) verified local status transitions and showed that a fresh snapshot does not replay missed transitions.
 
-These results do not pass the P05 SSH or A02 physical-device checkpoints.
+P05 used a disposable, startup-configured Pi session on one test host. A02 remains open until both foreground SSH checks pass on a physical Android device.
