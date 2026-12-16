@@ -124,20 +124,20 @@ internal class LauncherViewModel(
         viewModelScope.launch { owner.disconnect(id) }
     }
 
-    fun remove() = removeHost(state.value.id, owner::removeConfirmed)
+    fun remove(expectedId: UUID) = removeHost(expectedId, owner::removeConfirmed)
 
-    fun retryRemoval() = removeHost(state.value.pendingRemoval, owner::retryPendingRemoval)
+    fun retryRemoval(expectedId: UUID) = removeHost(expectedId, owner::retryPendingRemoval)
 
     private fun removeHost(
-        id: UUID?,
+        expectedId: UUID,
         action: suspend (UUID) -> Boolean,
     ) {
         val current = state.value
-        if (id == null || current.loading || current.busy) return
+        if (current.loading || current.busy) return
         mutableState.value = current.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
-                action(id)
+                action(expectedId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

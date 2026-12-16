@@ -46,7 +46,7 @@ class LauncherViewModelTest {
             val replacement = saveHost()
             draft(replacement).write(session, "keep this draft")
 
-            launcher.remove()
+            launcher.remove(initial)
 
             val state = launcher.settled()
             assertNull(state.pendingRemoval)
@@ -68,6 +68,28 @@ class LauncherViewModelTest {
         }
 
     @Test
+    fun `delayed confirmation does not remove the reloaded replacement`() =
+        launcherTest {
+            val initial = saveHost()
+            val launcher = launcher()
+            val renderedId = checkNotNull(launcher.settled().id)
+            assertEquals(initial, renderedId)
+            val confirm = { launcher.remove(renderedId) }
+            assertTrue(owner.removeConfirmed(initial))
+            val replacement = saveHost()
+            draft(replacement).write(session, "keep this draft")
+            launcher.retryLoad()
+            assertEquals(replacement, launcher.settled().id)
+
+            confirm()
+
+            assertEquals(replacement, launcher.settled().id)
+            assertNotNull(profiles.load(replacement))
+            assertEquals("keep this draft", draft(replacement).read(session))
+            assertTrue(opens.isEmpty())
+        }
+
+    @Test
     fun `failed removal shows real pending cleanup and retry purges the host`() =
         launcherTest {
             val id = saveHost()
@@ -76,7 +98,7 @@ class LauncherViewModelTest {
             assertEquals(id, launcher.settled().id)
             val obstruction = Files.createDirectory(directory.resolve("$id.new"))
 
-            launcher.remove()
+            launcher.remove(id)
 
             val pending = launcher.settled()
             assertPending(pending, id)
@@ -84,7 +106,7 @@ class LauncherViewModelTest {
             assertNull(pending.access)
             assertEquals(listOf(id), profiles.pendingRemovalIds())
             Files.delete(obstruction)
-            launcher.retryRemoval()
+            launcher.retryRemoval(id)
 
             assertEmpty(launcher.settled())
             assertTrue(profiles.pendingRemovalIds().isEmpty())
@@ -102,7 +124,7 @@ class LauncherViewModelTest {
             Files.delete(directory.resolve("$pending.new"))
             assertTrue(owner.retryPendingRemoval())
 
-            launcher.retryRemoval()
+            launcher.retryRemoval(pending)
 
             assertEmpty(launcher.settled())
             assertTrue(opens.isEmpty())
@@ -121,10 +143,38 @@ class LauncherViewModelTest {
             assertPending(current.settled(), next)
             Files.delete(directory.resolve("$next.new"))
 
-            launcher.retryRemoval()
+            launcher.retryRemoval(pending)
 
             assertPending(launcher.settled(), next)
             assertEquals(listOf(next), profiles.pendingRemovalIds())
+            assertTrue(opens.isEmpty())
+        }
+
+    @Test
+    fun `delayed retry does not remove the reloaded pending host`() =
+        launcherTest {
+            val pending = seedPendingRemoval()
+            val launcher = launcher()
+            val rendered = launcher.settled()
+            assertPending(rendered, pending)
+            val renderedId = checkNotNull(rendered.pendingRemoval)
+            val retry = { launcher.retryRemoval(renderedId) }
+            Files.delete(directory.resolve("$pending.new"))
+            assertTrue(owner.retryPendingRemoval())
+            val next = seedPendingRemoval()
+            launcher.retryLoad()
+            assertPending(launcher.settled(), next)
+            Files.delete(directory.resolve("$next.new"))
+
+            retry()
+
+            assertPending(launcher.settled(), next)
+            assertEquals(listOf(next), profiles.pendingRemovalIds())
+
+            launcher.retryRemoval(next)
+
+            assertEmpty(launcher.settled())
+            assertTrue(profiles.pendingRemovalIds().isEmpty())
             assertTrue(opens.isEmpty())
         }
 
@@ -153,7 +203,7 @@ class LauncherViewModelTest {
             )
             try {
                 entered.await()
-                launcher.remove()
+                launcher.remove(id)
                 draining.await()
                 assertTrue(launcher.state.value.busy)
                 modelJob.cancel()
@@ -240,7 +290,7 @@ class LauncherViewModelTest {
         private val input by lazy {
             val key = SshKey.generate()
             checkNotNull(
-                SetupDraft()
+                SetupDraft(hasTerminalRenderer = true)
                     .apply {
                         host = "example.org"
                         username = "user"

@@ -30,6 +30,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupScreen
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,27 +53,29 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun LauncherScreen(model: LauncherViewModel) {
-    val state by model.state.collectAsState()
-    var confirmRemove by remember { mutableStateOf(false) }
+    val state = model.state.collectAsState().value
+    val pendingRemoval = state.pendingRemoval
+    val savedHostId = state.id
+    var removalSubject by remember { mutableStateOf<UUID?>(null) }
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             when {
                 state.loading -> Text("Loading saved host…", Modifier.padding(24.dp))
-                state.pendingRemoval != null ->
+                pendingRemoval != null ->
                     Column(Modifier.padding(24.dp)) {
                         Text(state.error ?: "Host removal is incomplete.")
                         Button(
-                            onClick = model::retryRemoval,
+                            onClick = { model.retryRemoval(pendingRemoval) },
                             enabled = !state.busy,
                             modifier = Modifier.testTag("retry-removal"),
                         ) { Text("Retry removal") }
                     }
-                state.id == null && state.error != null ->
+                savedHostId == null && state.error != null ->
                     Column(Modifier.padding(24.dp)) {
                         Text(state.error.orEmpty())
                         Button(onClick = model::retryLoad, modifier = Modifier.testTag("retry-load")) { Text("Retry") }
                     }
-                state.id == null ->
+                savedHostId == null ->
                     SetupScreen(hasTerminalRenderer = HAS_TERMINAL_RENDERER, saving = state.busy, onSubmit = model::save)
                 else -> {
                     val access = state.access
@@ -90,7 +93,7 @@ private fun LauncherScreen(model: LauncherViewModel) {
                         launcherControls(
                             status,
                             state.busy,
-                            state.pendingRemoval != null,
+                            removalPending = false,
                             terminal != null,
                             trust,
                             hasTerminalRenderer = HAS_TERMINAL_RENDERER,
@@ -148,7 +151,7 @@ private fun LauncherScreen(model: LauncherViewModel) {
                             }
                         }
                         Button(
-                            onClick = { confirmRemove = true },
+                            onClick = { removalSubject = savedHostId },
                             enabled = controls.remove,
                             modifier = Modifier.testTag("remove"),
                         ) { Text("Remove host") }
@@ -160,18 +163,18 @@ private fun LauncherScreen(model: LauncherViewModel) {
             }
         }
     }
-    if (confirmRemove) {
+    removalSubject?.let { expectedId ->
         AlertDialog(
-            onDismissRequest = { confirmRemove = false },
+            onDismissRequest = { removalSubject = null },
             title = { Text("Remove saved host?") },
             text = { Text("Remove local credentials and drafts for this host. Remote sessions are not stopped.") },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmRemove = false
-                    model.remove()
+                    removalSubject = null
+                    model.remove(expectedId)
                 }, modifier = Modifier.testTag("confirm-remove")) { Text("Remove") }
             },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { removalSubject = null }) { Text("Cancel") } },
         )
     }
 }
