@@ -7,6 +7,7 @@ import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.pi.PiSessionClient
 import jp.ydog.kelpi.pi.discoverPiAttachment
+import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -55,6 +56,8 @@ class CoreConnection(
                         withTimeoutOrNull(5_000) { discoverPiAttachment(target, openBridge) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (untrusted: HostTrustFailure) {
+                        throw untrusted
                     } catch (_: Exception) {
                         null
                     }
