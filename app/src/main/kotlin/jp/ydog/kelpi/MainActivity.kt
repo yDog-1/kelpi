@@ -8,75 +8,173 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import jp.ydog.kelpi.session.ForegroundConnection
+import jp.ydog.kelpi.setup.SetupScreen
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val model =
+            ViewModelProvider(
+                this,
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T = LauncherViewModel(applicationContext) as T
+                },
+            )[LauncherViewModel::class.java]
         enableEdgeToEdge()
         setContent {
-            val colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colorScheme) {
-                KelpiScreen()
-            }
+            val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+            MaterialTheme(colorScheme = colors) { LauncherScreen(model) }
         }
     }
 }
 
 @Composable
-private fun KelpiScreen() {
-    var draft by rememberSaveable { mutableStateOf("") }
-    var preview by rememberSaveable { mutableStateOf<String?>(null) }
-    val previewCandidate = messagePreview(draft)
-
-    Scaffold { innerPadding ->
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
-            Text(stringResource(R.string.local_preview_description))
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.message_label)) },
-            )
-            Button(
-                onClick = { preview = previewCandidate },
-                enabled = previewCandidate != null,
-            ) {
-                Text(stringResource(R.string.preview_button))
-            }
-            preview?.let {
-                Text(stringResource(R.string.preview_label), style = MaterialTheme.typography.titleMedium)
-                Text(it)
+private fun LauncherScreen(model: LauncherViewModel) {
+    val state = model.state.collectAsState().value
+    val pendingRemoval = state.pendingRemoval
+    val savedHostId = state.id
+    var removalSubject by remember { mutableStateOf<UUID?>(null) }
+    Scaffold { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            when {
+                state.loading -> Text("Loading saved host…", Modifier.padding(24.dp))
+                pendingRemoval != null ->
+                    Column(Modifier.padding(24.dp)) {
+                        Text(state.error ?: "Host removal is incomplete.")
+                        Button(
+                            onClick = { model.retryRemoval(pendingRemoval) },
+                            enabled = !state.busy,
+                            modifier = Modifier.testTag("retry-removal"),
+                        ) { Text("Retry removal") }
+                    }
+                savedHostId == null && state.error != null ->
+                    Column(Modifier.padding(24.dp)) {
+                        Text(state.error.orEmpty())
+                        Button(onClick = model::retryLoad, modifier = Modifier.testTag("retry-load")) { Text("Retry") }
+                    }
+                savedHostId == null ->
+                    SetupScreen(hasTerminalRenderer = HAS_TERMINAL_RENDERER, saving = state.busy, onSubmit = model::save)
+                else -> {
+                    val access = state.access
+                    val live = access?.live
+                    val terminal = live?.terminal
+                    val chatState =
+                        live
+                            ?.chat
+                            ?.state
+                            ?.collectAsState()
+                            ?.value
+                    val trust = access?.summary?.trustFailure ?: chatState?.trustFailure
+                    val status = access?.summary?.status ?: ForegroundConnection.Status.DISCONNECTED
+                    val controls =
+                        launcherControls(
+                            status,
+                            state.busy,
+                            removalPending = false,
+                            terminal != null,
+                            trust,
+                            hasTerminalRenderer = HAS_TERMINAL_RENDERER,
+                            profile = state.profile,
+                        )
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Saved host", style = MaterialTheme.typography.titleLarge)
+                        state.profile?.let {
+                            Text("${it.username}@${it.host}:${it.port}", Modifier.testTag("saved-host"))
+                            Text("Host fingerprint: ${it.fingerprint}", Modifier.testTag("saved-fingerprint"))
+                        }
+                        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (controls.unavailable) {
+                            Text("Host unavailable in this build", Modifier.testTag("saved-host-unavailable"))
+                            Text("This saved host has no Core terminal address, and this build has no Terminal view.")
+                            Text("Use a build with Terminal, or remove this host and set it up with a Core terminal address.")
+                        } else {
+                            Text(
+                                when (status) {
+                                    ForegroundConnection.Status.DISCONNECTED -> "Disconnected"
+                                    ForegroundConnection.Status.CONNECTING -> "Connecting…"
+                                    ForegroundConnection.Status.DISCONNECTING -> "Disconnecting…"
+                                    ForegroundConnection.Status.FAILED -> "Connection failed"
+                                    ForegroundConnection.Status.CLOSED -> "Host removed"
+                                    ForegroundConnection.Status.READY -> "Connected"
+                                },
+                            )
+                            if (trust != null) {
+                                Text(
+                                    "SSH host key ${trust.name.lowercase()}. Connection blocked. Verify the saved fingerprint through a trusted channel.",
+                                    Modifier.testTag("trust-warning"),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                if (controls.refreshTrust) {
+                                    Button(
+                                        onClick = model::retryTrust,
+                                        modifier = Modifier.testTag("refresh-trust"),
+                                    ) { Text("Refresh same pin") }
+                                }
+                            }
+                            when (status) {
+                                ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED ->
+                                    Button(
+                                        onClick = model::connect,
+                                        enabled = controls.connect,
+                                        modifier = Modifier.testTag("connect"),
+                                    ) { Text("Connect") }
+                                ForegroundConnection.Status.READY ->
+                                    Button(
+                                        onClick = model::disconnect,
+                                        enabled = controls.disconnect,
+                                        modifier = Modifier.testTag("disconnect"),
+                                    ) { Text("Disconnect") }
+                                else -> Unit
+                            }
+                        }
+                        Button(
+                            onClick = { removalSubject = savedHostId },
+                            enabled = controls.remove,
+                            modifier = Modifier.testTag("remove"),
+                        ) { Text("Remove host") }
+                    }
+                    if (live != null && terminal != null && controls.showConnected) {
+                        OrdinaryConnectedScreen(terminal.core, live.chat, terminal.ownerScope)
+                    }
+                }
             }
         }
+    }
+    removalSubject?.let { expectedId ->
+        AlertDialog(
+            onDismissRequest = { removalSubject = null },
+            title = { Text("Remove saved host?") },
+            text = { Text("Remove local credentials and drafts for this host. Remote sessions are not stopped.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removalSubject = null
+                    model.remove(expectedId)
+                }, modifier = Modifier.testTag("confirm-remove")) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removalSubject = null }) { Text("Cancel") } },
+        )
     }
 }

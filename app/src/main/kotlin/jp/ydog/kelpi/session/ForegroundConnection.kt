@@ -3,13 +3,17 @@ package jp.ydog.kelpi.session
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.session.SessionException
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
-import jp.ydog.kelpi.hoststorage.HostProfile
+import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +21,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,10 +36,11 @@ import java.util.UUID
  */
 internal class ForegroundConnection(
     val profileId: UUID,
-    private val profile: HostProfile,
     private val lifetime: CoroutineScope,
     private val structuredTarget: TerminalTarget?,
-    private val open: suspend (HostProfile, Command) -> ByteStreamTransport,
+    private val chatDispatcher: CoroutineDispatcher,
+    private val drafts: () -> DraftController,
+    private val open: suspend (UUID, Command) -> ByteStreamTransport,
 ) {
     enum class Command(
         val executable: String,
@@ -57,18 +64,75 @@ internal class ForegroundConnection(
             val core: HerdrSession,
             val client: SessionClient,
             val scope: CoroutineScope,
+            val live: Live,
         ) : Phase
     }
 
     data class State(
         val phase: Phase = Phase.Disconnected,
-        val trustFailure: HostTrustFailure.Reason? = null,
+        override val trustFailure: HostTrustFailure.Reason? = null,
+    ) : HostTrustState
+
+    enum class Status { DISCONNECTED, CONNECTING, READY, DISCONNECTING, FAILED, CLOSED }
+
+    data class Summary(
+        val status: Status,
+        val trustFailure: HostTrustFailure.Reason?,
     )
+
+    data class Access(
+        val summary: Summary,
+        val live: Live?,
+    )
+
+    /** Run renderer jobs in [ownerScope]. Revocation cancels them before a new lease is issued. */
+    data class TerminalAccess(
+        val core: HerdrSession,
+        val ownerScope: CoroutineScope,
+    )
+
+    inner class Live(
+        val chat: ChatController,
+        core: HerdrSession,
+        connectionScope: CoroutineScope,
+    ) {
+        private val terminalJob = SupervisorJob(connectionScope.coroutineContext[Job])
+        private val lease = TerminalAccess(core, CoroutineScope(connectionScope.coroutineContext + terminalJob))
+
+        val terminal: TerminalAccess?
+            get() {
+                val current = state.value
+                val ready = current.phase as? Phase.Ready
+                return lease.takeIf { ready?.live === this && current.trustFailure == null && !it.core.isClosed && terminalJob.isActive }
+            }
+
+        val core: HerdrSession? get() = terminal?.core
+
+        internal fun revokeTerminal() = terminalJob.cancel()
+
+        internal suspend fun awaitTerminalRevoked() = terminalJob.join()
+    }
 
     private val lock = Any()
     private val trustCheck = Mutex()
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
+    val access =
+        state
+            .map { current ->
+                val status =
+                    when (current.phase) {
+                        Phase.Disconnected -> Status.DISCONNECTED
+                        Phase.Connecting -> Status.CONNECTING
+                        is Phase.Ready -> Status.READY
+                        Phase.Disconnecting -> Status.DISCONNECTING
+                        Phase.Failed -> Status.FAILED
+                        Phase.Closed -> Status.CLOSED
+                    }
+                val live = (current.phase as? Phase.Ready)?.live?.takeIf { it.core != null }
+                Access(Summary(status, current.trustFailure), live)
+            }.distinctUntilChanged()
+    val summary = access.map { it.summary }.distinctUntilChanged()
     private var connection: Job? = null
 
     /** Open using the saved profile. Never send a prompt or check an old run on connect. */
@@ -116,11 +180,15 @@ internal class ForegroundConnection(
                     } catch (_: Exception) {
                         return@withLock false
                     }
-                    synchronized(lock) {
-                        ensureActive()
-                        if (state.value.phase !== ready) return@synchronized false
-                        mutableState.value = State(ready)
-                        true
+                    ready.live.awaitTerminalRevoked()
+                    withContext(chatDispatcher) {
+                        synchronized(lock) {
+                            ensureActive()
+                            if (state.value.phase !== ready || ready.core.isClosed) return@synchronized false
+                            val live = Live(ready.live.chat, ready.core, ready.scope)
+                            setState(State(ready.copy(live = live)))
+                            true
+                        }
                     }
                 }
             }.await()
@@ -138,7 +206,7 @@ internal class ForegroundConnection(
 
     /** Shut admission before removal I/O starts. [close] subsequently cancels and joins the connection. */
     fun revoke() {
-        synchronized(lock) { mutableState.value = State(Phase.Closed) }
+        synchronized(lock) { setState(State(Phase.Closed)) }
     }
 
     /** Revoke this instance before removing its profile. Like [disconnect], joins the connection. */
@@ -158,13 +226,23 @@ internal class ForegroundConnection(
             coroutineScope {
                 launch(start = CoroutineStart.UNDISPATCHED) { watchCoreClosure(core) }
                 val client = checkNotNull(withTimeoutOrNull(15_000) { coreConnection.sessions(core, this@coroutineScope) })
-                synchronized(lock) {
-                    ensureActive()
-                    if (state.value.phase != Phase.Connecting) throw CancellationException()
-                    check(!core.isClosed)
-                    mutableState.value = State(Phase.Ready(core, guarded(client, this), this))
-                }
+                publishReady(core, client, this)
             }
+        }
+    }
+
+    private suspend fun publishReady(
+        core: HerdrSession,
+        client: SessionClient,
+        scope: CoroutineScope,
+    ) = withContext(chatDispatcher) {
+        synchronized(lock) {
+            ensureActive()
+            if (state.value.phase != Phase.Connecting) throw CancellationException()
+            check(!core.isClosed)
+            val guarded = guarded(client, scope)
+            val chat = ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state)
+            setState(State(Phase.Ready(core, guarded, scope, Live(chat, core, scope))))
         }
     }
 
@@ -188,7 +266,8 @@ internal class ForegroundConnection(
         object : SessionClient by client {
             private fun checkReady() {
                 scope.ensureActive()
-                if ((state.value.phase as? Phase.Ready)?.scope !== scope) throw CancellationException()
+                val ready = state.value.phase as? Phase.Ready
+                if (ready?.scope !== scope || ready.core.isClosed) throw CancellationException()
                 checkTrust()
             }
 
@@ -221,11 +300,11 @@ internal class ForegroundConnection(
         checkCanOpen()
         val transport =
             try {
-                open(profile, command)
+                open(profileId, command)
             } catch (failure: HostTrustFailure) {
                 synchronized(lock) {
                     if (state.value.phase != Phase.Closed) {
-                        mutableState.value = state.value.copy(trustFailure = failure.reason)
+                        setState(state.value.copy(trustFailure = failure.reason))
                     }
                 }
                 throw failure
@@ -243,7 +322,11 @@ internal class ForegroundConnection(
         state.value.trustFailure?.let { throw HostTrustFailure(it) }
     }
 
-    private fun setPhase(phase: Phase) {
-        mutableState.value = state.value.copy(phase = phase)
+    private fun setPhase(phase: Phase) = setState(state.value.copy(phase = phase))
+
+    private fun setState(next: State) {
+        val previousLive = (state.value.phase as? Phase.Ready)?.live
+        mutableState.value = next
+        if (next.trustFailure != null || (next.phase as? Phase.Ready)?.live !== previousLive) previousLive?.revokeTerminal()
     }
 }

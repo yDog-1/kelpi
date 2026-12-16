@@ -19,8 +19,8 @@ class SetupDraftTest {
         private val pin by lazy { credential.authorizedKey }
     }
 
-    private fun ready() =
-        SetupDraft().apply {
+    private fun ready(hasTerminalRenderer: Boolean = true) =
+        SetupDraft(hasTerminalRenderer).apply {
             host = " example.org "
             port = "2222"
             username = " alice "
@@ -55,8 +55,26 @@ class SetupDraftTest {
         draft.structuredTerminal = "t2"
         assertTrue(draft.confirmed)
         assertEquals(StructuredTerminalAddress("t2"), draft.consume()!!.structuredTerminal)
-        val blank = ready().apply { structuredTerminal = "  " }
-        assertNull(blank.consume()!!.structuredTerminal)
+    }
+
+    @Test
+    fun rendererOnAllowsBlankAddressForTerminalOnlyAccess() {
+        for (address in listOf("", "  ")) {
+            val draft = ready(hasTerminalRenderer = true).apply { structuredTerminal = address }
+            assertNull(draft.consume()!!.structuredTerminal)
+        }
+    }
+
+    @Test
+    fun rendererOffRequiresAValidStructuredAddressBeforeSubmitting() {
+        val draft = ready(hasTerminalRenderer = false)
+        for (address in listOf("", "  ", "bad/address")) {
+            draft.structuredTerminal = address
+            assertEquals(SetupValidation.Invalid(setOf(SetupField.StructuredTerminal)), draft.validate())
+            assertNull(draft.consume())
+        }
+        draft.structuredTerminal = " box/t1 "
+        assertEquals(StructuredTerminalAddress("box/t1"), draft.consume()?.structuredTerminal)
     }
 
     @Test
@@ -205,7 +223,7 @@ class SetupDraftTest {
 
     @Test
     fun incompleteFieldsCannotBecomeAnInput() {
-        val draft = SetupDraft()
+        val draft = SetupDraft(hasTerminalRenderer = true)
         draft.port = "65536"
         val errors = (draft.validate() as SetupValidation.Invalid).errors
         assertEquals(SetupField.entries.toSet() - SetupField.StructuredTerminal, errors)

@@ -22,6 +22,7 @@ import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -80,6 +81,9 @@ class HostProfile(
         require(pin.isNotEmpty() && pin.size <= MAX_FIELD)
         require(credential.isNotEmpty() && credential.size <= MAX_FIELD)
     }
+
+    internal fun pinFingerprint(): String =
+        "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(pin))
 
     fun trustedHostKey(): ByteArray = pin.copyOf()
 

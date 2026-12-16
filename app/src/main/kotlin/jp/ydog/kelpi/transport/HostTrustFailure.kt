@@ -8,3 +8,11 @@ class HostTrustFailure(
 ) : IOException("SSH host key ${reason.name.lowercase()}") {
     enum class Reason { UNKNOWN, CHANGED }
 }
+
+internal interface HostTrustState {
+    val trustFailure: HostTrustFailure.Reason?
+
+    data class Snapshot(
+        override val trustFailure: HostTrustFailure.Reason? = null,
+    ) : HostTrustState
+}

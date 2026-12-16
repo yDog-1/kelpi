@@ -13,7 +13,9 @@ private data class HostIdentity(
     val key: SshHostKey,
 )
 
-internal class SetupDraft {
+internal class SetupDraft(
+    private val hasTerminalRenderer: Boolean,
+) {
     private var addressText by mutableStateOf("")
     private var portText by mutableStateOf("22")
     private var pin by mutableStateOf<Pair<String, SshHostKey?>>("" to null)
@@ -48,7 +50,7 @@ internal class SetupDraft {
 
     fun hostKeyPreview(): SshHostKey? = pin.second
 
-    fun validate(): SetupValidation = SetupInput.validate(this)
+    fun validate(): SetupValidation = SetupInput.validate(this, hasTerminalRenderer)
 
     fun consume(): SetupInput? {
         val input = (validate() as? SetupValidation.Valid)?.value ?: return null
@@ -93,7 +95,10 @@ internal class SetupInput private constructor(
     val structuredTerminal: StructuredTerminalAddress?,
 ) {
     companion object {
-        fun validate(draft: SetupDraft): SetupValidation {
+        fun validate(
+            draft: SetupDraft,
+            hasTerminalRenderer: Boolean,
+        ): SetupValidation {
             val errors = mutableSetOf<SetupField>()
             val host = draft.parseHost()
             val username = draft.username.trim()
@@ -102,7 +107,7 @@ internal class SetupInput private constructor(
             val credential = draft.credential
             val terminalText = draft.structuredTerminal.trim()
             val terminal = if (terminalText.isEmpty()) null else runCatching { StructuredTerminalAddress(terminalText) }.getOrNull()
-            if (terminalText.isNotEmpty() && terminal == null) errors += SetupField.StructuredTerminal
+            if (terminal == null && (!hasTerminalRenderer || terminalText.isNotEmpty())) errors += SetupField.StructuredTerminal
             if (host == null) errors += SetupField.Host
             if (port == null) errors += SetupField.Port
             if (username.length !in 1..1024 || username.any { it.isWhitespace() || it.isISOControl() || it in "@:" }) {

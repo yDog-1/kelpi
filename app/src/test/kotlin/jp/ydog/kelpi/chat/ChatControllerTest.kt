@@ -16,6 +16,7 @@ import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,10 +120,24 @@ class ChatControllerTest {
         }
 
     @Test
+    fun sendReadsTrustBeforeTheRenderedStateCatchesUp() =
+        scenario {
+            selectAndEdit(first, "prompt")
+            chat.await { it.canSend }
+            trust.value = HostTrustState.Snapshot(HostTrustFailure.Reason.UNKNOWN)
+            assertTrue(chat.state.value.canSend)
+            chat.send(first)
+            val blocked = chat.await { !it.canSend }
+            assertEquals(HostTrustFailure.Reason.UNKNOWN, blocked.trustFailure)
+            assertEquals(Phase.Idle, blocked.phase)
+            assertEquals(0, client.sendCalls)
+        }
+
+    @Test
     fun trustFailureBeforeWriteKeepsDraftAndIsNotUnknown() =
         scenario {
             selectAndEdit(first, "prompt")
-            client.onSend = { throw HostTrustFailure(HostTrustFailure.Reason.CHANGED) }
+            client.onSend = { rejectTrust(HostTrustFailure.Reason.CHANGED) }
             chat.send(first)
             val blocked = chat.await { it.trustFailure != null }
             assertEquals(HostTrustFailure.Reason.CHANGED, blocked.trustFailure)
@@ -131,7 +146,7 @@ class ChatControllerTest {
             assertFalse(blocked.canSend)
             assertFalse(blocked.canReconnect)
             chat.send(first)
-            chat.hostTrustRestored()
+            trust.value = HostTrustState.Snapshot()
             chat.await { it.canSend }
             assertTrue(client.prompts.isEmpty())
             assertEquals(1, client.sendCalls)
@@ -152,13 +167,13 @@ class ChatControllerTest {
             selectAndEdit(next, "follow up")
             client.onSend = {
                 client.currentRun.value = null
-                throw HostTrustFailure(HostTrustFailure.Reason.CHANGED)
+                rejectTrust(HostTrustFailure.Reason.CHANGED)
             }
             chat.send(next)
             val blocked = chat.await { it.trustFailure != null }
             assertEquals(previous.phase, blocked.phase)
             assertEquals("follow up", blocked.draft?.text)
-            chat.hostTrustRestored()
+            trust.value = HostTrustState.Snapshot()
             chat.await { it.canSend }
             assertEquals(listOf("prompt"), client.prompts.map { it.text })
         }
@@ -170,7 +185,7 @@ class ChatControllerTest {
             selectAndEdit(first, "prompt")
             chat.send(first)
             chat.await { it.canReconnect }
-            client.onReconnect = { throw HostTrustFailure(HostTrustFailure.Reason.UNKNOWN) }
+            client.onReconnect = { rejectTrust(HostTrustFailure.Reason.UNKNOWN) }
             chat.reconnect(first)
             val blocked = chat.await { it.trustFailure != null }
             assertEquals(HostTrustFailure.Reason.UNKNOWN, blocked.trustFailure)
@@ -180,7 +195,7 @@ class ChatControllerTest {
             assertFalse(blocked.canSend)
             chat.reconnect(first)
             chat.send(first)
-            chat.hostTrustRestored()
+            trust.value = HostTrustState.Snapshot()
             chat.await { it.canReconnect }
             val original = client.prompts.single()
             assertEquals(listOf(original.request), client.statusChecks)
@@ -230,7 +245,13 @@ class ChatControllerTest {
         val other = session("two", 2)
         val client = Client(first, other)
         val store = InMemoryDraftPersistence()
-        val chat = ChatController(client, DraftController(store, scope, Dispatchers.Unconfined), scope)
+        val trust = MutableStateFlow(HostTrustState.Snapshot())
+        val chat = ChatController(client, DraftController(store, scope, Dispatchers.Unconfined), scope, trust)
+
+        fun rejectTrust(reason: HostTrustFailure.Reason): Nothing {
+            trust.value = HostTrustState.Snapshot(reason)
+            throw HostTrustFailure(reason)
+        }
 
         suspend fun ChatController.await(predicate: (ChatController.State) -> Boolean): ChatController.State = state.first(predicate)
 

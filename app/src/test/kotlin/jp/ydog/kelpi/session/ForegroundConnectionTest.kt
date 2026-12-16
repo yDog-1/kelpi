@@ -1,7 +1,8 @@
 package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
-import jp.ydog.kelpi.hoststorage.HostProfile
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.ForegroundConnection.Command
 import jp.ydog.kelpi.session.ForegroundConnection.Phase
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -9,17 +10,24 @@ import jp.ydog.kelpi.transport.HostTrustFailure.Reason.CHANGED
 import jp.ydog.kelpi.transport.HostTrustFailure.Reason.UNKNOWN
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -31,10 +39,12 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import jp.ydog.kelpi.chat.Phase as ChatPhase
 
 class ForegroundConnectionTest {
     private val profileId = UUID.randomUUID()
-    private val profile = HostProfile("test.invalid", 22, "test", byteArrayOf(1), byteArrayOf(2))
     private val target = TerminalTarget(TerminalId("term"))
     private val identity = """{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}"""
     private val request = RequestId("original")
@@ -179,6 +189,8 @@ class ForegroundConnectionTest {
                 }
             owner.connect()
             val client = owner.ready().client
+            val live = checkNotNull(owner.access.first().live)
+            val terminal = checkNotNull(live.terminal)
             val session =
                 checkNotNull(
                     client.sessions.value
@@ -193,6 +205,11 @@ class ForegroundConnectionTest {
 
             bridgeTrusted = false
             assertEquals(CHANGED, trustFailure { client.reconnect() })
+            val blocked = owner.access.first()
+            assertEquals(CHANGED, blocked.summary.trustFailure)
+            assertNull(blocked.live)
+            assertNull(live.terminal)
+            assertFalse(terminal.ownerScope.isActive)
             assertEquals(original, client.currentRun.value)
             assertEquals(CHANGED, trustFailure { client.send(session, RequestId("different"), "new prompt") })
             coreTrusted = false
@@ -204,6 +221,12 @@ class ForegroundConnectionTest {
             assertTrue(owner.retryTrust())
             assertTrue(probe.closed)
             assertSame(client, owner.ready().client)
+            val restored = checkNotNull(owner.access.first().live)
+            assertSame(live.chat, restored.chat)
+            val restoredTerminal = checkNotNull(restored.terminal)
+            assertSame(terminal.core, restoredTerminal.core)
+            assertTrue(restoredTerminal.ownerScope.isActive)
+            assertNull(live.terminal)
             assertNull(owner.state.value.trustFailure)
             assertEquals(original, client.currentRun.value)
             assertEquals(listOf("identity", "prompt-v4"), messages.map { it.field("op") })
@@ -213,6 +236,93 @@ class ForegroundConnectionTest {
             assertEquals(listOf("identity", "prompt-v4", "status"), messages.map { it.field("op") })
             assertEquals(messages[1]["token"], messages[2]["token"])
             owner.disconnect()
+        }
+
+    @Test
+    fun retryTrustKeepsChatUsableAfterTheOldSendReceivesItsRejection() =
+        foregroundTest {
+            val dispatcher = HoldDispatches(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
+            val opened = mutableListOf<Command>()
+            val operations = mutableListOf<String>()
+            val core = CoreReplies()
+            val probe = CoreReplies()
+            var rejection = CHANGED
+            val owner =
+                owner(chatDispatcher = dispatcher) { command ->
+                    opened += command
+                    when (command) {
+                        Command.CORE -> if (opened.size == 1) core else probe
+                        Command.BRIDGE ->
+                            if (opened.size == 2) {
+                                BridgeReply { message ->
+                                    operations += message.field("op")
+                                    identityResponse()
+                                }
+                            } else {
+                                if (opened.size == 3) dispatcher.hold = true
+                                throw HostTrustFailure(rejection)
+                            }
+                    }
+                }
+            owner.connect()
+            val ready = owner.ready()
+            val live = ready.live
+            val terminal = checkNotNull(live.terminal)
+            val chat = live.chat
+            val options = ready.client.sessions.value
+            val session = checkNotNull(options.single().chat)
+            chat.select(target.id)
+            chat.state.first { it.draft?.loading == false }
+            assertTrue(chat.drafts.edit(session.session, "keep this draft"))
+            chat.state.first { it.canSend }
+
+            val retryOpens = listOf(Command.CORE, Command.BRIDGE, Command.BRIDGE, Command.CORE)
+            try {
+                chat.send(session)
+                chat.state.first { it.phase == ChatPhase.Sending }
+                owner.state.first { it.trustFailure == CHANGED }
+                assertNull(live.terminal)
+                assertFalse(terminal.ownerScope.isActive)
+
+                // The bridge worker and this test share a dispatcher. Finish its current turn,
+                // but leave the chat's queued rejection undelivered while the pin is rechecked.
+                yield()
+                dispatcher.hold = false
+                assertTrue(owner.retryTrust())
+                val restored = owner.ready().live
+                assertSame(chat, restored.chat)
+                assertSame(terminal.core, restored.terminal?.core)
+                assertTrue(probe.closed)
+                assertEquals(retryOpens, opened)
+                assertEquals(listOf("identity"), operations)
+                assertEquals(ChatPhase.Sending, chat.state.value.phase)
+
+                dispatcher.release()
+                val recovered = chat.state.first { it.phase == ChatPhase.Idle }
+                assertNull(owner.state.value.trustFailure)
+                assertNull("old rejection must not re-block chat", recovered.trustFailure)
+                assertTrue(recovered.canSend)
+                assertEquals("keep this draft", recovered.draft?.text)
+                assertTrue(owner.retryTrust())
+                assertEquals(retryOpens, opened)
+                assertEquals(listOf("identity"), operations)
+
+                rejection = UNKNOWN
+                chat.send(session)
+                val blocked = chat.state.first { it.trustFailure == UNKNOWN && it.phase == ChatPhase.Idle }
+                assertEquals(UNKNOWN, owner.state.value.trustFailure)
+                assertFalse(blocked.canSend)
+                assertFalse(blocked.canReconnect)
+                assertNull(restored.terminal)
+                chat.send(session)
+                yield()
+                assertEquals(retryOpens + Command.BRIDGE, opened)
+                assertEquals(listOf("identity"), operations)
+            } finally {
+                dispatcher.release()
+                owner.close()
+            }
+            assertTrue(core.closed)
         }
 
     @Test
@@ -429,15 +539,32 @@ class ForegroundConnectionTest {
 
     private fun CoroutineScope.owner(
         structuredTarget: TerminalTarget? = target,
+        chatDispatcher: CoroutineDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
         open: suspend (Command) -> ByteStreamTransport,
-    ) = ForegroundConnection(profileId, profile, this, structuredTarget) { actualProfile, command ->
-        assertSame(profile, actualProfile)
+    ) = ForegroundConnection(
+        profileId,
+        this,
+        structuredTarget,
+        chatDispatcher,
+        { DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined) },
+    ) { actualId, command ->
+        assertEquals(profileId, actualId)
         open(command)
     }
 
     private suspend fun ForegroundConnection.ready(): Phase.Ready = state.first { it.phase is Phase.Ready }.phase as Phase.Ready
 
-    private fun foregroundTest(test: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(5_000, test) }
+    private fun foregroundTest(test: suspend CoroutineScope.() -> Unit) =
+        runBlocking {
+            withTimeout(5_000) {
+                val lifetime = SupervisorJob(coroutineContext[Job])
+                try {
+                    test(CoroutineScope(coroutineContext + lifetime))
+                } finally {
+                    lifetime.cancelAndJoin()
+                }
+            }
+        }
 
     private suspend fun trustFailure(operation: suspend () -> Unit): HostTrustFailure.Reason =
         try {
@@ -456,6 +583,26 @@ class ForegroundConnectionTest {
     private fun identityResponse() = """{"kind":"identity","identity":$identity}"""
 
     private fun identityReply() = BridgeReply { identityResponse() }
+}
+
+private class HoldDispatches(
+    private val delegate: CoroutineDispatcher,
+) : CoroutineDispatcher() {
+    var hold = false
+    private val queued = mutableListOf<() -> Unit>()
+
+    override fun dispatch(
+        context: CoroutineContext,
+        block: Runnable,
+    ) {
+        if (hold) queued += { delegate.dispatch(context, block) } else delegate.dispatch(context, block)
+    }
+
+    fun release() {
+        hold = false
+        queued.forEach { it() }
+        queued.clear()
+    }
 }
 
 private fun JsonObject.field(name: String) = getValue(name).jsonPrimitive.content

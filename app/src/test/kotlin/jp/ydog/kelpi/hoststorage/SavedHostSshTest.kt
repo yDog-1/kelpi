@@ -8,6 +8,7 @@ import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.herdr.kt.transport.ssh.UnknownHostKeyPolicy
 import jp.ydog.kelpi.keys.SshKey
+import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -45,6 +46,34 @@ import kotlin.coroutines.CoroutineContext
 class SavedHostSshTest {
     @get:Rule
     val root = TemporaryFolder()
+
+    @Test
+    fun `saved host opener loads the requested id for each fixed command`() =
+        runBlocking {
+            val id = UUID.randomUUID()
+            val commands = mutableListOf<List<String>>()
+            val ssh =
+                SavedHostSsh(root.root.toPath(), { loaded ->
+                    assertEquals(id, loaded)
+                    profile()
+                }, localResolver()) { config, _, _ ->
+                    commands += config.remoteCommand
+                    TestTransport()
+                }
+            val open = savedHostOpener(ssh)
+            open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.CORE).close()
+            open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.BRIDGE).close()
+            assertEquals(listOf(listOf("kelpi-s05-core"), listOf("kelpi-s05-pi")), commands)
+        }
+
+    @Test
+    fun `saved host opener preserves non trust failures`() =
+        runBlocking {
+            val ssh = SavedHostSsh(root.root.toPath(), { null }, localResolver())
+            assertFailure(SavedHostOpenException.Reason.PROFILE_MISSING) {
+                savedHostOpener(ssh)(UUID.randomUUID(), jp.ydog.kelpi.session.ForegroundConnection.Command.CORE)
+            }
+        }
 
     @Test
     fun `passes resolved addresses without changing the single saved endpoint or pin`() =
@@ -234,12 +263,24 @@ class SavedHostSshTest {
                     SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { _, _, _ ->
                         throw SshTransportException.HostKeyRejected(MARKER, 2222, MARKER, reason, IllegalStateException(MARKER))
                     }
-                val expected =
+                val savedReason =
                     when (reason) {
                         SshTransportException.HostKeyRejected.Reason.UNKNOWN -> SavedHostOpenException.Reason.HOST_KEY_UNKNOWN
                         SshTransportException.HostKeyRejected.Reason.CHANGED -> SavedHostOpenException.Reason.HOST_KEY_CHANGED
                     }
-                assertFailure(expected) { ssh.open(UUID.randomUUID(), command) }
+                assertFailure(savedReason) { ssh.open(UUID.randomUUID(), command) }
+                val expected =
+                    when (reason) {
+                        SshTransportException.HostKeyRejected.Reason.UNKNOWN -> HostTrustFailure.Reason.UNKNOWN
+                        SshTransportException.HostKeyRejected.Reason.CHANGED -> HostTrustFailure.Reason.CHANGED
+                    }
+                val failure =
+                    runCatching { savedHostOpener(ssh)(UUID.randomUUID(), jp.ydog.kelpi.session.ForegroundConnection.Command.CORE) }
+                        .exceptionOrNull() as HostTrustFailure
+                assertEquals(expected, failure.reason)
+                assertNull(failure.cause)
+                assertTrue(failure.suppressed.isEmpty())
+                assertFalse(failure.toString().contains(MARKER))
             }
         }
 

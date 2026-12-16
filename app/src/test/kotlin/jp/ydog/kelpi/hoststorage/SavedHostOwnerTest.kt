@@ -9,11 +9,11 @@ import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.CoreReplies
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.ForegroundConnection.Command
-import jp.ydog.kelpi.session.ForegroundConnection.Phase
+import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.setup.SetupDraft
 import jp.ydog.kelpi.setup.SetupInput
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -35,6 +36,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +45,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import javax.crypto.KeyGenerator
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 
 class SavedHostOwnerTest {
@@ -55,6 +58,32 @@ class SavedHostOwnerTest {
     private val stores = mutableMapOf<HostProfileId, InMemoryDraftPersistence>()
     private val purged = mutableListOf<HostProfileId>()
     private val profiles get() = HostProfileStore(directory, { key }, { key })
+
+    @Test
+    fun `summary observes connection without opening it`() =
+        ownerTest {
+            var opens = 0
+            val owner =
+                owner { _, _ ->
+                    opens++
+                    CoreReplies()
+                }
+            val (id) = create(owner)
+            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", setupInput().hostKey.fingerprint, null)
+            assertEquals(expected, owner.profileSummary())
+            val restored = owner()
+            assertEquals(id, restored.load())
+            assertEquals(expected, restored.profileSummary())
+            assertNull(owner.summary(UUID.randomUUID()))
+            val summary = checkNotNull(owner.summary(id))
+            assertEquals(ForegroundConnection.Summary(ForegroundConnection.Status.DISCONNECTED, null), summary.first())
+            assertEquals(0, opens)
+            owner.connect(id)
+            summary.first { it.status == ForegroundConnection.Status.READY }
+            assertEquals(1, opens)
+            owner.disconnect(id)
+            assertEquals(ForegroundConnection.Status.DISCONNECTED, summary.first().status)
+        }
 
     @Test
     fun `confirmed removal blocks before intent and joins a late foreground open and all chat jobs before purge`() =
@@ -112,7 +141,7 @@ class SavedHostOwnerTest {
                 try {
                     assertEquals(emptyList<UUID>(), profiles.pendingRemovalIds())
                     assertEquals(listOf(id), profiles.ids())
-                    assertEquals(Phase.Closed, state.value.phase)
+                    assertEquals(Status.CLOSED, state.first().summary.status)
                     assertBlocked(owner, id, staleSave)
                 } finally {
                     begin.run()
@@ -190,27 +219,56 @@ class SavedHostOwnerTest {
             assertNull(owner.connect(keep))
             assertNull(owner.setup())
             assertEquals(listOf(removing), profiles.pendingRemovalIds())
+            assertEquals(removing, owner.pendingRemovalId())
+            assertNull(owner.load())
             Files.delete(obstruction)
+            assertTrue(owner.retryPendingRemoval())
             assertEquals(keep, owner.load())
             assertEquals(emptyList<UUID>(), profiles.pendingRemovalIds())
         }
 
     @Test
-    fun `failed confirmed removal stays closed until the same operation can finish`() =
+    fun `a fresh caller can discover and retry a failed removal without the form ID`() =
         ownerTest {
             val owner = owner()
             val (id, staleSave) = create(owner)
             val obstruction = Files.createDirectory(directory.resolve("$id.new"))
+            draft(id).write(session, "remove with this host")
             expectIOException { owner.removeConfirmed(id) }
             assertEquals(listOf(id), profiles.pendingRemovalIds())
+
+            assertNull(owner.load())
+            assertEquals(id, owner.pendingRemovalId())
+            assertNull(owner.profileSummary())
+            assertNull(owner.observe(id))
             assertNull(owner.connect(id))
             assertNull(owner.setup())
             assertNull(owner.launchChat(id) { error("failed removal admitted a draft grant") })
             assertNull(staleSave(setupInput()))
+            expectIOException { owner.retryPendingRemoval() }
+            assertEquals(id, owner.pendingRemovalId())
             Files.delete(obstruction)
-            assertTrue(owner.removeConfirmed(id))
+            assertTrue(owner.retryPendingRemoval())
             assertNull(owner.load())
+            assertNull(owner.pendingRemovalId())
+            assertNull(draft(id).read(session))
+            assertFalse(owner.retryPendingRemoval())
             assertEquals(emptyList<UUID>(), profiles.pendingRemovalIds())
+            val (replacement) = create(owner)
+            assertNotEquals(id, replacement)
+        }
+
+    @Test
+    fun `keyed retry cannot remove a saved host even with a matching ID`() =
+        ownerTest {
+            val owner = owner()
+            val (id) = create(owner)
+
+            assertFalse(owner.retryPendingRemoval(id))
+
+            assertEquals(id, owner.load())
+            assertEquals(listOf(id), profiles.ids())
+            assertTrue(profiles.pendingRemovalIds().isEmpty())
         }
 
     @Test
@@ -252,6 +310,26 @@ class SavedHostOwnerTest {
             val input = setupInput("box/t1")
             val id = checkNotNull(checkNotNull(owner.setup())(input))
             assertEquals("box/t1", checkNotNull(profiles.load(id)).structuredTerminal?.value)
+            val restored = owner()
+            assertEquals(id, restored.load())
+            assertEquals(StructuredTerminalAddress("box/t1"), checkNotNull(restored.profileSummary()).structuredTerminal)
+        }
+
+    @Test
+    fun `addressless profile and drafts survive reload until confirmed removal`() =
+        ownerTest {
+            val (id) = create(owner())
+            draft(id).write(session, "keep this draft")
+            val restored = owner { _, _ -> error("Loading the saved host must not connect") }
+            assertEquals(id, restored.load())
+            assertNull(checkNotNull(restored.profileSummary()).structuredTerminal)
+            assertNull(restored.setup())
+            assertNull(checkNotNull(profiles.load(id)).structuredTerminal)
+            assertEquals("keep this draft", draft(id).read(session))
+
+            assertTrue(restored.removeConfirmed(id))
+            assertNull(profiles.load(id))
+            assertNull(draft(id).read(session))
         }
 
     @Test
@@ -274,7 +352,7 @@ class SavedHostOwnerTest {
                 },
             ).join()
             val state = checkNotNull(owner.connect(id))
-            val old = state.first { it.phase is Phase.Ready }.phase as Phase.Ready
+            val old = checkNotNull(state.first { it.live != null }.live)
             owner.disconnect(id)
             assertTrue(transports.single().closed)
             assertEquals("not yet sent", draft(id).read(session))
@@ -282,17 +360,71 @@ class SavedHostOwnerTest {
             assertEquals(id, owner.load())
             assertEquals(1, transports.size)
             owner.connect(id)
-            val current = state.first { it.phase is Phase.Ready }.phase as Phase.Ready
-            assertNotEquals(old.client, current.client)
-            assertNull(current.client.currentRun.value)
+            val current = checkNotNull(state.first { it.live != null }.live)
+            assertNotEquals(old.chat, current.chat)
+            assertNull(old.core)
             assertEquals("not yet sent", draft(id).read(session))
             assertEquals(2, transports.size)
-            owner.removeConfirmed(id)
-            try {
-                current.client.reconnect()
-                error("retired client admitted reconnect")
-            } catch (_: CancellationException) {
+            val terminal = checkNotNull(current.terminal)
+            val detaching = CompletableDeferred<Unit>()
+            val detached = CompletableDeferred<Unit>()
+            terminal.ownerScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        detaching.complete(Unit)
+                        detached.await()
+                    }
+                }
             }
+            val removing = async { owner.removeConfirmed(id) }
+            try {
+                detaching.await()
+                assertNull(current.terminal)
+                assertNull(state.first().live)
+                assertFalse(removing.isCompleted)
+                assertTrue(purged.isEmpty())
+            } finally {
+                detached.complete(Unit)
+            }
+            assertTrue(removing.await())
+            assertEquals(2, transports.size)
+        }
+
+    @Test
+    fun `replacement UI shares the live chat and restoring after EOF never opens again`() =
+        ownerTest {
+            val transports = mutableListOf<CoreReplies>()
+            val owner = owner { _, _ -> CoreReplies().also(transports::add) }
+            val (id) = create(owner)
+            val observer = checkNotNull(owner.observe(id))
+            assertEquals(Status.DISCONNECTED, observer.first().summary.status)
+            assertTrue(transports.isEmpty())
+
+            val live = checkNotNull(checkNotNull(owner.connect(id)).first { it.live != null }.live)
+            val terminal = TerminalId("term")
+            live.chat.select(terminal)
+            val reattached = checkNotNull(checkNotNull(owner.observe(id)).first().live)
+            assertSame(live.chat, reattached.chat)
+            val selected =
+                reattached.chat.state
+                    .first { it.option != null }
+                    .option
+            assertEquals(terminal, selected?.terminal?.id)
+            assertEquals(Status.READY, observer.first().summary.status)
+
+            transports.single().endInput()
+            observer.first { it.summary.status == Status.FAILED }
+            assertNull(live.core)
+            val afterEof = checkNotNull(owner.observe(id)).first()
+            assertEquals(Status.FAILED, afterEof.summary.status)
+            assertNull(afterEof.live)
+            assertEquals(1, transports.size)
+            owner.connect(id)
+            val next = checkNotNull(observer.first { it.live != null }.live)
+            assertNotEquals(live.chat, next.chat)
+            assertNull(next.chat.state.value.option)
             assertEquals(2, transports.size)
         }
 
@@ -307,6 +439,7 @@ class SavedHostOwnerTest {
         id: UUID,
         staleSave: suspend (SetupInput) -> UUID?,
     ) {
+        assertNull(owner.observe(id))
         assertNull(owner.connect(id))
         assertFalse(owner.retryTrust(id))
         assertNull(owner.setup())
@@ -320,7 +453,7 @@ class SavedHostOwnerTest {
     private fun CoroutineScope.owner(
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         save: (UUID, HostProfile) -> Unit = profiles::save,
-        open: suspend (HostProfile, Command) -> ByteStreamTransport = { _, _ -> error("unexpected open") },
+        open: suspend (UUID, Command) -> ByteStreamTransport = { _, _ -> error("unexpected open") },
     ): SavedHostOwner {
         val drafts =
             DraftOwners(this, Dispatchers.Unconfined) { host ->
@@ -331,7 +464,8 @@ class SavedHostOwnerTest {
                     }
                 }
             }
-        return SavedHostOwner(profiles, drafts, this, open, dispatcher, save)
+        val chatDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
+        return SavedHostOwner(profiles, drafts, this, open, dispatcher, save, chatDispatcher)
     }
 
     private fun ownerTest(test: suspend CoroutineScope.() -> Unit) =
@@ -375,7 +509,7 @@ class SavedHostOwnerTest {
 
         private fun setupInput(terminal: String = ""): SetupInput =
             checkNotNull(
-                SetupDraft()
+                SetupDraft(hasTerminalRenderer = true)
                     .apply {
                         host = "example.org"
                         structuredTerminal = terminal

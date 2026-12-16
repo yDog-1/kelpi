@@ -10,6 +10,7 @@
     <string name="chat_selected_session">%1$s (selected)</string>
     <string name="chat_open_terminal">Open terminal</string>
     <string name="chat_terminal_only">Chat is unavailable for this session. Use the terminal.</string>
+    <string name="chat_unavailable">Chat is unavailable for this session. Terminal access is unavailable in this build.</string>
     <string name="chat_idle">Ready to send</string>
     <string name="chat_sending">Sending…</string>
     <string name="chat_awaiting">Sent. Waiting for response…</string>
