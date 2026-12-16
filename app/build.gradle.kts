@@ -130,6 +130,9 @@ tasks.register("verifyAndroidArtifact") {
 }
 
 if (providers.gradleProperty("kelpiFixture").orNull == "true") {
+    check(providers.gradleProperty("kelpiProductionTerminal").orNull != "true") {
+        "-PkelpiFixture=true and -PkelpiProductionTerminal=true cannot be combined. Run them in separate Gradle invocations."
+    }
     dependencyLocking { lockMode = LockMode.STRICT }
     android.buildTypes.create("fixture") {
         initWith(android.buildTypes.getByName("debug"))

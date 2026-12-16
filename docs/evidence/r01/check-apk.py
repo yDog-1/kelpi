@@ -16,10 +16,10 @@ PACKAGE = 'jp.ydog.kelpi'
 ANDROID = 'http://schemas.android.com/apk/res/android:'
 FIXTURE_PACKAGES = ('s05', 's06', 's04view')
 FORBIDDEN = tuple(f'Ljp/ydog/kelpi/{name}/'.encode() for name in FIXTURE_PACKAGES)
-DRIVER_CLASSES = ('chat.ChatDriverActivity', 'persistence.DraftStoreVerifier')
-DRIVER_NAMES = tuple(f'{PACKAGE}.{name}' for name in DRIVER_CLASSES)
-DRIVER_DESCRIPTORS = tuple(f'L{PACKAGE.replace(".", "/")}/{name.replace(".", "/")};'.encode()
-                           for name in DRIVER_CLASSES)
+FIXTURE_CLASS_NAMES = frozenset(f'{PACKAGE}.{name}' for name in (
+    'chat.ChatDriverActivity', 'persistence.DraftStoreVerifier', 'session.FakeSessionClient',
+))
+FIXTURE_DESCRIPTOR_STEMS = frozenset(f'L{name.replace(".", "/")}'.encode() for name in FIXTURE_CLASS_NAMES)
 DEX_MEMBER = re.compile(r'classes(?:[2-9]|[1-9][0-9]+)?\.dex')
 PRIVATE_PEM = re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----\s*[A-Za-z0-9+/]{32}')
 
@@ -111,7 +111,7 @@ def manifest_errors(tree):
                 cls = PACKAGE + cls
             elif '.' not in cls:
                 cls = f'{PACKAGE}.{cls}'
-            if cls.startswith(prefixes) or cls in DRIVER_NAMES:
+            if cls.startswith(prefixes) or cls.partition('$')[0] in FIXTURE_CLASS_NAMES:
                 yield 'fixture component in manifest'
     if applications != [[ANDROID + 'allowBackup(0x01010280)=false']]:
         yield 'manifest allowBackup is not explicitly false'
@@ -149,7 +149,8 @@ def check(args):
                 verify_dex(data, name, Path(tmp) / 'input.dex', dexdump)
                 strings = list(dex_strings(data))
                 fixture = next((cls for cls in dex_classes(data, strings)
-                                if cls in DRIVER_DESCRIPTORS or (args.release and cls.startswith(FORBIDDEN))), None)
+                                if cls[:-1].partition(b'$')[0] in FIXTURE_DESCRIPTOR_STEMS
+                                or (args.release and cls.startswith(FORBIDDEN))), None)
                 if fixture is not None:
                     errors.append(f'fixture class: {fixture[1:-1].decode(errors="replace")} in {name}')
                 if b's05-client-key' in strings:
