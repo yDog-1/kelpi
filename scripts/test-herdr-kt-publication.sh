@@ -99,10 +99,13 @@ receipt, patch = map(Path, sys.argv[1:])
 base, digest, publication = receipt.read_text().splitlines()
 assert base == 'd1cf92ff2b9772fce7d30c1bd3422b0246be2e44'
 assert digest == hashlib.sha256(patch.read_bytes()).hexdigest()
-files = sorted(path for path in receipt.parent.rglob('*') if path.is_file() and path != receipt)
+files = {
+    path.relative_to(receipt.parent).as_posix(): path
+    for path in receipt.parent.rglob('*') if path.is_file() and path != receipt
+}
 actual = hashlib.sha256()
-for path in files:
-    actual.update(path.relative_to(receipt.parent).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+for name, path in sorted(files.items()):
+    actual.update(name.encode() + b'\0' + path.read_bytes() + b'\0')
 assert publication == actual.hexdigest()
 coordinate = receipt.parent / 'jp/ydog/herdr-kt/herdr-kt-android/0.1.0-SNAPSHOT'
 with zipfile.ZipFile(next(coordinate.glob('herdr-kt-android-*.aar'))) as aar:
