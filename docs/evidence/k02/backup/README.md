@@ -53,6 +53,16 @@ The run seeded a per-run positive `filesDir` canary and negative `noBackupFilesD
 
 This result applies to the synthetic package and this emulator only. It does not prove backup behavior on other Android versions or devices, or for the final app manifest. It does not establish Keystore key restoration or complete K02.
 
+## Ordinary debug app on API 36
+
+The [combined run log](api36-debug-app.log) records the fixture and the ordinary Kelpi debug APK in the same isolated emulator session. The retained candidate was based on commit `6b6069cd762517a22b1343453d1e01757b4cfa75`. Its debug APK has SHA-256 `181463921b44bad3fa622e3a9f56e043ea2f6c073afce5d9aaf935c50303f97b`. The retained candidate matches the commit's tracked files except `gradlew.bat`. The run used the unchanged `guard.sh` and invoked `run.sh` with the fixture APK, followed by `bash "$d/probe.sh" "$apk" "$backup/guard.sh"` for the app. The [retained probe](api36-debug-probe.sh.txt) was a one-off script, not the fixture runner.
+
+The fixture's positive `filesDir` canary returned after explicit restore, while its negative controls stayed absent. The fresh-install check passed before restore. The fixture reported `PROOF_PASS` and successful package cleanup.
+
+For `jp.ydog.kelpi`, the local package manager reported `DEBUGGABLE` and no `ALLOW_BACKUP`. A fresh non-secret canary was written to `filesDir` and read back. The package backup request reported `Backup is not allowed`, although the overall backup command exited successfully. After uninstall and reinstall with auto-restore disabled, the canary was absent. Explicit restore reported `restoreStarting: 0 packages` and the canary remained absent. The guard passed before the guarded operations, and the probe reported successful app package cleanup. The worker reported a successful exit and attempted to stop the emulator and private ADB server.
+
+This result is limited to this debug APK and API 36 emulator with LocalTransport. It does not establish behavior for a production-signed APK, physical device-to-device transfer, eligible-package filtering, actual private keys, or Android 26.
+
 ## Historical API 36 result
 
 The [historical run log](api36-localtransport.log) reports a positive `filesDir` canary and absent `noBackupFilesDir` canary and profile after an explicit LocalTransport restore. Auto-restore was disabled before uninstall and reinstall. The [historical run script](api36-run.sh.txt) records the commands used, not a reusable runner. Its guard can accept failed or empty namespace queries, and its result checks and cleanup do not meet the stricter requirements for a rerun. The recorded result is therefore not conclusive evidence of backup exclusion. The log says cleanup ran, but does not establish successful cleanup.
