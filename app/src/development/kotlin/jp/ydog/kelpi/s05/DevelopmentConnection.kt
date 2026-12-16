@@ -22,9 +22,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import jp.ydog.herdr.kt.rpc.generated.OptionalNullable
-import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
-import jp.ydog.herdr.kt.rpc.generated.TerminalListRpc
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ssh.InMemorySshHostKeyStore
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
@@ -42,32 +39,20 @@ import jp.ydog.kelpi.persistence.DraftStore
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.persistence.draftIoDispatcher
-import jp.ydog.kelpi.pi.PiSessionClient
-import jp.ydog.kelpi.pi.discoverPiAttachment
-import jp.ydog.kelpi.session.ChatRun
-import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.CoreConnection
 import jp.ydog.kelpi.session.PiSessionId
-import jp.ydog.kelpi.session.RequestId
-import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
-import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.terminal.TerminalPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Base64
@@ -195,77 +180,19 @@ class FixtureHost(
             remoteCommand = listOf(command),
         )
 
-    suspend fun withCore(use: suspend (HerdrSession) -> Unit) {
-        val transport = SshExecTransport.open(ssh("kelpi-s05-core"))
-        try {
-            val core = checkNotNull(withTimeoutOrNull(10_000) { HerdrSession.connect(transport, framed = true) })
-            try {
-                use(core)
-            } finally {
-                withContext(NonCancellable) { core.close() }
-            }
-        } finally {
-            transport.close()
-        }
-    }
+    private val connection =
+        CoreConnection(
+            structuredTarget,
+            { SshExecTransport.open(ssh("kelpi-s05-core")) },
+            { SshExecTransport.open(ssh("kelpi-s05-pi")) },
+        )
+
+    suspend fun withCore(use: suspend (HerdrSession) -> Unit) = connection.withCore(use)
 
     suspend fun sessions(
         core: HerdrSession,
         scope: CoroutineScope,
-    ): SessionClient {
-        val targets =
-            TerminalListRpc
-                .list(core)
-                .terminals
-                .filter { it.state == "live" }
-                .map { TerminalTarget(TerminalId(it.address)) }
-        val openBridge = suspend { SshExecTransport.open(ssh("kelpi-s05-pi")) }
-        val attachment =
-            structuredTarget?.takeIf { it in targets }?.let { target ->
-                val details = TerminalGetRpc.get(core, target.id.value)
-                val pid = (details.pid as? OptionalNullable.Value)?.value
-                val identity =
-                    try {
-                        withTimeoutOrNull(5_000) { discoverPiAttachment(target, openBridge) }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                identity?.takeIf {
-                    details.state == "live" && pid ==
-                        it.session.process.pid
-                            .toUInt()
-                }
-            }
-        val live = attachment?.session
-        val pi = attachment?.let { PiSessionClient(it, scope, openBridge) }
-        return FixtureSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi, scope)
-    }
-}
-
-private class FixtureSessions(
-    options: List<SessionOption>,
-    private val pi: PiSessionClient?,
-    scope: CoroutineScope,
-) : SessionClient {
-    override val sessions =
-        pi
-            ?.sessions
-            ?.map { updated ->
-                options.map { option -> updated.firstOrNull { it.terminal == option.terminal } ?: option }
-            }?.stateIn(scope, SharingStarted.Eagerly, options) ?: MutableStateFlow(options)
-    override val currentRun = pi?.currentRun ?: MutableStateFlow<ChatRun?>(null)
-
-    override suspend fun send(
-        session: LiveSession,
-        request: RequestId,
-        text: String,
-    ): SendOutcome = pi?.send(session, request, text) ?: SendOutcome.Stale
-
-    override suspend fun reconnect() {
-        pi?.reconnect()
-    }
+    ): SessionClient = connection.sessions(core, scope)
 }
 
 @Composable
