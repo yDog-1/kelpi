@@ -2,7 +2,9 @@
 
 This probe copies the app's `SshKey.kt` into the A02 test consumer. Android calls `SshKey.generate()` and `SshKey.import()` in separate instrumentation runs. The import input is a synthetic RSA key generated independently with Android JCA. The probe encrypts each returned private key in memory with Bouncy Castle before writing it to the app's private files. It keeps the random passphrase in process memory and never adds it to an instrumentation argument or file. The host validates each public line with `ssh-keygen` and authorizes it in the disposable SSH fixture. The pinned SDK authenticates and checks the `terminal.list` response.
 
-The API 36 x86-64 emulator run passed both paths. Each returned `A02_TRUSTED_PASS` and instrumentation code `-1`. The fixture recorded one forced command per path. This does not establish API 26 or physical-device behavior, production storage, process-death cleanup, or encrypted import support. The probe deletes its encrypted private file on normal completion and caught failure. The test uses synthetic keys only.
+The copied `SshKey.kt` now uses an explicit Bouncy Castle provider for PKCS#8 decoding. The overlay uses the same Bouncy Castle 1.87 versions as the app. The herdr-kt pin is unchanged.
+
+The original API 36 x86-64 emulator run used Bouncy Castle 1.79 for encryption and Android's default provider for decoding. It passed both paths. Each returned `A02_TRUSTED_PASS` and instrumentation code `-1`. The fixture recorded one forced command per path. This does not establish API 26 or physical-device behavior, production storage, process-death cleanup, or encrypted import support. The probe deletes its encrypted private file on normal completion and caught failure. The test uses synthetic keys only.
 
 ## Prepare
 
@@ -11,6 +13,7 @@ Use the prerequisites and pinned SDK publication procedure in the [K02 encrypted
 ```sh
 export JAVA_HOME=/path/to/jdk-17 ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
+scripts/publish-herdr-kt.sh --check
 repo=$(realpath .herdr-maven)
 work=$(mktemp -d /tmp/kelpi-k01-android.XXXXXXXX)
 chmod 700 "$work"

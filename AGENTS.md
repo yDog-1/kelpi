@@ -8,11 +8,13 @@ Read the [product requirements](docs/requirements.md) before changing product be
 
 1. Review the [Android SDK license](https://developer.android.com/studio/terms). Enter the shell only if you accept the license.
 2. Run `nix develop` from the repository root. The shell installs the Git pre-commit hook unless you use a custom Git hooks path. Commit from inside the shell so the hook can use its tools.
-3. Publish the pinned SDK from a local herdr-kt Git repository: `scripts/publish-herdr-kt.sh /path/to/herdr-kt`. The script archives commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44` and publishes to the ignored `.herdr-maven` directory. The script reuses a valid publication. If validation fails, stop any builds and publishers, move `.herdr-maven` aside, and run the script again. The snapshot version alone is not the pin.
+3. Publish the pinned SDK from a local herdr-kt Git repository: `scripts/publish-herdr-kt.sh /path/to/herdr-kt`. The script archives commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`, applies the committed `gradle/herdr-kt/0001-bound-ssh-open.patch` if present, and publishes to the ignored `.herdr-maven` directory. The patch path must match the Git checkout's HEAD. The publisher and Gradle check the base commit, patch SHA-256, and publication SHA-256 before reuse. If validation fails, stop any builds and publishers, move `.herdr-maven` aside, and run the script again. The snapshot version alone is not the pin.
 4. Start an Android emulator or connect a device with USB debugging enabled.
 5. Run `./gradlew :app:installDebug`, then open **Kelpi** on the device.
 
 Nix provides JDK 17, Python 3, Android SDK 36, and the Git hook runner. On `aarch64-linux`, the shell does not bundle an Android SDK. Configure a working SDK and toolchain separately, or use an `x86_64-linux` host for Android builds and tests.
+
+Use trusted Kelpi and SDK checkouts, including their parent directories and Git metadata. The patch path cannot contain symlinks below the Kelpi checkout root. The publication receipt is unsigned. It checks local consistency, not authenticity, so use a trusted `.herdr-maven` directory.
 
 The SDK publish needs the same Android SDK and JDK as the app and may download dependencies. Once published and cached, the local Maven repository can be used offline. The Gradle wrapper pins Gradle. Gradle manages and locks the build plugins, Kotlin and Compose libraries, and project checks. The first Gradle run needs network access to download its dependencies.
 

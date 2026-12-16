@@ -6,13 +6,14 @@ The API 36 x86-64 emulator run returned `A02_TRUSTED_PASS`, `A02_WRONG_PASS`, an
 
 ## Prepare
 
-Accept the Android SDK license. Install JDK 17, SDK 36, build-tools 36, an API 36 Google APIs x86-64 system image, emulator, `patch`, OpenSSL, and the [A02 fixture dependencies](../../a02/README.md#fixture-and-device-procedure). Publish and validate the pinned SDK using `scripts/publish-herdr-kt.sh /path/to/herdr-kt` in the repository whose `.herdr-maven` you use. That script validates both the pin and publication digest when reusing a publication. Do not substitute a snapshot version for the pin. Stop concurrent publishers and builds if validation fails, as described in `AGENTS.md`.
+Accept the Android SDK license. Install JDK 17, SDK 36, build-tools 36, an API 36 Google APIs x86-64 system image, emulator, `patch`, OpenSSL, and the [A02 fixture dependencies](../../a02/README.md#fixture-and-device-procedure). Publish and validate the pinned SDK using `scripts/publish-herdr-kt.sh /path/to/herdr-kt` in the repository whose `.herdr-maven` you use. The recorded runs used unpatched herdr-kt. To reproduce that SDK, publish from an unpatched Kelpi checkout. On a checkout with an SDK patch, the same consumer commands exercise the patched SDK instead. Record the patch digest printed by the publisher with new results. Do not substitute a snapshot version for the receipt. Stop concurrent publishers and builds if validation fails, as described in `AGENTS.md`.
 
 Run from the Kelpi repository root. Use a fresh private scratch directory. The directory contains synthetic private keys and a passphrase. Do not commit or share it.
 
 ```sh
 export JAVA_HOME=/path/to/jdk-17 ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
+scripts/publish-herdr-kt.sh --check
 repo=$(realpath .herdr-maven)
 work=$(mktemp -d /tmp/kelpi-k02-encrypted.XXXXXXXX)
 chmod 700 "$work"
