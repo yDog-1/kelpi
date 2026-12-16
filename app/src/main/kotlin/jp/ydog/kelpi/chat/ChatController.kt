@@ -1,0 +1,227 @@
+package jp.ydog.kelpi.chat
+
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.DraftState
+import jp.ydog.kelpi.session.ChatRun
+import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.RequestId
+import jp.ydog.kelpi.session.SendOutcome
+import jp.ydog.kelpi.session.SessionClient
+import jp.ydog.kelpi.session.SessionOption
+import jp.ydog.kelpi.session.TerminalId
+import jp.ydog.kelpi.session.TextCompleteness
+import jp.ydog.kelpi.transport.HostTrustFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/** Keep one controller and its drafts per live client. Call it on the same main thread as [scope]. */
+internal class ChatController(
+    private val client: SessionClient,
+    val drafts: DraftController,
+    private val scope: CoroutineScope,
+) {
+    data class State(
+        val sessions: List<SessionOption>,
+        val option: SessionOption?,
+        val draft: DraftState?,
+        val phase: Phase,
+        val canSend: Boolean,
+        val canReconnect: Boolean,
+        val reconnecting: Boolean,
+        val trustFailure: HostTrustFailure.Reason?,
+    )
+
+    private data class Local(
+        val selected: TerminalId? = null,
+        val attempt: Attempt? = null,
+        val reconnecting: Boolean = false,
+        val trustFailure: HostTrustFailure.Reason? = null,
+    )
+
+    private val local = MutableStateFlow(Local())
+    val state =
+        combine(local, client.sessions, client.currentRun, drafts.drafts, ::view)
+            .stateIn(scope, SharingStarted.Eagerly, currentView())
+
+    init {
+        scope.launch {
+            state
+                .map { it.option?.chat?.session }
+                .distinctUntilChanged()
+                .collect { it?.let(drafts::load) }
+        }
+    }
+
+    fun select(terminal: TerminalId) {
+        local.value = local.value.copy(selected = terminal)
+    }
+
+    /** Call only after the connection owner verifies the saved pin again. Does not check or replay the run. */
+    fun hostTrustRestored() {
+        local.value = local.value.copy(trustFailure = null)
+    }
+
+    fun send(session: LiveSession) {
+        val view = currentView()
+        if (!view.canSend || view.option?.chat != session) return
+        val draft = checkNotNull(view.draft)
+        val previous = local.value.attempt?.let { it.copy(phase = phaseFor(it.session, it, client.currentRun.value)) }
+        val attempt = Attempt(session, RequestId(UUID.randomUUID().toString()), Phase.Sending, DraftSnapshot(draft.text, draft.revision))
+        local.value = local.value.copy(attempt = attempt)
+        scope.launch {
+            val outcome =
+                try {
+                    client.send(attempt.session, attempt.request, attempt.draft.text)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (untrusted: HostTrustFailure) {
+                    local.value = local.value.copy(attempt = previous, trustFailure = untrusted.reason)
+                    return@launch
+                } catch (_: Exception) {
+                    SendOutcome.Unknown
+                }
+            val phase =
+                when (outcome) {
+                    SendOutcome.Accepted -> {
+                        clearDraft(attempt)
+                        Phase.Awaiting
+                    }
+                    SendOutcome.Unknown -> Phase.Unknown
+                    SendOutcome.Stale -> Phase.Rejected(null)
+                    is SendOutcome.Rejected -> Phase.Rejected(outcome.reason)
+                }
+            local.value = local.value.copy(attempt = attempt.copy(phase = phase))
+        }
+    }
+
+    fun reconnect(session: LiveSession) {
+        val view = currentView()
+        if (!view.canReconnect || view.reconnecting || view.option?.chat != session) return
+        val attempt = checkNotNull(local.value.attempt)
+        local.value = local.value.copy(reconnecting = true)
+        scope.launch {
+            try {
+                client.reconnect()
+                val run = client.currentRun.value
+                if (attempt.phase == Phase.Unknown && run is ChatRun.Settled && run.matches(attempt)) clearDraft(attempt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (untrusted: HostTrustFailure) {
+                local.value = local.value.copy(trustFailure = untrusted.reason)
+            } finally {
+                local.value = local.value.copy(reconnecting = false)
+            }
+        }
+    }
+
+    private fun clearDraft(attempt: Attempt) {
+        drafts.clearIfUnchanged(attempt.session.session, attempt.draft.text, attempt.draft.revision)
+    }
+
+    private fun currentView() = view(local.value, client.sessions.value, client.currentRun.value, drafts.drafts.value)
+
+    private fun view(
+        local: Local,
+        sessions: List<SessionOption>,
+        run: ChatRun?,
+        drafts: Map<PiSessionId, DraftState>,
+    ): State {
+        val option = sessions.firstOrNull { it.terminal.id == local.selected }
+        val chat = option?.chat
+        val attempt = local.attempt
+        val phase = if (chat == null) Phase.Idle else phaseFor(chat, attempt, run)
+        val active = attempt?.let { phaseFor(it.session, it, run) }
+        val available = active == null || active == Phase.Idle || active is Phase.Rejected || active is Phase.Settled
+        val draft = drafts[chat?.session]
+        return State(
+            sessions = sessions,
+            option = option,
+            draft = draft,
+            phase = phase,
+            canSend =
+                chat != null && local.trustFailure == null && !local.reconnecting && available &&
+                    draft != null && !draft.loading && draft.error == null && draft.text.isNotBlank() &&
+                    (phase !is Phase.Settled || chat != attempt?.session),
+            canReconnect = local.trustFailure == null && canReconnect(chat, attempt, run),
+            reconnecting = local.reconnecting,
+            trustFailure = local.trustFailure,
+        )
+    }
+}
+
+internal sealed interface Phase {
+    data object Idle : Phase
+
+    data object Sending : Phase
+
+    data object Awaiting : Phase
+
+    data object Unknown : Phase
+
+    data class Rejected(
+        val reason: String?,
+    ) : Phase
+
+    data class Receiving(
+        val text: String,
+    ) : Phase
+
+    data class Settled(
+        val text: String,
+        val completeness: TextCompleteness,
+    ) : Phase
+
+    data class Interrupted(
+        val text: String,
+    ) : Phase
+}
+
+internal data class Attempt(
+    val session: LiveSession,
+    val request: RequestId,
+    val phase: Phase,
+    val draft: DraftSnapshot,
+)
+
+internal data class DraftSnapshot(
+    val text: String,
+    val revision: Long,
+)
+
+private fun LiveSession.targetIdentity() = Triple(terminal, process, session)
+
+private fun ChatRun.matches(attempt: Attempt) = session == attempt.session && request == attempt.request
+
+internal fun phaseFor(
+    session: LiveSession,
+    attempt: Attempt?,
+    run: ChatRun?,
+): Phase {
+    if (attempt == null || attempt.session.targetIdentity() != session.targetIdentity()) return Phase.Idle
+    if (attempt.phase == Phase.Sending || attempt.phase is Phase.Rejected) return attempt.phase
+    if (run == null || !run.matches(attempt)) return attempt.phase
+    return when (run) {
+        is ChatRun.Receiving -> Phase.Receiving(run.text.value)
+        is ChatRun.Settled -> Phase.Settled(run.text.value, run.completeness)
+        is ChatRun.Interrupted ->
+            if (attempt.phase == Phase.Unknown && run.text.value.isEmpty()) Phase.Unknown else Phase.Interrupted(run.text.value)
+    }
+}
+
+internal fun canReconnect(
+    session: LiveSession?,
+    attempt: Attempt?,
+    run: ChatRun?,
+): Boolean =
+    run is ChatRun.Interrupted &&
+        attempt != null && session?.targetIdentity() == attempt.session.targetIdentity() && run.matches(attempt) &&
+        (attempt.phase == Phase.Unknown || attempt.phase == Phase.Awaiting)
