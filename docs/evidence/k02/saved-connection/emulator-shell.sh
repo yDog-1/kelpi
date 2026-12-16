@@ -41,19 +41,37 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 "$sdk/platform-tools/adb" -L "tcp:$port" --one-device kelpi-k02-no-usb server nodaemon >"$root/adb.log" 2>&1 &
 adb_pid=$!
-export ADB_SERVER_SOCKET=tcp:127.0.0.1:$port
-# Wait for the owned server to bind without letting an adb client start another server.
-for ((i=0; i<100; i++)); do
-    kill -0 "$adb_pid" 2>/dev/null || { echo 'Private ADB server exited' >&2; exit 1; }
-    if ! listeners=$(timeout 10 ss -ltnpH); then
-        echo 'Cannot inspect private ports' >&2; exit 1
-    fi
-    if printf '%s\n' "$listeners" | grep -F "127.0.0.1:$port " | grep -Fq "pid=$adb_pid,"; then break; fi
-    sleep 0.1
-done
-[[ $i -lt 100 ]] || { echo 'Private ADB server startup timed out' >&2; exit 1; }
+export ADB_SERVER_SOCKET=tcp:127.0.0.1:$port K02_PRIVATE_ADB_PID=$adb_pid
+wait_for_owned_ports() {
+    local pid=$1 owner=$2 listeners i
+    shift 2
+    for ((i=0; i<100; i++)); do
+        kill -0 "$pid" 2>/dev/null || { echo "$owner exited" >&2; return 1; }
+        if ! listeners=$(timeout 10 ss -ltnpH); then
+            echo 'Cannot inspect private ports' >&2; return 1
+        fi
+        if printf '%s\n' "$listeners" | awk -v ports="$*" -v owner="pid=$pid," '
+            BEGIN { count = split(ports, expected, " ") }
+            {
+                for (i = 1; i <= count; i++) {
+                    port = expected[i]
+                    if ($4 !~ (":" port "$")) continue
+                    if (($4 != "127.0.0.1:" port && $4 != "[::1]:" port) || !index($0, owner)) invalid = 1
+                    if ($4 == "127.0.0.1:" port && !ready[port]++) found++
+                }
+            }
+            END { exit !(found == count && !invalid) }
+        '; then return 0; fi
+        sleep 0.1
+    done
+    echo "$owner did not bind its loopback ports" >&2
+    return 1
+}
+# Verify listeners before an ADB client can start another server or contact a competing emulator.
+wait_for_owned_ports "$adb_pid" 'Private ADB server' "$port"
 "$sdk/emulator/emulator" -avd k02saved -ports "$console,$((console+1))" -read-only -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-metrics > "$root/emulator.log" 2>&1 &
 emu=$!
+wait_for_owned_ports "$emu" 'Private emulator' "$console" "$((console+1))"
 timeout 120 "${adb[@]}" -s "$serial" wait-for-device
 export ANDROID_SERIAL=$serial
 python3 - "$sdk/platform-tools/adb" "$port" "$serial" <<'PY'
