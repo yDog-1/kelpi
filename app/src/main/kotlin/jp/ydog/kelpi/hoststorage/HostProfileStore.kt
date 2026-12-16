@@ -95,10 +95,16 @@ private const val ALIAS = "jp.ydog.kelpi.hoststorage.v1"
  * Stores authenticated ciphertext outside Android backup. Access is serialized within one process only.
  * If a save stops before the caller sees its result, reload the record before retrying the save.
  */
-class HostProfileStore(
-    context: Context,
+class HostProfileStore internal constructor(
+    private val directory: Path,
+    private val existingKey: () -> SecretKey?,
+    private val createKey: () -> SecretKey,
 ) {
-    private val directory = context.noBackupFilesDir.toPath().resolve("host-profiles-v1")
+    constructor(context: Context) : this(
+        context.noBackupFilesDir.toPath().resolve("host-profiles-v1"),
+        ::androidKey,
+        ::createAndroidKey,
+    )
 
     fun save(
         id: UUID,
@@ -106,6 +112,7 @@ class HostProfileStore(
     ) = synchronized(lock) {
         Files.createDirectories(directory)
         val files = ProfileFiles(directory, id)
+        check(!files.hasRemovalMarker()) { "Host profile removal is pending" }
         val record = files.committedRecord()
         val key =
             existingKey() ?: run {
@@ -127,49 +134,73 @@ class HostProfileStore(
 
     fun load(id: UUID): HostProfile? =
         synchronized(lock) {
-            val record = ProfileFiles(directory, id).committedRecord() ?: return@synchronized null
+            val files = ProfileFiles(directory, id)
+            if (files.hasRemovalMarker()) return@synchronized null
+            val record = files.committedRecord() ?: return@synchronized null
             val key = existingKey() ?: error("Host profile encryption key is unavailable")
             readProfile(record, id, key)
         }
 
-    fun delete(id: UUID) = synchronized(lock) { ProfileFiles(directory, id).delete() }
+    /** Storage-only deletion for standalone probes. App removal must retire consumers and drafts first. */
+    fun delete(id: UUID) =
+        synchronized(lock) {
+            val files = ProfileFiles(directory, id)
+            check(!files.hasRemovalMarker()) { "Host profile removal is pending" }
+            files.delete()
+        }
 
-    fun ids(): List<UUID> = synchronized(lock) { committedIds() }
+    fun ids(): List<UUID> =
+        synchronized(lock) {
+            committedIds().filterNot { ProfileFiles(directory, it).hasRemovalMarker() }
+        }
 
-    private fun committedIds(): List<UUID> {
+    internal fun pendingRemovalIds(): List<UUID> =
+        synchronized(lock) {
+            entryNames().filter { it.endsWith(REMOVING) }.mapNotNull { recordId(it.removeSuffix(REMOVING)) }
+        }
+
+    internal fun beginRemoval(id: UUID): Boolean = synchronized(lock) { ProfileFiles(directory, id).beginRemoval() }
+
+    internal fun hasRemovalIntent(id: UUID): Boolean = synchronized(lock) { ProfileFiles(directory, id).hasRemovalIntent() }
+
+    internal fun finishRemoval(id: UUID) = synchronized(lock) { ProfileFiles(directory, id).finishRemoval() }
+
+    private fun committedIds(): List<UUID> = entryNames().mapNotNull { recordId(it.removeSuffix(".bak")) }.distinct()
+
+    private fun entryNames(): List<String> {
         val entries =
             try {
                 Files.newDirectoryStream(directory)
             } catch (_: NoSuchFileException) {
                 return emptyList()
             }
-        return entries.use { files ->
-            files.mapNotNull { recordId(it.fileName.toString().removeSuffix(".bak")) }.distinct()
-        }
+        return entries.use { files -> files.map { it.fileName.toString() } }
     }
-
-    private fun createKey(): SecretKey =
-        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec
-                    .Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build(),
-            )
-            generateKey()
-        }
-
-    private fun existingKey(): SecretKey? =
-        KeyStore.getInstance("AndroidKeyStore").run {
-            load(null)
-            getKey(ALIAS, null) as SecretKey?
-        }
 
     private companion object {
         val lock = Any()
     }
 }
+
+private fun createAndroidKey(): SecretKey =
+    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+        init(
+            KeyGenParameterSpec
+                .Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build(),
+        )
+        generateKey()
+    }
+
+private fun androidKey(): SecretKey? =
+    KeyStore.getInstance("AndroidKeyStore").run {
+        load(null)
+        getKey(ALIAS, null) as SecretKey?
+    }
+
+private const val REMOVING = ".removing"
 
 private class ProfileFiles(
     directory: Path,
@@ -178,6 +209,31 @@ private class ProfileFiles(
     private val base = directory.resolve(id.toString())
     private val backup = directory.resolve("$id.bak")
     private val pending = directory.resolve("$id.new")
+    private val removing = directory.resolve("$id$REMOVING")
+
+    fun hasRemovalMarker(): Boolean = removing.attributes() != null
+
+    fun hasRemovalIntent(): Boolean {
+        val attributes = removing.attributes() ?: return false
+        if (!attributes.isRegularFile || attributes.size() != 0L) throw IOException("Invalid host profile removal marker")
+        return true
+    }
+
+    fun beginRemoval(): Boolean {
+        if (hasRemovalIntent()) return true
+        if (base.attributes() == null && backup.attributes() == null) return false
+        // Creating an empty marker is atomic; there is no marker payload to write or recover.
+        Files.createFile(removing)
+        return true
+    }
+
+    fun finishRemoval() {
+        if (!hasRemovalIntent()) return
+        // Validate all paths before unlinking any. Corrupt ciphertext can still be removed without a key.
+        listOf(pending, base, backup).forEach { it.isRecord() }
+        delete()
+        Files.delete(removing)
+    }
 
     // Legacy AtomicFile considers the backup authoritative until the backup is removed.
     fun committedRecord(): Path? =
@@ -210,15 +266,17 @@ private class ProfileFiles(
 }
 
 private fun Path.isRecord(): Boolean {
-    val attributes =
-        try {
-            Files.readAttributes(this, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-        } catch (_: NoSuchFileException) {
-            return false
-        }
+    val attributes = attributes() ?: return false
     if (!attributes.isRegularFile) throw IOException("Host profile record is not a regular file: $fileName")
     return true
 }
+
+private fun Path.attributes(): BasicFileAttributes? =
+    try {
+        Files.readAttributes(this, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        null
+    }
 
 private fun recordId(name: String): UUID? =
     try {

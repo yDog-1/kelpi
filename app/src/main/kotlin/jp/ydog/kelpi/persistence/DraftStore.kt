@@ -83,6 +83,10 @@ class DraftStore(
         database.delete("drafts", "host = ? AND session = ?", arrayOf(key.host.value, key.session.value))
     }
 
+    fun clearHostDrafts(host: HostProfileId) {
+        database.delete("drafts", "host = ?", arrayOf(host.value))
+    }
+
     fun notificationDisclosure(): NotificationDisclosure =
         database.rawQuery("SELECT value FROM settings WHERE name = ?", arrayOf("notification_disclosure")).use { cursor ->
             if (cursor.moveToFirst()) NotificationDisclosure.valueOf(cursor.getString(0)) else NotificationDisclosure.Hidden
