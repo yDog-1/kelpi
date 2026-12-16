@@ -10,6 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/kelpi-k02.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 sha=90bac349bc95746df337260f455c619e88978e26
+printf 'Using standalone evidence SDK %s (not the app SDK recipe)\n' "$sha"
 mkdir "$work/sdk" "$work/consumer" "$work/maven"
 git -C "$source_repo" archive "$sha" | tar -x -C "$work/sdk"
 cp -R "$here/consumer/." "$work/consumer/"

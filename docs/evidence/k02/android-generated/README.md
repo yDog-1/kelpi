@@ -11,6 +11,7 @@ Use the prerequisites and pinned SDK publication procedure in the [encrypted pro
 ```sh
 export JAVA_HOME=/path/to/jdk-17 ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
+scripts/publish-herdr-kt.sh --check
 repo=$(realpath .herdr-maven)
 work=$(mktemp -d /tmp/kelpi-k02-androidgen.XXXXXXXX)
 chmod 700 "$work"
