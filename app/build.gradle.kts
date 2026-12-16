@@ -64,7 +64,7 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
-    implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
@@ -253,7 +253,7 @@ for ((localName, types) in listOf(
         }
         dependencies {
             add("${type}Implementation", files(renderer))
-            add("${type}Implementation", platform("androidx.compose:compose-bom:2026.05.01"))
+            add("${type}Implementation", platform("androidx.compose:compose-bom:2026.12.00"))
             add("${type}Implementation", "androidx.appcompat:appcompat:1.8.0")
             add("${type}Implementation", "androidx.core:core-ktx:1.18.0")
             add("${type}Implementation", "androidx.compose.ui:ui-tooling-preview")
