@@ -12,10 +12,18 @@ class FakeSessionClient(
     private val mutableRun = MutableStateFlow<ChatRun?>(null)
     override val currentRun: StateFlow<ChatRun?> = mutableRun.asStateFlow()
     private val sent = mutableSetOf<RequestId>()
-    private val mutableSubmitted = mutableListOf<Pair<RequestId, String>>()
+
+    internal data class Submission(
+        val session: LiveSession,
+        val request: RequestId,
+        val text: String,
+    )
+
+    private val mutableSubmitted = mutableListOf<Submission>()
 
     var nextOutcome: SendOutcome = SendOutcome.Accepted
-    val submitted: List<Pair<RequestId, String>> get() = mutableSubmitted.toList()
+    val submitted: List<Pair<RequestId, String>> get() = mutableSubmitted.map { it.request to it.text }
+    internal val lastSubmission: Submission? get() = mutableSubmitted.lastOrNull()
 
     override suspend fun send(
         session: LiveSession,
@@ -26,7 +34,7 @@ class FakeSessionClient(
         if (!sent.add(request)) return SendOutcome.Rejected("duplicate request")
         val result = nextOutcome
         if (result == SendOutcome.Accepted || result == SendOutcome.Unknown) {
-            mutableSubmitted.add(request to text)
+            mutableSubmitted.add(Submission(session, request, text))
             if (result == SendOutcome.Accepted) updateRun(ChatRun.Receiving(session, request, ChatText("")))
         }
         return result
@@ -40,5 +48,9 @@ class FakeSessionClient(
 
     fun updateRun(run: ChatRun) {
         mutableRun.value = run
+        if (run is ChatRun.Settled) {
+            val cursor = run.session.copy(leaf = BranchLeafId("fixture-settled:${run.request.value}"))
+            mutableSessions.value = mutableSessions.value.map { if (it.chat == run.session) it.copy(chat = cursor) else it }
+        }
     }
 }

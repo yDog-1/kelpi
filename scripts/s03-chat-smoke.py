@@ -180,7 +180,7 @@ def smoke():
     absent(unknown)
     tap('text', 'debug:chat')
     find('text', unknown)
-    expect_draft('')
+    expect_draft('unconfirmed-prompt')
     tap('text', 'Hold')
     tap_send(enabled='false')
     find('text', unknown)
