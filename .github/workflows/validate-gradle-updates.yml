@@ -12,9 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pr: 77, revision: 175b0fed29dc00033c67788dc2d03bc2caaba825, mode: strict}
+          - {pr: 74, revision: e2b3c21d3fb34fb6e5b3e3f971f784337b6d1768, mode: strict}
+          - {pr: 76, revision: 708d0dee6fe54898131c337285f27f5f16eab36e, mode: strict}
           - {pr: 75, revision: 394fda55be032457bf355f7a0daaa1bcb367cf5f, mode: refresh}
-          - {pr: 0, revision: a7b4e3b486c067fbc086b4fba2147e301223ccf9, mode: baseline}
+          - {pr: 0, revision: e71b50b22a7727408d5ca5a9a233e6d6139fde4b, mode: baseline}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,17 +23,18 @@ jobs:
       - name: Check exact candidate
         env:
           PR: ${{ matrix.pr }}
+          MODE: ${{ matrix.mode }}
           REVISION: ${{ matrix.revision }}
         run: |
           git fetch --no-tags origin refs/heads/main
-          test "$(git rev-parse FETCH_HEAD)" = a7b4e3b486c067fbc086b4fba2147e301223ccf9
+          test "$(git rev-parse FETCH_HEAD)" = e71b50b22a7727408d5ca5a9a233e6d6139fde4b
           git checkout --detach FETCH_HEAD
           if [[ "$PR" != 0 ]]; then
             git fetch --no-tags origin "refs/pull/$PR/head"
             test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
-            if [[ "$PR" == 77 ]]; then
+            if [[ "$MODE" == strict ]]; then
               git checkout --detach "$REVISION"
-              git merge-base --is-ancestor a7b4e3b486c067fbc086b4fba2147e301223ccf9 HEAD
+              git merge-base --is-ancestor e71b50b22a7727408d5ca5a9a233e6d6139fde4b HEAD
             else
               git show "$REVISION" --format= -- app/build.gradle.kts | git apply --index --3way
               sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
