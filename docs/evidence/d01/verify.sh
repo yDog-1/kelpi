@@ -11,9 +11,9 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 : "${D01_AVD:?Set D01_AVD to the private AVD name}"
 
 device=("${ADB:-adb}" -H 127.0.0.1 -P "$ANDROID_ADB_SERVER_PORT" -s "$ANDROID_SERIAL")
-package=jp.ydog.kelpi
-receiver=$package/.persistence.DraftStoreVerifier
-apk=app/build/outputs/apk/debug/app-debug.apk
+package=jp.ydog.kelpi.fixture
+receiver=$package/jp.ydog.kelpi.persistence.DraftStoreVerifier
+apk=app/build/outputs/apk/fixture/app-fixture.apk
 
 matches_avd() {
     local reply
@@ -51,7 +51,7 @@ cleanup() {
 
 broadcast() {
     local output
-    if output=$("${device[@]}" shell am broadcast --user 0 -f 0x20 -n "$receiver" -a "$package.d01.$1"); then
+    if output=$("${device[@]}" shell am broadcast --user 0 -f 0x20 -n "$receiver" -a "jp.ydog.kelpi.d01.$1"); then
         printf '%s\n' "$output"
         [[ $output == *'Broadcast completed: result=42' ]] && return 0
     else
@@ -70,7 +70,7 @@ packages=$("${device[@]}" shell pm list packages -u "$package")
 
 boot_before=$("${device[@]}" shell cat /proc/sys/kernel/random/boot_id)
 [[ -n $boot_before ]] || fail 'Could not read the initial Android boot ID'
-install_result=$("${device[@]}" shell -T pm install -R --user 0 -S "$(wc -c < "$apk")" < "$apk") || fail "$install_result"
+install_result=$("${device[@]}" shell -T pm install -R --user 0 --pkg "$package" -S "$(wc -c < "$apk")" < "$apk") || fail "$install_result"
 [[ $install_result == Success ]] || fail "Fixture install did not report success: $install_result"
 installed_path=$(package_path)
 [[ $installed_path == package:/data/app/*/base.apk && $installed_path != *$'\n'* ]] ||

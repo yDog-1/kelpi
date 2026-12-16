@@ -101,6 +101,22 @@ def main():
             rebuild(args.release, apk, {'AndroidManifest.xml': manifest})
             expect(label, apk, release=True, reason=reason)
 
+        for variant, source in (('debug', args.debug), ('release', args.release)):
+            for cls, tag in (('chat.ChatDriverActivity', 'activity'),
+                             ('persistence.DraftStoreVerifier', 'receiver')):
+                for value in ('.' + cls, 'jp.ydog.kelpi.' + cls):
+                    manifest = link_manifest(args.aapt2, args.android_jar, root, 'android:allowBackup="false"',
+                                             f'<{tag} android:name="{value}" />')
+                    apk = root / 'driver-manifest.apk'
+                    rebuild(source, apk, {'AndroidManifest.xml': manifest})
+                    expect(f'{variant} manifest {value}', apk, release=variant == 'release',
+                           reason='fixture component in manifest')
+                manifest = link_manifest(args.aapt2, args.android_jar, root, 'android:allowBackup="false"',
+                                         f'<activity-alias android:name=".Alias" android:targetActivity=".{cls}" />')
+                rebuild(source, apk, {'AndroidManifest.xml': manifest})
+                expect(f'{variant} alias target {cls}', apk, release=variant == 'release',
+                       reason='fixture component in manifest')
+
         manifest = link_manifest(args.aapt2, args.android_jar, root, 'android:allowBackup="false"', '',
                                  tag='decoy:application')
         rebuild(args.release, apk, {'AndroidManifest.xml': manifest})
@@ -138,6 +154,22 @@ def main():
         apk = root / 'fixture-in-classes10.apk'
         rebuild(args.release, apk, {'classes10.dex': fixture_dex})
         expect('fixture class in classes10', apk, release=True, reason='fixture class:')
+
+        d8 = Path(args.aapt2).with_name('d8')
+        for package, classname in (('chat', 'ChatDriverActivity'), ('persistence', 'DraftStoreVerifier'),
+                                   ('chat', 'ChatDriverActivityOther')):
+            java = root / f'{classname}.java'
+            java.write_text(f'package jp.ydog.kelpi.{package}; public class {classname} {{}}')
+            subprocess.run(['javac', '-d', root, java], check=True)
+            classfile = root / 'jp' / 'ydog' / 'kelpi' / package / f'{classname}.class'
+            subprocess.run([d8, '--output', root, classfile], check=True)
+            dex = (root / 'classes.dex').read_bytes()
+            for variant, source in (('debug', args.debug), ('release', args.release)):
+                for member in ('classes.dex', 'classes10.dex'):
+                    apk = root / 'driver-dex.apk'
+                    rebuild(source, apk, {member: dex})
+                    reason = None if classname.endswith('Other') else 'fixture class:'
+                    expect(f'{variant} {classname} in {member}', apk, release=variant == 'release', reason=reason)
 
         apk = root / 'private-pem.apk'
         rebuild(args.release, apk, {'res/raw-en/synthetic.txt': b'-----BEGIN PRIVATE KEY-----\n' + b'A' * 40})

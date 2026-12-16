@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Drive the debug fixture on an already-running private emulator.
+"""Drive the fixture on an already-running private emulator.
 
-Usage: python3 scripts/s03-chat-smoke.py /path/to/adb SERVER_PORT emulator-NNNN KELPI_DEBUG_APK
+Usage: python3 scripts/s03-chat-smoke.py /path/to/adb SERVER_PORT emulator-NNNN
 """
 import re
 import subprocess
@@ -10,15 +10,16 @@ import time
 import xml.etree.ElementTree as ET
 from uuid import uuid4
 
-if len(sys.argv) != 5:
+if len(sys.argv) != 4:
     sys.exit(__doc__)
-adb, port, serial, apk = sys.argv[1:]
+adb, port, serial = sys.argv[1:]
+apk = 'app/build/outputs/apk/fixture/app-fixture.apk'
 if not re.fullmatch(r'emulator-[0-9]{4}', serial):
     sys.exit('Specify an emulator-NNNN serial for a private emulator.')
 if not re.fullmatch(r'[0-9]{1,5}', port) or not 1 <= int(port) <= 65535 or int(port) == 5037:
     sys.exit('Specify a private local ADB server port other than 5037.')
 base = [adb, '-H', '127.0.0.1', '-P', str(int(port)), '-s', serial]
-package = 'jp.ydog.kelpi'
+package = 'jp.ydog.kelpi.fixture'
 editor = 'android.widget.EditText'
 rejected = 'Debug rejection'
 stale = 'Session changed. Refresh before sending again.'
@@ -112,7 +113,7 @@ def absent(value):
 
 
 def smoke():
-    run('shell', 'am', 'start', '-W', '-n', f'{package}/.chat.ChatDriverActivity')
+    run('shell', 'am', 'start', '-W', '-n', f'{package}/jp.ydog.kelpi.chat.ChatDriverActivity')
     tap('text', 'debug:terminal-only')
     find('text', 'Chat is unavailable for this session. Use the terminal.')
     tap('text', 'Open terminal')

@@ -15,9 +15,11 @@ import zlib
 PACKAGE = 'jp.ydog.kelpi'
 ANDROID = 'http://schemas.android.com/apk/res/android:'
 FIXTURE_PACKAGES = ('s05', 's06', 's04view')
-FORBIDDEN = tuple(f'Ljp/ydog/kelpi/{name}/'.encode() for name in FIXTURE_PACKAGES) + (
-    b'Ljp/ydog/kelpi/persistence/DraftStoreVerifier',
-)
+FORBIDDEN = tuple(f'Ljp/ydog/kelpi/{name}/'.encode() for name in FIXTURE_PACKAGES)
+DRIVER_CLASSES = ('chat.ChatDriverActivity', 'persistence.DraftStoreVerifier')
+DRIVER_NAMES = tuple(f'{PACKAGE}.{name}' for name in DRIVER_CLASSES)
+DRIVER_DESCRIPTORS = tuple(f'L{PACKAGE.replace(".", "/")}/{name.replace(".", "/")};'.encode()
+                           for name in DRIVER_CLASSES)
 DEX_MEMBER = re.compile(r'classes(?:[2-9]|[1-9][0-9]+)?\.dex')
 PRIVATE_PEM = re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----\s*[A-Za-z0-9+/]{32}')
 
@@ -109,7 +111,7 @@ def manifest_errors(tree):
                 cls = PACKAGE + cls
             elif '.' not in cls:
                 cls = f'{PACKAGE}.{cls}'
-            if cls.startswith(prefixes):
+            if cls.startswith(prefixes) or cls in DRIVER_NAMES:
                 yield 'fixture component in manifest'
     if applications != [[ANDROID + 'allowBackup(0x01010280)=false']]:
         yield 'manifest allowBackup is not explicitly false'
@@ -146,10 +148,10 @@ def check(args):
             if DEX_MEMBER.fullmatch(name):
                 verify_dex(data, name, Path(tmp) / 'input.dex', dexdump)
                 strings = list(dex_strings(data))
-                if args.release:
-                    fixture = next((cls for cls in dex_classes(data, strings) if cls.startswith(FORBIDDEN)), None)
-                    if fixture is not None:
-                        errors.append(f'fixture class: {fixture[1:-1].decode(errors="replace")} in {name}')
+                fixture = next((cls for cls in dex_classes(data, strings)
+                                if cls in DRIVER_DESCRIPTORS or (args.release and cls.startswith(FORBIDDEN))), None)
+                if fixture is not None:
+                    errors.append(f'fixture class: {fixture[1:-1].decode(errors="replace")} in {name}')
                 if b's05-client-key' in strings:
                     errors.append(f'fixture key filename in {name}')
                 values = strings
@@ -182,7 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('apk')
     parser.add_argument('--aapt2', default='aapt2', help='build-tools aapt2; also uses dexdump beside it or on PATH')
-    parser.add_argument('--release', action='store_true', help='also reject known fixture class definitions')
+    parser.add_argument('--release', action='store_true', help='also reject fixture package class definitions')
     parser.add_argument('--renderer', help='JSON with abis list and notices filename-to-SHA256 map')
     parser.add_argument('--forbid-literal', action='append', default=[], help='known synthetic marker in DEX strings or other ZIP member bytes')
     args = parser.parse_args()

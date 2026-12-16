@@ -38,7 +38,7 @@ The updated runner passed after a test unlock and in three consecutive replays w
 
 ## Replay on a disposable AVD
 
-From the repository root, [publish the pinned SDK](../../../AGENTS.md#set-up-and-run) and build the debug APK with `./gradlew :app:assembleDebug`. Use a fresh Android 16 API 36 AVD with a unique name and no existing Kelpi data. Pick unused ports for the ADB server, the emulator console, and the emulator ADB transport. The example assumes `adb` and `emulator` from the Android SDK are on `PATH`.
+From the repository root, [publish the pinned SDK](../../../AGENTS.md#set-up-and-run) and build the fixture APK with `./gradlew -PkelpiFixture=true :app:assembleFixture`. The APK is `app/build/outputs/apk/fixture/app-fixture.apk`, with package `jp.ydog.kelpi.fixture`. Use a fresh Android 16 API 36 AVD with a unique name and no existing Kelpi data. Pick unused ports for the ADB server, the emulator console, and the emulator ADB transport. The example assumes `adb` and `emulator` from the Android SDK are on `PATH`.
 
 ```bash
 export D01_AVD=d01-replay-example  # Replace with your disposable AVD name.
@@ -62,10 +62,10 @@ To check the preinstalled-app guard, run the following on the same disposable AV
     reply=$("${device[@]}" emu avd name | tr -d '\r')
     [[ ${reply%%$'\n'*} == "$D01_AVD" ]]
     [[ $("${device[@]}" shell getprop ro.kernel.qemu) == 1 ]]
-    apk=app/build/outputs/apk/debug/app-debug.apk
-    package=jp.ydog.kelpi
-    "${device[@]}" shell -T pm install -R --user 0 -S "$(wc -c < "$apk")" < "$apk"
-    "${device[@]}" shell 'run-as jp.ydog.kelpi sh -c "echo preexisting-sentinel > untouched"'
+    apk=app/build/outputs/apk/fixture/app-fixture.apk
+    package=jp.ydog.kelpi.fixture
+    "${device[@]}" shell -T pm install -R --user 0 --pkg "$package" -S "$(wc -c < "$apk")" < "$apk"
+    "${device[@]}" shell run-as "$package" sh -c '"echo preexisting-sentinel > untouched"'
     before=$("${device[@]}" shell pm path --user 0 "$package")
     if output=$(docs/evidence/d01/verify.sh 2>&1); then exit 1; fi
     printf '%s\n' "$output" | grep -F 'Refusing to seed: Kelpi is already installed'
@@ -75,4 +75,6 @@ To check the preinstalled-app guard, run the following on the same disposable AV
 )
 ```
 
-The debug verifier is exported for ADB-driven verification and is absent from release builds. It must not be included in a production build.
+The fixture verifier is exported for ADB-driven verification and is absent from debug and release builds. It must not be included in a production build.
+
+For the S03 chat replay, build the same fixture APK and run `python3 scripts/s03-chat-smoke.py /path/to/adb SERVER_PORT emulator-NNNN` from the repository root on a clean private emulator.
