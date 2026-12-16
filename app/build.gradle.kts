@@ -59,7 +59,7 @@ val savedSshCryptoDigests =
     )
 
 dependencies {
-    ktlintCli("com.pinterest.ktlint:ktlint-cli:1.7.1")
+    ktlintCli("com.pinterest.ktlint:ktlint-cli:1.8.0")
     implementation("jp.ydog.herdr-kt:herdr-kt:0.1.0-SNAPSHOT")
     implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
