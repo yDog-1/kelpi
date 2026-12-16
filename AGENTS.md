@@ -36,6 +36,16 @@ On `aarch64-linux` without a working Android toolchain, use `SKIP=gradle git com
 
 The sandboxed Nix check runs the Nix formatting hook only. Run the Gradle checks in the development shell so Gradle can download dependencies.
 
+## Update dependencies
+
+[Dependabot](.github/dependabot.yml) checks GitHub Actions, Gradle dependencies and the wrapper, and Nix flake inputs weekly.
+
+- When Dependabot updates a locked action, it updates [`.github/workflows/actions.lock`](.github/workflows/actions.lock) in the same pull request. When you add or edit a workflow yourself, run `gh actions-lock` and commit the workflow and lockfile together. CI runs `gh actions-lock --verify`.
+- For Gradle updates, review the lockfile diff. The hosted updater cannot publish the pinned SDK, and it does not handle `buildscript-gradle.lockfile` or `app/gradle-production-terminal.lockfile`. Publish the SDK locally and refresh the affected Gradle configurations with `--write-locks`. Follow the [production renderer instructions](docs/evidence/s04-view/README.md#opt-in-to-production-packaging) when shared app dependencies change. Run the Gradle checks above before merging.
+- For `flake.lock` updates, run `nix flake check --all-systems --no-build`. Dependabot advances the inputs on their configured refs. Change refs in `flake.nix` yourself when switching branches or tags.
+
+Update the locally published herdr-kt SDK and the pinned terminal renderer separately. Dependabot does not manage those pins.
+
 ## Open decisions
 
 - Which checks must pass before a pull request can merge?
