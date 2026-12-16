@@ -1,5 +1,7 @@
 # Saved connection boundary probe
 
+For the production `SavedHostSsh` and shipping SDK pin, use the [app-source overlay](production/README.md). The original probe below uses an unpublished SDK commit.
+
 This is evidence code, not app wiring. `SavedHostSsh` loads one authenticated `HostProfileStore` snapshot per open. It configures the saved endpoint and pin with `UnknownHostKeyPolicy.REJECT` and supplies fresh private-key bytes to the SDK. The SDK clears the callback array. `HostProfile` and the SSH implementation can retain other copies, so this is not a guarantee that every memory copy is wiped. The caller must establish trust before saving a profile.
 
 The build archives unpublished herdr-kt commit `90bac349bc95746df337260f455c619e88978e26`, publishes it into a temporary Maven repository, and builds the probe against its Android AAR. It compiles the real `HostProfileStore.kt`. It does not change `.herdr-maven`, the production SDK pin, or the launcher. The snapshot version alone does not identify the SDK source.

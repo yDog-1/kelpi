@@ -1,6 +1,6 @@
-# K02 storage candidate
+# K02 host profile and credential evidence
 
-This candidate is not wired into the app. It does not complete K02.
+The [saved SSH overlay result](saved-connection/production/result-3a0e8e2.md) records a passing run on API 26 and API 36. The overlay called the production storage and SSH code directly. It did not test the ordinary app's setup and connection flow or complete K02.
 
 `HostProfileStore` stores each profile in `noBackupFilesDir` using AES-GCM with a key in Android Keystore. Each record is bound to its UUID as authenticated data. A checked staged write replaces the committed ciphertext by atomic rename. Legacy `AtomicFile` backups remain readable. A missing Keystore key does not cause existing ciphertext to be replaced with data encrypted under a new key. Deleting a profile permits recovery from an unreadable profile. Android app data is not a defense against a compromised app process or device.
 
@@ -8,13 +8,13 @@ This candidate is not wired into the app. It does not complete K02.
 
 ## SDK boundary
 
-At herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`, `SshCredentials.KeyFiles` supplies paths, and `SshExecTransport.addCredentials` passes each path to JSch `addIdentity`. The SDK has no private-key byte-array credential API. A named temporary private-key file can survive process death, so this candidate does not use one. An unlinked file opened via `/proc/self/fd` could avoid a durable filename, but its behavior with the exact Android SDK handshake has not been tested. Do not use it until that test passes. The alternative is an upstream in-memory credential API whose complete Android handshake is verified. Neither option is claimed to pass K02 here.
+The [app SDK patch](ssh-open-liveness.md) adds `SshCredentials.ScopedKeyFiles` to herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`. `SavedHostSsh` uses that callback to supply an encrypted PKCS#8 file and an in-memory passphrase to the SDK. The tested path does not require a plaintext private-key file. `EncryptedSshKey` stages the ciphertext in `noBackupFilesDir` and tries to remove it when the callback exits. A force-stop can leave ciphertext behind. The next process sweeps files that match the staging format before creating a new stage.
 
 ## Verification and remaining checks
 
 The [storage failure probe](storage-failures.md) records the Android emulator checks, their limits, and commands to rerun them without the SDK. The [encrypted KeyFiles probe](encrypted/README.md) records a separate API 36 handshake with the pinned SDK. It does not test this store or production credential provisioning. The [Android-generated key probe](android-generated/README.md) records a separate trusted handshake and its limits.
 
-The [saved connection boundary probe](saved-connection/README.md) builds an unpublished herdr-kt commit and reopens a stored profile after force-stop. It checks trusted and rotated host keys on a private API 36 emulator. This is not evidence for the production-pinned SDK, a physical device, or backup and restore.
+The [original saved connection probe](saved-connection/README.md) used an unpublished herdr-kt commit. For the patched app SDK, use the [app-source overlay](saved-connection/production/README.md). Its passing run checked restart, trusted and changed host keys, caller cancellation, deadline expiry, and removal of a probe-seeded encrypted orphan. The run scanned for the synthetic key in app data and logs. It did not test the merged tree, a physical device, or backup and restore.
 
 The profile directory is under `Context.noBackupFilesDir`, Android's location excluded from automatic backup. The first release has no app-data backup feature, so the production manifest disables backup and supplies exclude-all rules for cloud backup and device transfer, including credential- and device-protected storage and app-specific external storage. This also excludes settings and drafts. Keep credentials and staging in `noBackupFilesDir`; manifest rules are an additional precaution, not a substitute.
 
@@ -22,4 +22,4 @@ Offline debug and unsigned release builds were inspected with Android build-tool
 
 The separate [synthetic API 36 backup fixture](backup/README.md) opts in to backup as a positive control. Its reported restore and absent no-backup controls have unresolved verification limits and do not establish production backup behavior.
 
-Before release, test save and load across an app process restart on Android, a changed key against the real SDK using the restored pin, ciphertext tampering, missing Keystore key, interrupted writes and recovery, and backup exclusion. Check logs and app storage for synthetic private-key material through the complete connection and failure paths. Verify the selected SDK credential path on Android, including abrupt process termination. S05 and K03 own integration and setup.
+Before release, check restart and changed-key rejection through the ordinary app. Verify backup and restore on supported devices. The overlay's point-in-time scans and seeded orphan check do not cover every connection failure or abrupt process termination during a live handshake. K03 owns setup and wiring. R01 owns first-release verification.
