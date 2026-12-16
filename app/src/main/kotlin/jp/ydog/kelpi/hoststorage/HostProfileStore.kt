@@ -28,6 +28,39 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+private const val TERMINAL_SYMBOLS = "0123456789bcdfghjkmnpqrstvwxyz"
+
+@JvmInline
+value class StructuredTerminalAddress(
+    val value: String,
+) {
+    init {
+        val parts = value.split('/')
+        require(parts.size in 1..2 && (parts.size == 1 || validMachine(parts[0])))
+        val id = parts.last()
+        require(isTerminalIdShaped(id))
+        var number = (id[1] - '1').toLong()
+        var before = 0L
+        var size = 9L
+        for (i in 2 until id.length) {
+            number = number * TERMINAL_SYMBOLS.length + TERMINAL_SYMBOLS.indexOf(id[i])
+            before += size
+            require(before + number + 1 <= UInt.MAX_VALUE.toLong())
+            size *= TERMINAL_SYMBOLS.length
+        }
+    }
+
+    private fun isTerminalIdShaped(id: String): Boolean =
+        id.length >= 2 && id[0] == 't' && id[1] in '1'..'9' && (2 until id.length).all { id[it] in TERMINAL_SYMBOLS }
+
+    // Core's 32 lowercase hex route IDs also satisfy its machine name grammar.
+    private fun validMachine(machine: String): Boolean =
+        machine.length in 1..32 &&
+            (machine[0] in 'a'..'z' || machine[0] in '0'..'9') &&
+            machine.all { it in 'a'..'z' || it in '0'..'9' || it in "-_." } &&
+            !isTerminalIdShaped(machine)
+}
+
 /** A profile is created only after the caller has explicitly trusted the host key. */
 class HostProfile(
     val host: String,
@@ -35,6 +68,7 @@ class HostProfile(
     val username: String,
     trustedHostKey: ByteArray,
     privateKey: ByteArray,
+    val structuredTerminal: StructuredTerminalAddress? = null,
 ) {
     private val pin = trustedHostKey.copyOf()
     private val credential = privateKey.copyOf()
@@ -193,7 +227,7 @@ private fun recordId(name: String): UUID? =
         null
     }
 
-private fun readProfile(
+internal fun readProfile(
     record: Path,
     id: UUID,
     key: SecretKey,
@@ -216,15 +250,18 @@ private fun readProfile(
     }
 }
 
-private fun encode(profile: HostProfile): ByteArray {
+internal fun encode(profile: HostProfile): ByteArray {
     val output = ByteArrayOutputStream()
     DataOutputStream(output).use {
-        it.writeInt(1)
+        it.writeInt(2)
         it.writeUTF(profile.host)
         it.writeInt(profile.port)
         it.writeUTF(profile.username)
         it.writeField(profile.trustedHostKey())
         it.writeField(profile.privateKey())
+        val terminal = profile.structuredTerminal
+        it.writeByte(if (terminal == null) 0 else 1)
+        if (terminal != null) it.writeUTF(terminal.value)
     }
     return output.toByteArray()
 }
@@ -238,17 +275,28 @@ private fun DataOutputStream.writeField(value: ByteArray) {
     }
 }
 
-private fun decode(bytes: ByteArray): HostProfile =
+internal fun decode(bytes: ByteArray): HostProfile =
     DataInputStream(ByteArrayInputStream(bytes)).use {
-        require(it.readInt() == 1)
+        val version = it.readInt()
+        require(version == 1 || version == 2)
         val host = it.readUTF()
         val port = it.readInt()
         val username = it.readUTF()
         val pin = it.readField()
         val privateKey = it.readField()
         try {
+            val terminal =
+                if (version == 1) {
+                    null
+                } else {
+                    when (it.readUnsignedByte()) {
+                        0 -> null
+                        1 -> StructuredTerminalAddress(it.readUTF())
+                        else -> throw IllegalArgumentException("Invalid terminal address marker")
+                    }
+                }
             require(it.available() == 0)
-            HostProfile(host, port, username, pin, privateKey)
+            HostProfile(host, port, username, pin, privateKey, terminal)
         } finally {
             pin.fill(0)
             privateKey.fill(0)
