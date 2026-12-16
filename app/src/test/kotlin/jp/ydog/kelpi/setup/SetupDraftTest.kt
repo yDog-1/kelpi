@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.setup
 
+import jp.ydog.kelpi.hoststorage.StructuredTerminalAddress
 import jp.ydog.kelpi.keys.SshKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +40,23 @@ class SetupDraftTest {
         assertEquals(preview, input.hostKey)
         assertTrue(preview.fingerprint.startsWith("SHA256:"))
         assertSame(credential, input.credential)
+        assertNull(input.structuredTerminal)
+    }
+
+    @Test
+    fun terminalSelectionIsRevalidatedWithoutResettingHostTrust() {
+        val draft = ready()
+        draft.structuredTerminal = " box/t1 "
+        assertEquals(StructuredTerminalAddress("box/t1"), (draft.validate() as SetupValidation.Valid).value.structuredTerminal)
+        draft.structuredTerminal = "bad/address"
+        assertTrue(draft.confirmed)
+        assertTrue(SetupField.StructuredTerminal in (draft.validate() as SetupValidation.Invalid).errors)
+        assertNull(draft.consume())
+        draft.structuredTerminal = "t2"
+        assertTrue(draft.confirmed)
+        assertEquals(StructuredTerminalAddress("t2"), draft.consume()!!.structuredTerminal)
+        val blank = ready().apply { structuredTerminal = "  " }
+        assertNull(blank.consume()!!.structuredTerminal)
     }
 
     @Test
@@ -190,7 +208,7 @@ class SetupDraftTest {
         val draft = SetupDraft()
         draft.port = "65536"
         val errors = (draft.validate() as SetupValidation.Invalid).errors
-        assertEquals(SetupField.entries.toSet(), errors)
+        assertEquals(SetupField.entries.toSet() - SetupField.StructuredTerminal, errors)
         draft.port = "0"
         assertTrue(SetupField.Port in (draft.validate() as SetupValidation.Invalid).errors)
     }
