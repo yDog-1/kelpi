@@ -127,22 +127,24 @@ internal class ForegroundConnection(
     }
 
     /** Call outside [Phase.Ready.scope] so its children can finish before this returns. */
-    suspend fun disconnect() = stop(close = false)
-
-    /** Revoke this instance before removing its profile. Like [disconnect], joins the connection. */
-    suspend fun close() = stop(close = true)
-
-    private suspend fun stop(close: Boolean) {
+    suspend fun disconnect() {
         val job =
             synchronized(lock) {
-                if (close) {
-                    mutableState.value = State(Phase.Closed)
-                } else if (connection != null && state.value.phase != Phase.Closed) {
-                    setPhase(Phase.Disconnecting)
-                }
+                if (connection != null && state.value.phase != Phase.Closed) setPhase(Phase.Disconnecting)
                 connection
             }
         withContext(NonCancellable) { job?.cancelAndJoin() }
+    }
+
+    /** Shut admission before removal I/O starts. [close] subsequently cancels and joins the connection. */
+    fun revoke() {
+        synchronized(lock) { mutableState.value = State(Phase.Closed) }
+    }
+
+    /** Revoke this instance before removing its profile. Like [disconnect], joins the connection. */
+    suspend fun close() {
+        revoke()
+        disconnect()
     }
 
     private suspend fun runConnection() {
