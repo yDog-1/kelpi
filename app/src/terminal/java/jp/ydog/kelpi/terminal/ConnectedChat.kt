@@ -1,0 +1,52 @@
+package jp.ydog.kelpi.terminal
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import jp.ydog.herdr.kt.session.HerdrSession
+import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.ChatScreen
+import jp.ydog.kelpi.session.TerminalTarget
+import kotlinx.coroutines.CoroutineScope
+
+@Composable
+internal fun ConnectedChat(
+    core: HerdrSession,
+    chat: ChatController,
+    ownerScope: CoroutineScope,
+) {
+    var target by remember(chat) { mutableStateOf<TerminalTarget?>(null) }
+    val terminal = target
+    if (terminal == null) {
+        ChatScreen(chat, enableReconnect = true, onTerminal = { target = it })
+    } else {
+        var keyboard by remember(terminal) { mutableStateOf(false) }
+        BackHandler { target = null }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth()) {
+                Button(onClick = { target = null }) { Text("Back to chat") }
+                Button(onClick = { keyboard = !keyboard }) { Text("Keyboard") }
+            }
+            Text(terminal.id.value)
+            TerminalPane(
+                core,
+                terminal,
+                Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "Terminal pane" },
+                showKeyboard = keyboard,
+                ownerScope = ownerScope,
+            )
+        }
+    }
+}

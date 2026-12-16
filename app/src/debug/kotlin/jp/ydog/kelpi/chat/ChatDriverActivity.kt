@@ -15,8 +15,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
+import jp.ydog.kelpi.persistence.draftIoDispatcher
 import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatText
@@ -56,6 +60,11 @@ class ChatDriverActivity : ComponentActivity() {
                 }
             }
         setContent {
+            val scope = rememberCoroutineScope()
+            val chat =
+                remember(delayedClient) {
+                    ChatController(delayedClient, DraftController(InMemoryDraftPersistence(), scope, draftIoDispatcher), scope)
+                }
             var outcome by remember { mutableStateOf("Accepted") }
             var terminalOpened by remember { mutableStateOf(false) }
             MaterialTheme {
@@ -106,7 +115,7 @@ class ChatDriverActivity : ComponentActivity() {
                         }) { Text("Interrupt") }
                     }
                     if (terminalOpened) Text("Terminal requested")
-                    ChatScreen(client = delayedClient, onTerminal = { terminalOpened = true })
+                    ChatScreen(chat, onTerminal = { terminalOpened = true })
                 }
             }
         }

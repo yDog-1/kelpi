@@ -103,6 +103,9 @@ interface SessionClient {
         text: String,
     ): SendOutcome
 
-    /** @throws HostTrustFailure if SSH rejects the status channel. The interrupted run remains unconfirmed. */
+    /**
+     * Check the interrupted run without resending the prompt. Publish any recovered result to [currentRun] before returning.
+     * @throws HostTrustFailure if SSH rejects the status channel. The interrupted run remains unconfirmed.
+     */
     suspend fun reconnect()
 }

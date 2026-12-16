@@ -1,10 +1,7 @@
 package jp.ydog.kelpi.s05
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
@@ -19,8 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ssh.InMemorySshHostKeyStore
@@ -31,18 +26,17 @@ import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.kelpi.R
-import jp.ydog.kelpi.chat.ChatScreen
+import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.persistence.AppDraftOwners
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.persistence.draftIoDispatcher
 import jp.ydog.kelpi.session.CoreConnection
-import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
-import jp.ydog.kelpi.terminal.TerminalPane
+import jp.ydog.kelpi.terminal.ConnectedChat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -102,13 +96,16 @@ fun DevelopmentConnection(
                         }
                     }) { Text("Disconnect") }
                 }
-                val controller =
+                val chat =
                     remember(current.client, current.draftProfileId) {
-                        current.draftProfileId?.let { AppDraftOwners.get(context).forHost(it) }
-                            ?: DraftController(InMemoryDraftPersistence(), uiScope, draftIoDispatcher)
+                        val drafts =
+                            current.draftProfileId?.let { AppDraftOwners.get(context).forHost(it) }
+                                ?: DraftController(InMemoryDraftPersistence(), current.scope, draftIoDispatcher)
+                        ChatController(current.client, drafts, current.scope)
                     }
                 if (current.draftProfileId == null) Text(stringResource(R.string.draft_memory_only))
-                LiveFixture(current.core, current.client, label, current.scope, controller)
+                Text(label)
+                ConnectedChat(current.core, chat, current.scope)
             }
         }
     }
@@ -177,38 +174,4 @@ class FixtureHost(
         core: HerdrSession,
         scope: CoroutineScope,
     ): SessionClient = connection.sessions(core, scope)
-}
-
-@Composable
-fun LiveFixture(
-    core: HerdrSession,
-    client: SessionClient,
-    label: String = "S05 test fixture · one send",
-    ownerScope: CoroutineScope? = null,
-    draftController: DraftController? = null,
-) {
-    var target by remember { mutableStateOf<TerminalTarget?>(null) }
-    Text(label)
-    ChatScreen(client, visible = target == null, canSend = true, enableReconnect = true, draftController = draftController, onTerminal = {
-        target =
-            it
-    })
-    target?.let { terminal ->
-        var keyboard by remember(terminal) { mutableStateOf(false) }
-        BackHandler { target = null }
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth()) {
-                Button(onClick = { target = null }) { Text("Back to chat") }
-                Button(onClick = { keyboard = !keyboard }) { Text("Keyboard") }
-            }
-            Text(terminal.id.value)
-            TerminalPane(
-                core,
-                terminal,
-                Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "Terminal pane" },
-                showKeyboard = keyboard,
-                ownerScope = ownerScope,
-            )
-        }
-    }
 }

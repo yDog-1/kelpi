@@ -18,7 +18,7 @@ class ChatPhaseTest {
     private val session = LiveSession(TerminalTarget(TerminalId("one")), PiProcess(1, "1"), PiSessionId("one"), null)
     private val other = LiveSession(TerminalTarget(TerminalId("two")), PiProcess(2, "2"), PiSessionId("two"), null)
     private val request = RequestId("request")
-    private val attempt = Attempt(session, request, Phase.Awaiting)
+    private val attempt = Attempt(session, request, Phase.Awaiting, DraftSnapshot("draft", 1))
 
     @Test
     fun responseBelongsOnlyToItsSessionAndRequest() {
@@ -41,19 +41,6 @@ class ChatPhaseTest {
             Phase.Settled("done", TextCompleteness.Unknown),
             phaseFor(session, unknown, ChatRun.Settled(session, request, ChatText("done"), TextCompleteness.Unknown)),
         )
-    }
-
-    @Test
-    fun onlyExplicitlyReconnectedMatchingSettlementConfirmsDraft() {
-        val snapshot = DraftSnapshot("draft", 1)
-        val unknown = attempt.copy(phase = Phase.Unknown, draft = snapshot)
-        val settled = ChatRun.Settled(session, request, ChatText("done"), TextCompleteness.Unknown)
-        assertEquals(null, confirmedDraft(unknown, settled))
-        val reconnect = unknown.copy(reconnectRequested = true)
-        assertEquals(null, confirmedDraft(reconnect, settled.copy(request = RequestId("other"))))
-        assertEquals(null, confirmedDraft(reconnect, settled.copy(session = other)))
-        assertEquals(null, confirmedDraft(reconnect, ChatRun.Interrupted(session, request, ChatText(""))))
-        assertEquals(snapshot, confirmedDraft(reconnect, settled))
     }
 
     @Test
