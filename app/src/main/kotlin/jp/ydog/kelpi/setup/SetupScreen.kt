@@ -37,8 +37,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
-private enum class KeyOperation { Picking, Loading }
-
 /** Internal setup surface. The caller owns the key after submission. */
 @Composable
 internal fun SetupScreen(
@@ -74,16 +72,18 @@ internal fun SetupScreen(
 
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (operation == KeyOperation.Picking) {
-                if (uri == null) {
-                    operation = null
-                } else {
+            handleKeyPickerResult(
+                document = uri,
+                operation = operation,
+                onImport = { selected ->
                     loadKey("Could not import the private key. Use an unencrypted PKCS#8 PEM RSA key up to 16 KiB.") {
-                        val input = requireNotNull(context.contentResolver.openInputStream(uri))
+                        val input = requireNotNull(context.contentResolver.openInputStream(selected))
                         input.use { SshKey.import(it) }
                     }
-                }
-            }
+                },
+                onCancel = { operation = null },
+                onUnmatchedDocument = { keyError = "Setup was reset. Select the private key again." },
+            )
         }
 
     val fingerprint = draft.hostKeyPreview()?.fingerprint
