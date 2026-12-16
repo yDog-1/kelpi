@@ -12,7 +12,7 @@ At herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`, `SshCredentials.K
 
 ## Verification and remaining checks
 
-The [storage failure probe](storage-failures.md) records the Android emulator checks, their limits, and commands to rerun them without the SDK. The [encrypted KeyFiles probe](encrypted/README.md) records a separate API 36 handshake with the pinned SDK. It does not test this store or production credential provisioning.
+The [storage failure probe](storage-failures.md) records the Android emulator checks, their limits, and commands to rerun them without the SDK. The [encrypted KeyFiles probe](encrypted/README.md) records a separate API 36 handshake with the pinned SDK. It does not test this store or production credential provisioning. The [Android-generated key probe](android-generated/README.md) records a separate trusted handshake and its limits.
 
 The [saved connection boundary probe](saved-connection/README.md) builds an unpublished herdr-kt commit and reopens a stored profile after force-stop. It checks trusted and rotated host keys on a private API 36 emulator. This is not evidence for the production-pinned SDK, a physical device, or backup and restore.
 
