@@ -346,6 +346,7 @@ class SavedHostSshTest {
     fun `cancellation at the profile dispatcher handoff cannot start a connection`() =
         runBlocking {
             val handoff = Channel<Runnable>(1)
+            val releaseProfile = CountDownLatch(1)
             val dispatcher =
                 object : CoroutineDispatcher() {
                     override fun dispatch(
@@ -356,9 +357,16 @@ class SavedHostSshTest {
                     }
                 }
             val resolver = HostResolver { throw AssertionError("Must not resolve") }
-            val ssh = SavedHostSsh(root.root.toPath(), { profile() }, resolver)
+            val ssh =
+                SavedHostSsh(root.root.toPath(), {
+                    check(releaseProfile.await(10, TimeUnit.SECONDS))
+                    profile()
+                }, resolver) { _, _, _ ->
+                    throw AssertionError("Must not connect")
+                }
             val open = async(dispatcher, start = CoroutineStart.UNDISPATCHED) { ssh.open(UUID.randomUUID(), command) }
             try {
+                releaseProfile.countDown()
                 val deliver = withTimeout(5_000) { handoff.receive() }
                 handoff.close()
                 open.cancel()
@@ -367,6 +375,7 @@ class SavedHostSshTest {
                 assertTrue(open.isCancelled)
                 assertDirectoryEmpty(root.root.toPath())
             } finally {
+                releaseProfile.countDown()
                 open.cancel()
                 handoff.close()
                 handoff.tryReceive().getOrNull()?.run()
