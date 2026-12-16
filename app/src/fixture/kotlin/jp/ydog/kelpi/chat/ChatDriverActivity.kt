@@ -69,6 +69,7 @@ class ChatDriverActivity : ComponentActivity() {
             var terminalOpened by remember { mutableStateOf(false) }
             MaterialTheme {
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                    Text("Terminal actions are simulated; no remote interaction.")
                     Text("Fake send outcome: $outcome")
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         Button(onClick = {

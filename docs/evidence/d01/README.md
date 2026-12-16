@@ -75,6 +75,6 @@ To check the preinstalled-app guard, run the following on the same disposable AV
 )
 ```
 
-The fixture verifier is exported for ADB-driven verification and is absent from debug and release builds. The fixture APK does not include the production terminal renderer AAR. To build ordinary APKs with that AAR, run `./gradlew -PkelpiProductionTerminal=true :app:assembleDebug :app:assembleRelease` separately. Do not combine `-PkelpiFixture=true` and `-PkelpiProductionTerminal=true`.
+The fixture verifier is exported for ADB-driven verification and is absent from debug and release builds. The fixture APK does not include the production terminal renderer AAR. To build ordinary APKs with that AAR, run `./gradlew -PkelpiProductionTerminal=true :app:assembleDebug :app:assembleRelease` separately. Do not combine `-PkelpiFixture=true` with `-PkelpiTerminal=true`, `-PkelpiS05=true`, `-PkelpiS06=true`, or `-PkelpiProductionTerminal=true`. Run each isolated variant in a separate Gradle invocation. Unset flags and flags set to `false` are allowed.
 
-For the S03 chat replay, build the same fixture APK and run `python3 scripts/s03-chat-smoke.py /path/to/adb SERVER_PORT emulator-NNNN` from the repository root on a clean private emulator.
+The S03 chat driver labels its terminal actions as simulated; they do not interact with a remote terminal. For the S03 chat replay, build the same fixture APK and run `python3 scripts/s03-chat-smoke.py /path/to/adb SERVER_PORT emulator-NNNN` from the repository root on a clean private emulator.

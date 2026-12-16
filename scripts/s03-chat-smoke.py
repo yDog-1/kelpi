@@ -22,7 +22,7 @@ base = [adb, '-H', '127.0.0.1', '-P', str(int(port)), '-s', serial]
 package = 'jp.ydog.kelpi.fixture'
 editor = 'android.widget.EditText'
 rejected = 'Debug rejection'
-stale = 'Session changed. Refresh before sending again.'
+stale = 'Session changed. Your message was not sent.'
 dump = f'/data/local/tmp/kelpi-s03-{uuid4().hex}.xml'
 
 
@@ -114,6 +114,7 @@ def absent(value):
 
 def smoke():
     run('shell', 'am', 'start', '-W', '-n', f'{package}/jp.ydog.kelpi.chat.ChatDriverActivity')
+    find('text', 'Terminal actions are simulated; no remote interaction.')
     tap('text', 'debug:terminal-only')
     find('text', 'Chat is unavailable for this session. Use the terminal.')
     tap('text', 'Open terminal')

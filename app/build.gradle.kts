@@ -130,8 +130,12 @@ tasks.register("verifyAndroidArtifact") {
 }
 
 if (providers.gradleProperty("kelpiFixture").orNull == "true") {
-    check(providers.gradleProperty("kelpiProductionTerminal").orNull != "true") {
-        "-PkelpiFixture=true and -PkelpiProductionTerminal=true cannot be combined. Run them in separate Gradle invocations."
+    val incompatible =
+        listOf("kelpiTerminal", "kelpiS05", "kelpiS06", "kelpiProductionTerminal")
+            .filter { providers.gradleProperty(it).orNull == "true" }
+    check(incompatible.isEmpty()) {
+        val flags = incompatible.joinToString { "-P$it=true" }
+        "-PkelpiFixture=true cannot be combined with $flags. Run them in separate Gradle invocations."
     }
     dependencyLocking { lockMode = LockMode.STRICT }
     android.buildTypes.create("fixture") {
