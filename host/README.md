@@ -23,10 +23,10 @@ The tested Linux setup uses herdr-core 0.1.23, Pi 1.10.0, OpenSSH, and Python 3.
 
 Omit `pi` entirely for a terminal-only host. If the configured terminal is no longer live, the bridge is missing, or their process identities do not match, the Pi command fails closed. The Core command remains available.
 
-5. Authorize a dedicated public key with a fixed command. Replace the paths with absolute paths to trusted installed files and the system Python 3 interpreter. Do not configure shell interpolation of environment variables or `SSH_ORIGINAL_COMMAND`.
+5. Authorize a dedicated public key with a fixed command. Replace the paths with absolute paths to trusted installed files and the system Python 3 interpreter. Replace the placeholder with the complete public-key line copied from Kelpi, including its `ssh-rsa` key type. Do not configure shell interpolation of environment variables or `SSH_ORIGINAL_COMMAND`.
 
 ```text
-restrict,command="/usr/bin/python3 -I /home/kelpi/bin/kelpi-relay /home/kelpi/.config/kelpi/relay.json" ssh-ed25519 <public-key> kelpi
+restrict,command="/usr/bin/python3 -I /home/kelpi/bin/kelpi-relay /home/kelpi/.config/kelpi/relay.json" <complete-public-key-line-from-Kelpi>
 ```
 
    Use SSH public-key authentication, disable password and keyboard-interactive authentication for the account, and pin the server host key in the client before connecting. Disable SSH user-controlled environment settings for the account. Remove the authorized key to disable new relay connections.
