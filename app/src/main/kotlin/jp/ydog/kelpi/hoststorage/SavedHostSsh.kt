@@ -23,6 +23,7 @@ import java.net.InetAddress
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal class SavedHostOpenException(
     val reason: Reason,
@@ -63,20 +64,33 @@ internal class SavedHostSsh(
         val command = remoteCommand.toList()
         require(command.isNotEmpty() && command.all { it.isNotEmpty() && '\u0000' !in it }) { "Invalid SSH command" }
         val credentialFailed = AtomicBoolean()
-        val config =
-            withContext(Dispatchers.IO) {
-                val profile = loadProfile(id)
-                val target = profile.target()
-                SshExecConfig(
-                    host = target.host,
-                    user = target.user,
-                    port = target.port,
-                    hostKeys = target.hostKeys,
-                    credentials = scopedCredentials(profile, credentialFailed),
-                    remoteCommand = command,
-                    connectTimeoutMillis = timeoutMillis,
-                )
-            }
+        val snapshot = AtomicReference<HostProfile?>()
+        return try {
+            val config =
+                withContext(Dispatchers.IO) {
+                    val profile = loadProfile(id)
+                    val target = profile.target()
+                    snapshot.set(profile)
+                    SshExecConfig(
+                        host = target.host,
+                        user = target.user,
+                        port = target.port,
+                        hostKeys = target.hostKeys,
+                        credentials = scopedCredentials(stagingDirectory, snapshot, credentialFailed),
+                        remoteCommand = command,
+                        connectTimeoutMillis = timeoutMillis,
+                    )
+                }
+            connectResolved(config, credentialFailed)
+        } finally {
+            snapshot.set(null)
+        }
+    }
+
+    private suspend fun connectResolved(
+        config: SshExecConfig,
+        credentialFailed: AtomicBoolean,
+    ): ByteStreamTransport {
         val deadline = SshOpenDeadline(timeoutMillis)
         return try {
             val addresses = resolver.resolve(config.host, deadline.remainingMillis())
@@ -116,21 +130,23 @@ internal class SavedHostSsh(
         } catch (_: Exception) {
             throw SavedHostOpenException(SavedHostOpenException.Reason.PROFILE_INVALID)
         } ?: throw SavedHostOpenException(SavedHostOpenException.Reason.PROFILE_MISSING)
-
-    private fun scopedCredentials(
-        profile: HostProfile,
-        credentialFailed: AtomicBoolean,
-    ): SshCredentials.ScopedKeyFiles =
-        SshCredentials.ScopedKeyFiles { checkActive, load ->
-            try {
-                EncryptedSshKey.withKeyFiles(stagingDirectory, profile::privateKey, checkActive, load)
-            } catch (failure: Exception) {
-                // The SDK also reports local key-loading failures as authentication failures.
-                if (failure !is CancellationException && failure !is SshTransportException.OpenTimeout) credentialFailed.set(true)
-                throw failure
-            }
-        }
 }
+
+private fun scopedCredentials(
+    directory: Path,
+    snapshot: AtomicReference<HostProfile?>,
+    credentialFailed: AtomicBoolean,
+): SshCredentials.ScopedKeyFiles =
+    SshCredentials.ScopedKeyFiles { checkActive, load ->
+        val profile = checkNotNull(snapshot.getAndSet(null))
+        try {
+            EncryptedSshKey.withKeyFiles(directory, profile::privateKey, checkActive, load)
+        } catch (failure: Exception) {
+            // The SDK also reports local key-loading failures as authentication failures.
+            if (failure !is CancellationException && failure !is SshTransportException.OpenTimeout) credentialFailed.set(true)
+            throw failure
+        }
+    }
 
 private class SavedTarget(
     val host: String,

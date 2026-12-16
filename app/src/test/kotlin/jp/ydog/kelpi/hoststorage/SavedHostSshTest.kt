@@ -2,6 +2,7 @@ package jp.ydog.kelpi.hoststorage
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
+import jp.ydog.herdr.kt.transport.ssh.SshExecConfig
 import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
@@ -80,6 +81,49 @@ class SavedHostSshTest {
             assertSame(transport, ssh.open(id, command))
             assertFalse(transport.closed)
             assertDirectoryEmpty(root.root.toPath())
+        }
+
+    @Test
+    fun `credentials retained by a closed transport cannot stage the authenticated snapshot again`() =
+        runBlocking {
+            val directory = root.root.toPath()
+            val snapshot = profile()
+            var reads = 0
+            val ssh =
+                SavedHostSsh(directory, {
+                    check(++reads == 1)
+                    snapshot
+                }, localResolver()) { config, _, _ ->
+                    val credentials = config.credentials as SshCredentials.ScopedKeyFiles
+                    credentials.useKeyFiles { key ->
+                        val secret = checkNotNull(key.passphrase).invoke()
+                        assertCredentialsSpent(credentials)
+                        assertEquals(clientKey.authorizedKey.split(' ')[1], loadWithPinnedJsch(key.privateKeyPaths.single(), secret))
+                    }
+                    TestTransport(config)
+                }
+
+            val transport = ssh.open(UUID.randomUUID(), command) as TestTransport
+            transport.close()
+            assertTrue(transport.closed)
+            assertCredentialsSpent(checkNotNull(transport.config).credentials as SshCredentials.ScopedKeyFiles)
+            assertDirectoryEmpty(directory)
+        }
+
+    @Test
+    fun `a failed open revokes unused credentials retained by the connector`() =
+        runBlocking {
+            val directory = root.root.toPath()
+            lateinit var credentials: SshCredentials.ScopedKeyFiles
+            val ssh =
+                SavedHostSsh(directory, { profile() }, localResolver()) { config, _, _ ->
+                    credentials = config.credentials as SshCredentials.ScopedKeyFiles
+                    error(MARKER)
+                }
+
+            assertFailure(SavedHostOpenException.Reason.CONNECTION_FAILED) { ssh.open(UUID.randomUUID(), command) }
+            assertCredentialsSpent(credentials)
+            assertDirectoryEmpty(directory)
         }
 
     @Test
@@ -258,20 +302,22 @@ class SavedHostSshTest {
     @Test
     fun `caller cancellation completes without joining the stalled acquisition`() =
         runBlocking {
-            val ready = CompletableDeferred<Unit>()
+            val ready = CompletableDeferred<SshCredentials.ScopedKeyFiles>()
             val release = CompletableDeferred<Unit>()
             val outcome = CompletableDeferred<Throwable?>()
             val ssh =
-                SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { _, _, _ ->
-                    ready.complete(Unit)
+                SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { config, _, _ ->
+                    ready.complete(config.credentials as SshCredentials.ScopedKeyFiles)
                     release.await()
                     error(MARKER)
                 }
             val open = async { outcome.complete(runCatching { ssh.open(UUID.randomUUID(), command) }.exceptionOrNull()) }
             try {
-                withTimeout(5_000) { ready.await() }
+                val credentials = withTimeout(5_000) { ready.await() }
                 withTimeout(1_000) { open.cancelAndJoin() }
                 assertTrue(withTimeout(1_000) { outcome.await() } is CancellationException)
+                assertCredentialsSpent(credentials)
+                assertDirectoryEmpty(root.root.toPath())
             } finally {
                 release.complete(Unit)
                 open.cancel()
@@ -338,6 +384,22 @@ class SavedHostSshTest {
         assertFalse(failure.toString().contains(MARKER))
     }
 
+    private fun assertCredentialsSpent(credentials: SshCredentials.ScopedKeyFiles) {
+        val failure =
+            runCatching {
+                credentials.useKeyFiles { throw AssertionError("Retained credentials reopened the snapshot") }
+            }.exceptionOrNull()
+        assertTrue("Expected spent credentials, got $failure", failure is IllegalStateException)
+    }
+
+    private fun SshCredentials.ScopedKeyFiles.useKeyFiles(load: (SshCredentials.KeyFiles) -> Unit) {
+        val field = javaClass.getDeclaredField("use").apply { isAccessible = true }
+
+        @Suppress("UNCHECKED_CAST")
+        val use = field.get(this) as (() -> Unit, (SshCredentials.KeyFiles) -> Unit) -> Unit
+        use({}, load)
+    }
+
     private fun assertDirectoryEmpty(directory: Path) {
         assertEquals(0L, Files.list(directory).use { it.count() })
     }
@@ -370,7 +432,9 @@ class SavedHostSshTest {
         }
     }
 
-    private class TestTransport : ByteStreamTransport {
+    private class TestTransport(
+        val config: SshExecConfig? = null,
+    ) : ByteStreamTransport {
         var closed = false
 
         override suspend fun read(
