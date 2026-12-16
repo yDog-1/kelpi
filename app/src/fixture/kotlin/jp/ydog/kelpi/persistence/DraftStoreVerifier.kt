@@ -36,6 +36,7 @@ class DraftStoreVerifier : BroadcastReceiver() {
                     store.saveDraft(c, "draft c")
                     store.setNotificationDisclosure(NotificationDisclosure.Content)
                 }
+
                 "jp.ydog.kelpi.d01.CHECK" -> {
                     expect(store.draft(a) == "draft a", "Draft a did not survive process restart")
                     expect(store.draft(b) == "draft b", "Draft b did not survive process restart")
@@ -53,13 +54,17 @@ class DraftStoreVerifier : BroadcastReceiver() {
                         expect(store.draft(c) == "draft c", "Rejecting the oversized draft changed draft c")
                     }
                 }
+
                 "jp.ydog.kelpi.d01.CHECK_CLEARED" -> {
                     expect(store.draft(a) == null, "Cleared draft a returned after reboot")
                     expect(store.draft(b) == "draft b", "Draft b did not survive reboot")
                     expect(store.draft(c) == "draft c", "Draft c did not survive reboot")
                     expect(store.notificationDisclosure() == NotificationDisclosure.Content, "Disclosure did not survive reboot")
                 }
-                else -> throw FixtureMismatch("Unknown verification action")
+
+                else -> {
+                    throw FixtureMismatch("Unknown verification action")
+                }
             }
         }
     }

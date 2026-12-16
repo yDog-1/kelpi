@@ -88,10 +88,22 @@ fun DevelopmentConnection(
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
         when (val current = connection) {
-            Connection.Connecting -> Text(if (fixture) "Connecting to S05 fixture" else "Connecting to development host")
-            is Connection.Failed -> Text(current.message)
-            Connection.Disconnecting -> Text("Disconnecting…")
-            Connection.Disconnected -> Text("Disconnected")
+            Connection.Connecting -> {
+                Text(if (fixture) "Connecting to S05 fixture" else "Connecting to development host")
+            }
+
+            is Connection.Failed -> {
+                Text(current.message)
+            }
+
+            Connection.Disconnecting -> {
+                Text("Disconnecting…")
+            }
+
+            Connection.Disconnected -> {
+                Text("Disconnected")
+            }
+
             is Connection.Ready -> {
                 if (!fixture) {
                     Button(onClick = {

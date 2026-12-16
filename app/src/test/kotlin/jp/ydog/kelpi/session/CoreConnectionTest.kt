@@ -84,11 +84,21 @@ internal class CoreReplies(
                 ?.content == "true"
         val result =
             when (request.getValue("method").jsonPrimitive.content) {
-                "hello" ->
+                "hello" -> {
                     """{"generation":1,"framed":$requestedFraming,"version":"0.1.23","core":{"id":"c1","name":"n1"},"methods":[],"features":[]}"""
-                "terminal.list" -> """{"terminals":[$terminal],"hidden_finished":0,"machines":[]}"""
-                "terminal.get" -> terminal
-                else -> error("unexpected Core request: $request")
+                }
+
+                "terminal.list" -> {
+                    """{"terminals":[$terminal],"hidden_finished":0,"machines":[]}"""
+                }
+
+                "terminal.get" -> {
+                    terminal
+                }
+
+                else -> {
+                    error("unexpected Core request: $request")
+                }
             }
         val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"result":$result}"""
         val encoded =

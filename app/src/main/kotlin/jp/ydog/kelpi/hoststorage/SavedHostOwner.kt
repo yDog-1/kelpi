@@ -221,11 +221,15 @@ internal class SavedHostOwner(
                             current.foreground.revoke()
                             current.id to current
                         }
+
                         is Slot.PendingRemoval -> {
                             if (expectedId != null && current.id != expectedId) return false
                             current.id to null
                         }
-                        else -> return false
+
+                        else -> {
+                            return false
+                        }
                     }
                 slot = Slot.Busy(claim.second)
                 claim

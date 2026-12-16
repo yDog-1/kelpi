@@ -159,6 +159,7 @@ class PiSessionClient internal constructor(
                                     runState.value = ChatRun.Receiving(session, request, ChatText(""))
                                     result.complete(SendOutcome.Accepted)
                                 }
+
                                 "delta" -> {
                                     pending.requireMatch(message)
                                     check(result.isCompleted && result.await() == SendOutcome.Accepted)
@@ -167,6 +168,7 @@ class PiSessionClient internal constructor(
                                     check(combined.length <= MAX_TEXT)
                                     runState.value = ChatRun.Receiving(session, request, ChatText(combined))
                                 }
+
                                 "settled" -> {
                                     pending.requireMatch(message)
                                     check(result.isCompleted && result.await() == SendOutcome.Accepted)
@@ -174,6 +176,7 @@ class PiSessionClient internal constructor(
                                     receipt = message.verifiedSettlement(checkNotNull(runState.value))
                                     terminalEvent = true
                                 }
+
                                 "error" -> {
                                     check(!result.isCompleted)
                                     val error = message.string("error")
@@ -185,7 +188,10 @@ class PiSessionClient internal constructor(
                                             else -> null
                                         }
                                 }
-                                else -> error("invalid bridge event")
+
+                                else -> {
+                                    error("invalid bridge event")
+                                }
                             }
                         }
                         rejection = terminalRejection
@@ -214,6 +220,7 @@ class PiSessionClient internal constructor(
                                         runState.value = null
                                         result.completeExceptionally(untrusted)
                                     }
+
                                     rejected != null -> {
                                         refreshed?.let {
                                             predecessor = null
@@ -223,7 +230,11 @@ class PiSessionClient internal constructor(
                                         runState.value = null
                                         result.complete(rejected)
                                     }
-                                    settled != null -> settle(session, request, pending, settled)
+
+                                    settled != null -> {
+                                        settle(session, request, pending, settled)
+                                    }
+
                                     else -> {
                                         val current = runState.value
                                         runState.value = ChatRun.Interrupted(session, request, current?.text ?: ChatText(""))
