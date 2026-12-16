@@ -90,9 +90,33 @@ class HostProfileCodecTest {
 
     @Test
     fun `only stable core terminal ids are accepted`() {
-        for (id in listOf("t1", "t9z", "t100", "box/t1b")) StructuredTerminalAddress(id)
-        for (id in listOf("", "t0", "name", "t1a", "t1l", "t9zzzzzzzzzz", "/t1", "box/", "a/b/t1")) {
-            assertThrows(IllegalArgumentException::class.java) { StructuredTerminalAddress(id) }
+        for (id in listOf("t1", "t9z", "t100", "box/t1b", "t6kf3jk5")) StructuredTerminalAddress(id)
+        for (id in listOf("", "t0", "name", "t1a", "t1l", "t1B", "t6kf3jk6", "t9zzzzzzzzzz", "/t1", "box/", "a/b/t1")) {
+            assertThrows(id, IllegalArgumentException::class.java) { StructuredTerminalAddress(id) }
+        }
+    }
+
+    @Test
+    fun `address round trips with a core machine name or route id`() {
+        val machines = listOf("can-desktop", "w_2.b", "1.2.3.4", "t3po", "t0", "z".repeat(32), "0123456789abcdef".repeat(2))
+        for (machine in machines) {
+            val address = StructuredTerminalAddress("$machine/t1")
+            val profile = HostProfile("example.org", 22, "user", pin, secret, address)
+            assertEquals(address, decode(encode(profile)).structuredTerminal)
+        }
+    }
+
+    @Test
+    fun `machine qualifier cannot be shaped like a terminal id`() {
+        for (machine in listOf("t7", "t1b", "t9zzzzzzzzzz")) {
+            assertThrows("$machine/t1", IllegalArgumentException::class.java) { StructuredTerminalAddress("$machine/t1") }
+        }
+    }
+
+    @Test
+    fun `machine qualifier must fit the core name grammar`() {
+        for (machine in listOf("a".repeat(33), "a".repeat(64), "Rohan", "a b", "-x", ".x", "café", "\$x")) {
+            assertThrows("$machine/t1", IllegalArgumentException::class.java) { StructuredTerminalAddress("$machine/t1") }
         }
     }
 }
