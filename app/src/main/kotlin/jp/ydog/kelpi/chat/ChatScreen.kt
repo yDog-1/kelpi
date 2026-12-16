@@ -76,22 +76,37 @@ internal fun ChatScreen(
                     ) { Text(if (state.reconnecting) "Checking response…" else "Reconnect") }
                 }
                 when (val phase = state.phase) {
-                    Phase.Idle -> if (state.trustFailure == null) Text(stringResource(R.string.chat_idle))
-                    Phase.Sending -> Text(stringResource(R.string.chat_sending))
-                    Phase.Awaiting -> Text(stringResource(R.string.chat_awaiting))
-                    Phase.Unknown -> Text(stringResource(R.string.chat_unknown))
+                    Phase.Idle -> {
+                        if (state.trustFailure == null) Text(stringResource(R.string.chat_idle))
+                    }
+
+                    Phase.Sending -> {
+                        Text(stringResource(R.string.chat_sending))
+                    }
+
+                    Phase.Awaiting -> {
+                        Text(stringResource(R.string.chat_awaiting))
+                    }
+
+                    Phase.Unknown -> {
+                        Text(stringResource(R.string.chat_unknown))
+                    }
+
                     is Phase.Rejected -> {
                         Text(stringResource(R.string.chat_failed))
                         Text(phase.reason ?: stringResource(R.string.chat_stale))
                     }
+
                     is Phase.Receiving -> {
                         Text(stringResource(R.string.chat_receiving))
                         Text(phase.text)
                     }
+
                     is Phase.Interrupted -> {
                         Text(stringResource(R.string.chat_interrupted))
                         Text(phase.text)
                     }
+
                     is Phase.Settled -> {
                         Text(stringResource(R.string.chat_complete))
                         Text(phase.text)

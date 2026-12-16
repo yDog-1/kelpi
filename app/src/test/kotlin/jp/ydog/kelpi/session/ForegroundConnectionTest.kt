@@ -173,6 +173,7 @@ class ForegroundConnectionTest {
                             if (!coreTrusted) throw HostTrustFailure(CHANGED)
                             if (++coreOpens == 1) CoreReplies() else probe
                         }
+
                         Command.BRIDGE -> {
                             if (!bridgeTrusted) throw HostTrustFailure(CHANGED)
                             BridgeReply { message ->
@@ -251,8 +252,11 @@ class ForegroundConnectionTest {
                 owner(chatDispatcher = dispatcher) { command ->
                     opened += command
                     when (command) {
-                        Command.CORE -> if (opened.size == 1) core else probe
-                        Command.BRIDGE ->
+                        Command.CORE -> {
+                            if (opened.size == 1) core else probe
+                        }
+
+                        Command.BRIDGE -> {
                             if (opened.size == 2) {
                                 BridgeReply { message ->
                                     operations += message.field("op")
@@ -262,6 +266,7 @@ class ForegroundConnectionTest {
                                 if (opened.size == 3) dispatcher.hold = true
                                 throw HostTrustFailure(rejection)
                             }
+                        }
                     }
                 }
             owner.connect()
@@ -371,8 +376,11 @@ class ForegroundConnectionTest {
             val owner =
                 owner { command ->
                     when (command) {
-                        Command.CORE -> CoreReplies().also(cores::add)
-                        Command.BRIDGE ->
+                        Command.CORE -> {
+                            CoreReplies().also(cores::add)
+                        }
+
+                        Command.BRIDGE -> {
                             BridgeReply { message ->
                                 val op = message.field("op")
                                 messages += op
@@ -390,6 +398,7 @@ class ForegroundConnectionTest {
                                     }
                                 }
                             }
+                        }
                     }
                 }
             owner.connect()
@@ -435,8 +444,11 @@ class ForegroundConnectionTest {
             val owner =
                 owner { command ->
                     when (command) {
-                        Command.CORE -> CoreReplies().also(cores::add)
-                        Command.BRIDGE ->
+                        Command.CORE -> {
+                            CoreReplies().also(cores::add)
+                        }
+
+                        Command.BRIDGE -> {
                             BridgeReply { message ->
                                 val op = message.field("op")
                                 messages += op
@@ -455,6 +467,7 @@ class ForegroundConnectionTest {
                                     }
                                 }
                             }
+                        }
                     }
                 }
 

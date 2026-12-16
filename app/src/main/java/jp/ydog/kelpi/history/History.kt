@@ -159,14 +159,21 @@ class HistoryReader internal constructor(
                 val content = message["content"]
                 val body =
                     when (content) {
-                        is JsonPrimitive -> if (content.isString) content.content else error("invalid content")
-                        is JsonArray ->
+                        is JsonPrimitive -> {
+                            if (content.isString) content.content else error("invalid content")
+                        }
+
+                        is JsonArray -> {
                             content
                                 .mapNotNull { block ->
                                     val obj = block as? JsonObject ?: error("invalid block")
                                     if (obj.string("type") == "text") requireNotNull(obj.string("text")) else null
                                 }.joinToString("\n")
-                        else -> error("invalid content")
+                        }
+
+                        else -> {
+                            error("invalid content")
+                        }
                     }
                 HistoryMessage(role, body)
             }
@@ -184,10 +191,12 @@ class HistoryReader internal constructor(
                     scopes.add(if (line[i] == '{') mutableSetOf() else null)
                     if (scopes.size > 64) return false
                 }
+
                 '}', ']' -> {
                     if (scopes.isEmpty()) return false
                     scopes.removeAt(scopes.lastIndex)
                 }
+
                 '"' -> {
                     val start = i++
                     var escaped = false

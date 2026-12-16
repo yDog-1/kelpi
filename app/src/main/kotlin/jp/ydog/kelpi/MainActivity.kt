@@ -60,8 +60,11 @@ private fun LauncherScreen(model: LauncherViewModel) {
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             when {
-                state.loading -> Text("Loading saved host…", Modifier.padding(24.dp))
-                pendingRemoval != null ->
+                state.loading -> {
+                    Text("Loading saved host…", Modifier.padding(24.dp))
+                }
+
+                pendingRemoval != null -> {
                     Column(Modifier.padding(24.dp)) {
                         Text(state.error ?: "Host removal is incomplete.")
                         Button(
@@ -70,13 +73,19 @@ private fun LauncherScreen(model: LauncherViewModel) {
                             modifier = Modifier.testTag("retry-removal"),
                         ) { Text("Retry removal") }
                     }
-                savedHostId == null && state.error != null ->
+                }
+
+                savedHostId == null && state.error != null -> {
                     Column(Modifier.padding(24.dp)) {
                         Text(state.error.orEmpty())
                         Button(onClick = model::retryLoad, modifier = Modifier.testTag("retry-load")) { Text("Retry") }
                     }
-                savedHostId == null ->
+                }
+
+                savedHostId == null -> {
                     SetupScreen(hasTerminalRenderer = HAS_TERMINAL_RENDERER, saving = state.busy, onSubmit = model::save)
+                }
+
                 else -> {
                     val access = state.access
                     val live = access?.live
@@ -135,19 +144,25 @@ private fun LauncherScreen(model: LauncherViewModel) {
                                 }
                             }
                             when (status) {
-                                ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED ->
+                                ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED -> {
                                     Button(
                                         onClick = model::connect,
                                         enabled = controls.connect,
                                         modifier = Modifier.testTag("connect"),
                                     ) { Text("Connect") }
-                                ForegroundConnection.Status.READY ->
+                                }
+
+                                ForegroundConnection.Status.READY -> {
                                     Button(
                                         onClick = model::disconnect,
                                         enabled = controls.disconnect,
                                         modifier = Modifier.testTag("disconnect"),
                                     ) { Text("Disconnect") }
-                                else -> Unit
+                                }
+
+                                else -> {
+                                    Unit
+                                }
                             }
                         }
                         Button(
