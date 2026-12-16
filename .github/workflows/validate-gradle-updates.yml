@@ -12,11 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pr: 73, revision: f9cfd8566f040f51e1b522f2df2679cae27bf2ac}
-          - {pr: 74, revision: 4823f4f72098c78eefbf7bf78ffb2b76c36e8d7c}
-          - {pr: 75, revision: 499a896ebd16a42e7d3902fdb88954adf905803c}
-          - {pr: 76, revision: 3d5dbcc7e5934fc1f0ecb3a6725c1298e8540a16}
-          - {pr: 77, revision: 08d2c9544ce86a21e0aae30ab3c5098f4b64044b}
+          - {pr: 73, revision: 9035462fde429e140ffd24af65d1247bbe161852, mode: strict}
+          - {pr: 74, revision: 4823f4f72098c78eefbf7bf78ffb2b76c36e8d7c, mode: refresh}
+          - {pr: 76, revision: 3d5dbcc7e5934fc1f0ecb3a6725c1298e8540a16, mode: refresh}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,10 +27,9 @@ jobs:
           git fetch --no-tags origin "refs/pull/$PR/head"
           test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
           git checkout --detach "$REVISION"
-          test "$(git rev-parse HEAD^)" = 2cb8f35cae867207500f3bed77eb895d7623fc24
-          if [[ "$PR" == 75 ]]; then
-            sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
-          fi
+          git fetch --no-tags origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 2cb8f35cae867207500f3bed77eb895d7623fc24
+          git merge-base --is-ancestor FETCH_HEAD HEAD
       - name: Set up pinned app dependencies
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
@@ -64,24 +61,38 @@ jobs:
           }
           cache_dist 9.6.1 4ticwg1pgcbps2hj28r8so764 9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14
           cache_dist 9.5.1 iq79hdu3mqx29lgffhp8bfmx bafc141b619ad6350fd975fc903156dd5c151998cc8b058e8c1044ab5f7b031f
-          scripts/publish-herdr-kt.sh "$RUNNER_TEMP/herdr-kt"
+          for attempt in 1 2 3; do
+            if scripts/publish-herdr-kt.sh "$RUNNER_TEMP/herdr-kt"; then break; fi
+            test "$attempt" -lt 3
+            sleep 5
+          done
           scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads
           scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
       - name: Resolve ordinary and terminal dependency graphs
+        if: matrix.mode == 'refresh'
+        env:
+          PR: ${{ matrix.pr }}
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ "$PR" == 76 ]]; then
+            ./gradlew --no-daemon :app:formatKotlinSources --write-locks
+          fi
           ./gradlew --no-daemon -PkelpiFixture=true dependencies :app:dependencies :app:assembleFixture --write-locks
           ./gradlew --no-daemon -PkelpiTerminal=true dependencies :app:dependencies :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:assembleTerminal :app:testTerminalUnitTest ktlintCheck --write-locks
           ./gradlew --no-daemon -PkelpiProductionTerminal=true -PkelpiTerminal=true -PkelpiS05=true -PkelpiS06=true :app:dependencies :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:assembleTerminal :app:testTerminalUnitTest :app:assembleS05 :app:assembleS06 --write-locks
           git diff --check
-          git diff -- app/build.gradle.kts buildscript-gradle.lockfile gradle.lockfile app/gradle.lockfile app/gradle-production-terminal.lockfile > "$RUNNER_TEMP/dependency-locks.patch"
+          git diff -- app/src app/build.gradle.kts buildscript-gradle.lockfile gradle.lockfile app/gradle.lockfile app/gradle-production-terminal.lockfile > "$RUNNER_TEMP/dependency-locks.patch"
           echo 'BEGIN_LOCK_PATCH_GZIP_BASE64'
           gzip -c "$RUNNER_TEMP/dependency-locks.patch" | base64
           echo 'END_LOCK_PATCH_GZIP_BASE64'
-      - name: Build and test with the generated locks
+      - name: Build and test with the locks
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          ./gradlew --no-daemon ktlintCheck :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest
-          ./gradlew --no-daemon -PkelpiProductionTerminal=true :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest
+          ./gradlew --no-daemon ktlintCheck :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintRelease
+          ./gradlew --no-daemon -PkelpiFixture=true :app:assembleFixture
+          ./gradlew --no-daemon -PkelpiProductionTerminal=true -PkelpiTerminal=true -PkelpiS05=true -PkelpiS06=true :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:assembleTerminal :app:testTerminalUnitTest :app:assembleS05 :app:assembleS06 :app:lintRelease
+          if [[ "$MODE" == strict ]]; then git diff --exit-code; fi
