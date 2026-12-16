@@ -2,6 +2,7 @@ package jp.ydog.kelpi.hoststorage
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
+import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.herdr.kt.transport.ssh.UnknownHostKeyPolicy
@@ -11,7 +12,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -24,6 +28,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -31,6 +37,8 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 
 class SavedHostSshTest {
@@ -38,63 +46,110 @@ class SavedHostSshTest {
     val root = TemporaryFolder()
 
     @Test
-    fun `passes only the saved endpoint pin and a decryptable encrypted key to the SDK`() =
+    fun `passes resolved addresses without changing the single saved endpoint or pin`() =
         runBlocking {
-            val directory = root.root.toPath()
-            val stale = directory.resolve("key-6d36c62b-a07d-4483-9888-781622413de5.pem")
-            val unrelated = directory.resolve("notes.pem")
-            val link = directory.resolve("key-6d36c62b-a07d-4483-9888-781622413de6.pem")
-            Files.createFile(stale)
-            Files.createFile(unrelated)
-            Files.createSymbolicLink(link, unrelated)
             val id = UUID.randomUUID()
             val transport = TestTransport()
-            val leases = mutableListOf<Pair<Path, ByteArray>>()
-            val pastSecrets = mutableListOf<ByteArray>()
+            val addresses = listOf(loopback, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2)))
+            var reads = 0
+            val resolver =
+                HostResolver { host ->
+                    assertEquals("Saved-HOST.invalid", host)
+                    addresses
+                }
             val ssh =
-                SavedHostSsh(directory, { loaded ->
+                SavedHostSsh(root.root.toPath(), { loaded ->
                     assertEquals(id, loaded)
+                    check(++reads == 1)
                     profile()
-                }) { config ->
-                    assertEquals("example.org", config.host)
+                }, resolver) { config, resolved, _ ->
+                    assertEquals(addresses, resolved)
+                    assertEquals("Saved-HOST.invalid", config.host)
                     assertEquals(2222, config.port)
                     assertEquals("user", config.user)
                     assertEquals(command, config.remoteCommand)
                     assertEquals(UnknownHostKeyPolicy.REJECT, config.hostKeys.unknownKeyPolicy)
                     val keys = config.hostKeys.store
-                    assertEquals(listOf(SshHostKey.fromBlob(hostKey)), keys.keys("example.org", 2222))
-                    assertTrue(keys.keys("example.org", 22).isEmpty())
-                    assertTrue(keys.keys("example.com", 2222).isEmpty())
-                    val credentials = config.credentials as SshCredentials.KeyFiles
-                    val file = credentials.privateKeyPaths.single()
-                    val secret = checkNotNull(credentials.passphrase).invoke()
-                    assertEquals(directory, file.parent)
-                    assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(file))
-                    assertEquals("-----BEGIN ENCRYPTED PRIVATE KEY-----", Files.readAllLines(file).first())
-                    assertEquals(clientKey.authorizedKey.split(' ')[1], loadWithPinnedJsch(file, secret))
-                    assertTrue(runCatching { loadWithPinnedJsch(file, ByteArray(64) { 48 }) }.isFailure)
-                    leases += file to secret
-                    pastSecrets += secret.copyOf()
+                    assertEquals(listOf(SshHostKey.fromBlob(hostKey)), keys.keys("Saved-HOST.invalid", 2222))
+                    assertTrue(keys.keys("Saved-HOST.invalid", 22).isEmpty())
+                    assertTrue(keys.keys(checkNotNull(loopback.hostAddress), 2222).isEmpty())
+                    assertTrue(config.credentials is SshCredentials.ScopedKeyFiles)
                     transport
                 }
 
-            repeat(2) { assertSame(transport, ssh.open(id, command)) }
-
+            assertSame(transport, ssh.open(id, command))
             assertFalse(transport.closed)
-            assertFalse(Files.exists(stale, NOFOLLOW_LINKS))
-            assertTrue(Files.exists(unrelated))
-            assertTrue(Files.isSymbolicLink(link))
-            assertNotEquals(leases[0].first, leases[1].first)
-            assertFalse(pastSecrets[0].contentEquals(pastSecrets[1]))
-            leases.forEach { (file, secret) ->
-                assertFalse(Files.exists(file, NOFOLLOW_LINKS))
-                assertArrayEquals(ByteArray(secret.size), secret)
-            }
-            pastSecrets.forEach { it.fill(0) }
+            assertDirectoryEmpty(root.root.toPath())
         }
 
     @Test
-    fun `rejects missing and malformed profiles without an SSH attempt`() =
+    fun `stages a fresh decryptable encrypted key and releases it even if identity loading fails`() {
+        val directory = root.root.toPath()
+        val stale = directory.resolve("key-6d36c62b-a07d-4483-9888-781622413de5.pem")
+        val unrelated = directory.resolve("notes.pem")
+        val link = directory.resolve("key-6d36c62b-a07d-4483-9888-781622413de6.pem")
+        Files.createFile(stale)
+        Files.createFile(unrelated)
+        Files.createSymbolicLink(link, unrelated)
+        val records = mutableListOf<Pair<Path, ByteArray>>()
+        val snapshots = mutableListOf<ByteArray>()
+        val loadFailure = IllegalStateException(MARKER)
+        try {
+            repeat(2) { index ->
+                val pem = clientKey.privateKeyPem()
+                val result =
+                    runCatching {
+                        EncryptedSshKey.withKeyFiles(directory, { pem }, {}) { credentials ->
+                            val file = credentials.privateKeyPaths.single()
+                            val secret = checkNotNull(credentials.passphrase).invoke()
+                            assertArrayEquals(ByteArray(pem.size), pem)
+                            assertEquals(directory, file.parent)
+                            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(file))
+                            assertEquals("-----BEGIN ENCRYPTED PRIVATE KEY-----", Files.readAllLines(file).first())
+                            assertEquals(clientKey.authorizedKey.split(' ')[1], loadWithPinnedJsch(file, secret))
+                            assertTrue(runCatching { loadWithPinnedJsch(file, ByteArray(64) { 48 }) }.isFailure)
+                            records += file to secret
+                            snapshots += secret.copyOf()
+                            if (index == 1) throw loadFailure
+                        }
+                    }
+                if (index == 0) result.getOrThrow() else assertSame(loadFailure, result.exceptionOrNull())
+                val (file, secret) = records.last()
+                assertFalse(Files.exists(file, NOFOLLOW_LINKS))
+                assertArrayEquals(ByteArray(secret.size), secret)
+            }
+            assertFalse(Files.exists(stale, NOFOLLOW_LINKS))
+            assertTrue(Files.exists(unrelated))
+            assertTrue(Files.isSymbolicLink(link))
+            assertNotEquals(records[0].first, records[1].first)
+            assertFalse(snapshots[0].contentEquals(snapshots[1]))
+        } finally {
+            snapshots.forEach { it.fill(0) }
+        }
+    }
+
+    @Test
+    fun `failed deletion cannot expose a staging path through cancellation`() {
+        val cancelled = CancellationException("cancelled")
+        lateinit var secret: ByteArray
+        val failure =
+            runCatching {
+                EncryptedSshKey.withKeyFiles(root.root.toPath(), clientKey::privateKeyPem, {}) { credentials ->
+                    val file = credentials.privateKeyPaths.single()
+                    secret = checkNotNull(credentials.passphrase).invoke()
+                    Files.delete(file)
+                    Files.createDirectory(file)
+                    Files.createFile(file.resolve(MARKER))
+                    throw cancelled
+                }
+            }.exceptionOrNull()
+        assertSame(cancelled, failure)
+        assertTrue(cancelled.suppressed.isEmpty())
+        assertArrayEquals(ByteArray(secret.size), secret)
+    }
+
+    @Test
+    fun `rejects missing and malformed snapshots without trying DNS or SSH`() =
         runBlocking {
             val directory = root.root.toPath()
             val truncatedPin = hostKey.copyOf(19)
@@ -104,136 +159,172 @@ class SavedHostSshTest {
                     profile(host = "[example.org]:2222") to SavedHostOpenException.Reason.PROFILE_INVALID,
                     profile(user = "user@somewhere") to SavedHostOpenException.Reason.PROFILE_INVALID,
                     profile(pin = truncatedPin) to SavedHostOpenException.Reason.PROFILE_INVALID,
-                    profile(pem = MARKER.encodeToByteArray()) to SavedHostOpenException.Reason.CREDENTIAL_UNAVAILABLE,
                 )
+            val resolver = HostResolver { throw AssertionError("Must not resolve") }
             for ((profile, reason) in cases) {
-                val ssh = SavedHostSsh(directory, { profile }) { error("Must not connect") }
+                val ssh = SavedHostSsh(directory, { profile }, resolver) { _, _, _ -> throw AssertionError("Must not connect") }
                 assertFailure(reason) { ssh.open(UUID.randomUUID(), command) }
-                assertTrue(Files.list(directory).use { it.count() } == 0L)
             }
-            val unreadable = SavedHostSsh(directory, { error(MARKER) }) { error("Must not connect") }
+            val unreadable = SavedHostSsh(directory, { error(MARKER) }, resolver)
             assertFailure(SavedHostOpenException.Reason.PROFILE_INVALID) { unreadable.open(UUID.randomUUID(), command) }
+            assertDirectoryEmpty(directory)
         }
 
     @Test
-    fun `removes the lease and drops diagnostics if the SDK rejects the host`() =
+    fun `reports failed SDK credential staging without exposing its details`() =
         runBlocking {
             val directory = root.root.toPath()
-            val ssh =
-                SavedHostSsh(directory, { profile() }) {
-                    throw SshTransportException.HostKeyRejected(
-                        MARKER,
-                        2222,
-                        MARKER,
-                        SshTransportException.HostKeyRejected.Reason.CHANGED,
-                        IllegalStateException(MARKER),
-                    )
-                }
-            assertFailure(SavedHostOpenException.Reason.HOST_KEY_CHANGED) { ssh.open(UUID.randomUUID(), command) }
-            assertTrue(Files.list(directory).use { it.count() } == 0L)
-        }
-
-    @Test
-    fun `cancellation before the worker asks for the credential denies the callback`() =
-        runBlocking {
-            val directory = root.root.toPath()
-            val workerReady = CompletableDeferred<Unit>()
-            val releaseWorker = CompletableDeferred<Unit>()
-            val callbackFailed = CompletableDeferred<Boolean>()
-            val ssh =
-                SavedHostSsh(directory, { profile() }) { config ->
-                    workerReady.complete(Unit)
-                    releaseWorker.await()
-                    val callback = checkNotNull((config.credentials as SshCredentials.KeyFiles).passphrase)
-                    val result = runCatching { callback() }
-                    callbackFailed.complete(result.isFailure)
-                    result.getOrThrow()
-                    error("Must not connect")
-                }
-            val open = async { ssh.open(UUID.randomUUID(), command) }
-            workerReady.await()
-            open.cancel()
-            releaseWorker.complete(Unit)
-            open.join()
-            assertTrue(callbackFailed.await())
-            assertTrue(Files.list(directory).use { it.count() } == 0L)
-        }
-
-    @Test
-    fun `cancellation after the callback leaves the worker lease intact until the result is reclaimed`() =
-        runBlocking {
-            val directory = root.root.toPath()
-            val workerHasKey = CompletableDeferred<Pair<Path, ByteArray>>()
-            val releaseWorker = CompletableDeferred<Unit>()
-            val transport = TestTransport()
-            val ssh =
-                SavedHostSsh(directory, { profile() }) { config ->
-                    val credentials = config.credentials as SshCredentials.KeyFiles
-                    workerHasKey.complete(credentials.privateKeyPaths.single() to checkNotNull(credentials.passphrase).invoke())
-                    releaseWorker.await()
-                    transport
-                }
-            val open = async { ssh.open(UUID.randomUUID(), command) }
-            val (file, secret) = workerHasKey.await()
-            open.cancel()
-            try {
-                val second = SavedHostSsh(directory, { profile() }) { TestTransport() }
-                second.open(UUID.randomUUID(), command).close()
-                assertEquals(clientKey.authorizedKey.split(' ')[1], loadWithPinnedJsch(file, secret))
-            } finally {
-                releaseWorker.complete(Unit)
+            ServerSocket(0, 1, loopback).use { server ->
+                val ssh =
+                    SavedHostSsh(directory, { profile(port = server.localPort, pem = MARKER.encodeToByteArray()) }, localResolver())
+                assertFailure(SavedHostOpenException.Reason.CREDENTIAL_UNAVAILABLE) { ssh.open(UUID.randomUUID(), command) }
             }
-            open.join()
-            assertTrue(transport.closed)
-            assertFalse(Files.exists(file, NOFOLLOW_LINKS))
-            assertArrayEquals(ByteArray(secret.size), secret)
+            assertDirectoryEmpty(directory)
         }
 
     @Test
-    fun `cancellation wins over a late connect failure on the IO dispatcher`() =
+    fun `rejects unknown and changed host keys without exposing SDK diagnostics`() =
+        runBlocking {
+            for (reason in SshTransportException.HostKeyRejected.Reason.entries) {
+                val ssh =
+                    SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { _, _, _ ->
+                        throw SshTransportException.HostKeyRejected(MARKER, 2222, MARKER, reason, IllegalStateException(MARKER))
+                    }
+                val expected =
+                    when (reason) {
+                        SshTransportException.HostKeyRejected.Reason.UNKNOWN -> SavedHostOpenException.Reason.HOST_KEY_UNKNOWN
+                        SshTransportException.HostKeyRejected.Reason.CHANGED -> SavedHostOpenException.Reason.HOST_KEY_CHANGED
+                    }
+                assertFailure(expected) { ssh.open(UUID.randomUUID(), command) }
+            }
+        }
+
+    @Test
+    fun `DNS failure and deadline expiration are distinct and neither stages a key`() =
+        runBlocking {
+            val directory = root.root.toPath().resolve("keys")
+            val failedLookup = HostResolver { error(MARKER) }
+            val failed =
+                SavedHostSsh(directory, { profile() }, failedLookup) { _, _, _ -> throw AssertionError("Must not connect") }
+            assertFailure(SavedHostOpenException.Reason.CONNECTION_FAILED) { failed.open(UUID.randomUUID(), command) }
+
+            val release = CountDownLatch(1)
+            val stalledLookup =
+                HostResolver {
+                    release.await(10, TimeUnit.SECONDS)
+                    listOf(loopback)
+                }
+            try {
+                val timed =
+                    SavedHostSsh(directory, { profile() }, stalledLookup, timeoutMillis = 250) { _, _, _ ->
+                        throw AssertionError("Must not connect")
+                    }
+                withTimeout(5_000) {
+                    assertFailure(SavedHostOpenException.Reason.OPEN_TIMEOUT) { timed.open(UUID.randomUUID(), command) }
+                }
+                assertFalse(Files.exists(directory))
+            } finally {
+                release.countDown()
+            }
+        }
+
+    @Test
+    fun `the SDK receives the DNS deadline and times out a stalled handshake after releasing the key`() =
         runBlocking {
             val directory = root.root.toPath()
-            val workerReady = CompletableDeferred<Unit>()
-            val releaseWorker = CompletableDeferred<Unit>()
+            ServerSocket(0, 1, loopback).use { server ->
+                server.soTimeout = 5_000
+                val resolver =
+                    HostResolver {
+                        Thread.sleep(200)
+                        listOf(loopback)
+                    }
+                val timeout = 3_000
+                val ssh =
+                    SavedHostSsh(directory, { profile(port = server.localPort) }, resolver, timeout) { config, addresses, deadline ->
+                        assertTrue(deadline.remainingMillis() <= timeout - 200)
+                        SshExecTransport.openResolved(config, addresses, deadline)
+                    }
+                val open = async { assertFailure(SavedHostOpenException.Reason.OPEN_TIMEOUT) { ssh.open(UUID.randomUUID(), command) } }
+                async(Dispatchers.IO) {
+                    server.accept().use {
+                        assertDirectoryEmpty(directory)
+                        withTimeout(5_000) { open.await() }
+                    }
+                }.await()
+            }
+        }
+
+    @Test
+    fun `caller cancellation completes without joining the stalled acquisition`() =
+        runBlocking {
+            val ready = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
             val outcome = CompletableDeferred<Throwable?>()
             val ssh =
-                SavedHostSsh(directory, { profile() }) {
-                    workerReady.complete(Unit)
-                    releaseWorker.await()
+                SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { _, _, _ ->
+                    ready.complete(Unit)
+                    release.await()
                     error(MARKER)
                 }
-            val open = async(Dispatchers.IO) { outcome.complete(runCatching { ssh.open(UUID.randomUUID(), command) }.exceptionOrNull()) }
-            workerReady.await()
-            open.cancel()
-            releaseWorker.complete(Unit)
-            open.join()
-            assertTrue(outcome.await() is CancellationException)
-            assertTrue(Files.list(directory).use { it.count() } == 0L)
+            val open = async { outcome.complete(runCatching { ssh.open(UUID.randomUUID(), command) }.exceptionOrNull()) }
+            try {
+                withTimeout(5_000) { ready.await() }
+                withTimeout(1_000) { open.cancelAndJoin() }
+                assertTrue(withTimeout(1_000) { outcome.await() } is CancellationException)
+            } finally {
+                release.complete(Unit)
+                open.cancel()
+            }
         }
 
     @Test
-    fun `cancellation at dispatcher handoff closes the undelivered transport`() =
+    fun `a parent deadline remains cancellation rather than an SSH timeout`() =
         runBlocking {
-            val directory = root.root.toPath()
-            val handoff = CompletableDeferred<Runnable>()
+            val release = CountDownLatch(1)
+            val resolver =
+                HostResolver {
+                    release.await(10, TimeUnit.SECONDS)
+                    listOf(loopback)
+                }
+            try {
+                val ssh = SavedHostSsh(root.root.toPath(), { profile() }, resolver)
+                val failure = runCatching { withTimeout(200) { ssh.open(UUID.randomUUID(), command) } }.exceptionOrNull()
+                assertTrue(failure is TimeoutCancellationException)
+            } finally {
+                release.countDown()
+            }
+        }
+
+    @Test
+    fun `cancellation at the profile dispatcher handoff cannot start a connection`() =
+        runBlocking {
+            val handoff = Channel<Runnable>(1)
             val dispatcher =
                 object : CoroutineDispatcher() {
                     override fun dispatch(
                         context: CoroutineContext,
                         block: Runnable,
                     ) {
-                        if (!handoff.complete(block)) Dispatchers.Default.dispatch(context, block)
+                        if (handoff.trySend(block).isFailure) Dispatchers.Default.dispatch(context, block)
                     }
                 }
-            val transport = TestTransport()
-            val ssh = SavedHostSsh(directory, { profile() }) { transport }
+            val resolver = HostResolver { throw AssertionError("Must not resolve") }
+            val ssh = SavedHostSsh(root.root.toPath(), { profile() }, resolver)
             val open = async(dispatcher, start = CoroutineStart.UNDISPATCHED) { ssh.open(UUID.randomUUID(), command) }
-            val deliver = withTimeout(10_000) { handoff.await() }
-            open.cancel()
-            deliver.run()
-            withTimeout(10_000) { open.join() }
-            assertTrue(transport.closed)
-            assertTrue(Files.list(directory).use { it.count() } == 0L)
+            try {
+                val deliver = withTimeout(5_000) { handoff.receive() }
+                handoff.close()
+                open.cancel()
+                deliver.run()
+                withTimeout(1_000) { open.join() }
+                assertTrue(open.isCancelled)
+                assertDirectoryEmpty(root.root.toPath())
+            } finally {
+                open.cancel()
+                handoff.close()
+                handoff.tryReceive().getOrNull()?.run()
+            }
         }
 
     private suspend fun assertFailure(
@@ -247,18 +338,25 @@ class SavedHostSshTest {
         assertFalse(failure.toString().contains(MARKER))
     }
 
+    private fun assertDirectoryEmpty(directory: Path) {
+        assertEquals(0L, Files.list(directory).use { it.count() })
+    }
+
+    private fun localResolver() = HostResolver { listOf(loopback) }
+
     private fun profile(
-        host: String = "example.org",
+        host: String = "Saved-HOST.invalid",
+        port: Int = 2222,
         user: String = "user",
         pin: ByteArray = hostKey,
         pem: ByteArray = clientKey.privateKeyPem(),
-    ) = HostProfile(host, 2222, user, pin, pem)
+    ) = HostProfile(host, port, user, pin, pem)
 
     private fun loadWithPinnedJsch(
         file: Path,
         secret: ByteArray,
     ): String {
-        // The pinned Android SDK's JSch dependency is runtime-only on the app classpath.
+        // JSch is runtime-only on the app classpath.
         val type = Class.forName("com.jcraft.jsch.JSch")
         val jsch = type.getConstructor().newInstance()
         try {
@@ -293,6 +391,7 @@ class SavedHostSshTest {
     }
 
     private companion object {
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         val clientKey by lazy { SshKey.generate() }
         val hostKey =
             ByteBuffer

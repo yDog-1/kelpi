@@ -1,8 +1,7 @@
 package jp.ydog.kelpi.hoststorage
 
+import jp.ydog.herdr.kt.transport.ssh.SshCredentials
 import jp.ydog.kelpi.keys.SshKey
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import org.bouncycastle.asn1.DERNull
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
@@ -11,6 +10,7 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.pkcs.PKCS8EncryptedPrivateKeyInfoBuilder
 import org.bouncycastle.pkcs.jcajce.JcePKCSPBEOutputEncryptorBuilder
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -21,21 +21,21 @@ import java.util.Base64
 import java.util.UUID
 
 internal class EncryptedSshKey private constructor(
-    val path: Path,
-    private val secret: ByteArray,
-    caller: Job,
+    private val path: Path,
+    secret: ByteArray,
+    private val checkActive: () -> Unit,
 ) : AutoCloseable {
-    private var caller: Job? = caller
+    private var secret: ByteArray? = secret
 
-    fun passphrase(): ByteArray {
-        checkNotNull(caller).ensureActive()
-        return secret
+    private fun passphrase(): ByteArray {
+        checkActive()
+        return checkNotNull(secret)
     }
 
     override fun close() {
-        caller = null
-        secret.fill(0)
-        Files.deleteIfExists(path)
+        secret?.fill(0)
+        secret = null
+        deleteCiphertext(path)
     }
 
     companion object {
@@ -44,8 +44,30 @@ internal class EncryptedSshKey private constructor(
         private val sweptDirectories = mutableSetOf<Path>()
         private val artifactName = Regex("key-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pem")
 
+        fun withKeyFiles(
+            directory: Path,
+            privatePem: () -> ByteArray,
+            checkActive: () -> Unit,
+            load: (SshCredentials.KeyFiles) -> Unit,
+        ) {
+            checkActive()
+            prepare(directory)
+            checkActive()
+            val pem = privatePem()
+            val key =
+                try {
+                    stage(directory, pem, checkActive)
+                } finally {
+                    pem.fill(0)
+                }
+            key.use {
+                checkActive()
+                load(SshCredentials.KeyFiles(listOf(it.path), it::passphrase))
+            }
+        }
+
         // HostProfileStore and the app use one process. Sweep before any open can create a file in this directory.
-        fun prepare(directory: Path) =
+        private fun prepare(directory: Path) =
             synchronized(sweptDirectories) {
                 if (directory !in sweptDirectories) {
                     Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
@@ -61,11 +83,12 @@ internal class EncryptedSshKey private constructor(
                 }
             }
 
-        fun stage(
+        private fun stage(
             directory: Path,
             privatePem: ByteArray,
-            caller: Job,
+            checkActive: () -> Unit,
         ): EncryptedSshKey {
+            checkActive()
             val der = SshKey.parsePrivatePem(privatePem).encoded
             val seed = ByteArray(32)
             val passphrase = CharArray(seed.size * 2)
@@ -89,7 +112,7 @@ internal class EncryptedSshKey private constructor(
                         .setRandom(random)
                         .build(passphrase)
                 val encrypted = PKCS8EncryptedPrivateKeyInfoBuilder(PrivateKeyInfo.getInstance(der)).build(encryptor).encoded
-                caller.ensureActive()
+                checkActive()
                 Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
                 created = true
                 Files.newOutputStream(file, WRITE, NOFOLLOW_LINKS).use { output ->
@@ -97,15 +120,24 @@ internal class EncryptedSshKey private constructor(
                     output.write(Base64.getMimeEncoder(64, byteArrayOf(10)).encode(encrypted))
                     output.write("\n-----END ENCRYPTED PRIVATE KEY-----\n".toByteArray(Charsets.US_ASCII))
                 }
-                return EncryptedSshKey(file, secret, caller).also { leased = true }
+                return EncryptedSshKey(file, secret, checkActive).also { leased = true }
             } finally {
                 der.fill(0)
                 seed.fill(0)
                 passphrase.fill('\u0000')
                 if (!leased) {
                     secret.fill(0)
-                    if (created) Files.deleteIfExists(file)
+                    if (created) deleteCiphertext(file)
                 }
+            }
+        }
+
+        private fun deleteCiphertext(file: Path) {
+            try {
+                Files.deleteIfExists(file)
+            } catch (_: IOException) {
+                // The passphrase is gone. Leave residual ciphertext for the next process sweep.
+            } catch (_: SecurityException) {
             }
         }
     }
