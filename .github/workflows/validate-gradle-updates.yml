@@ -42,7 +42,17 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f -print | sort -V | tail -n 1)"
           test -x "$sdkmanager_bin"
-          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1"
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]]; then
+            ndk_zip="$RUNNER_TEMP/android-ndk-r28c-linux.zip"
+            curl --retry 3 --location --fail --silent --show-error --connect-timeout 15 --max-time 300 https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$ndk_zip"
+            printf '%s  %s\n' a7b54a5de87fecd125a17d54f73c446199e72a64 "$ndk_zip" | sha1sum --check
+            unzip -q "$ndk_zip" -d "$RUNNER_TEMP"
+            mkdir -p "$ANDROID_HOME/ndk"
+            test ! -e "$ANDROID_HOME/ndk/28.2.13676358"
+            mv "$RUNNER_TEMP/android-ndk-r28c" "$ANDROID_HOME/ndk/28.2.13676358"
+            rm -- "$ndk_zip"
+          fi
           git clone --no-checkout https://github.com/yDog-1/herdr-kt.git "$RUNNER_TEMP/herdr-kt"
           git clone --no-checkout https://github.com/connectbot/termlib.git "$RUNNER_TEMP/termlib"
           cache_dist() {
