@@ -1,13 +1,14 @@
 package jp.ydog.kelpi.keys
 
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.math.BigInteger
-import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.RSAPrivateCrtKey
-import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 
 /** In-memory RSA credentials. Private material is never included in diagnostic strings. */
@@ -24,6 +25,7 @@ class SshKey private constructor(
         private const val MAX_PEM_BYTES = 16384
         private const val HEADER = "-----BEGIN PRIVATE KEY-----"
         private const val FOOTER = "-----END PRIVATE KEY-----"
+        private val pkcs8Provider by lazy { BouncyCastleProvider() }
 
         /** Generates an RSA 3072 key in unencrypted PKCS#8 PEM format. */
         fun generate(): SshKey {
@@ -41,28 +43,72 @@ class SshKey private constructor(
          * @throws IllegalArgumentException if the input is too large, malformed, or not a valid RSA key.
          */
         fun import(input: InputStream): SshKey {
-            val bytes = ByteArrayOutputStream()
-            val buffer = ByteArray(1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                require(bytes.size() + count <= MAX_PEM_BYTES) { "Private key is too large" }
-                bytes.write(buffer, 0, count)
+            val pem = ByteArray(MAX_PEM_BYTES + 1)
+            try {
+                var size = 0
+                while (size < pem.size) {
+                    val count = input.read(pem, size, pem.size - size)
+                    if (count < 0) break
+                    size += count
+                }
+                return fromKey(parsePrivatePem(pem, size))
+            } finally {
+                pem.fill(0)
             }
-            val text = bytes.toString("US-ASCII").trim()
-            require(text.startsWith(HEADER) && text.endsWith(FOOTER)) { "Expected unencrypted PKCS#8 PEM" }
-            val body = text.substring(HEADER.length, text.length - FOOTER.length).filterNot { it in " \t\r\n" }
-            val der = Base64.getDecoder().decode(body)
+        }
+
+        internal fun parsePrivatePem(
+            pem: ByteArray,
+            size: Int = pem.size,
+        ): RSAPrivateCrtKey {
+            require(size <= MAX_PEM_BYTES) { "Private key is too large" }
+            var first = 0
+            var last = size
+            while (first < last && pem[first].isPemWhitespace()) first++
+            while (last > first && pem[last - 1].isPemWhitespace()) last--
+            val bodyStart = first + HEADER.length
+            val bodyEnd = last - FOOTER.length
+            require(bodyStart < bodyEnd && pem.matchesAt(HEADER, first) && pem.matchesAt(FOOTER, bodyEnd)) {
+                "Expected unencrypted PKCS#8 PEM"
+            }
+            val body = ByteArray(bodyEnd - bodyStart)
+            val der =
+                try {
+                    var length = 0
+                    for (index in bodyStart until bodyEnd) {
+                        if (!pem[index].isPemWhitespace()) body[length++] = pem[index]
+                    }
+                    val encoded = body.copyOf(length)
+                    try {
+                        Base64.getDecoder().decode(encoded)
+                    } catch (_: IllegalArgumentException) {
+                        throw IllegalArgumentException("Invalid private key encoding")
+                    } finally {
+                        encoded.fill(0)
+                    }
+                } finally {
+                    body.fill(0)
+                }
             val key =
                 try {
-                    KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(der)) as? RSAPrivateCrtKey
+                    // Android's default RSA factory can discard the CRT interface on a valid PKCS#8 key.
+                    JcaPEMKeyConverter().setProvider(pkcs8Provider).getPrivateKey(PrivateKeyInfo.getInstance(der)) as? RSAPrivateCrtKey
                 } catch (_: Exception) {
                     null
+                } finally {
+                    der.fill(0)
                 }
             requireNotNull(key) { "Invalid RSA private key" }
             validate(key)
-            return fromKey(key)
+            return key
         }
+
+        private fun Byte.isPemWhitespace(): Boolean = toInt() in 9..13 || toInt() == 32
+
+        private fun ByteArray.matchesAt(
+            marker: String,
+            offset: Int,
+        ): Boolean = marker.indices.all { this[offset + it].toInt() == marker[it].code }
 
         private fun validate(key: RSAPrivateCrtKey) {
             val p = key.primeP

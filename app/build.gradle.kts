@@ -1,4 +1,5 @@
 import com.android.build.api.variant.HostTestBuilder
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import java.security.MessageDigest
 import java.util.Properties
 
@@ -25,6 +26,9 @@ android {
         compose = true
     }
 
+    // All three Bouncy Castle JARs carry the same license.
+    packaging.resources.pickFirsts.add("META-INF/LICENSE.md")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -41,9 +45,19 @@ ktlint {
 
 val ktlintCli by configurations.creating
 
+val savedSshCryptoVersion = "1.87"
+// JAR SHA-256 values from https://repo.maven.apache.org/maven2/org/bouncycastle/.
+val savedSshCryptoDigests =
+    mapOf(
+        "bcpkix-jdk18on" to "a44be2660d72ed88673372b8cc2d53a25a5aaf27122fb803ed93f07147536aa1",
+        "bcprov-jdk18on" to "12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa",
+        "bcutil-jdk18on" to "af46dd381553fdc466cd0c18f8bf2144c7dbcb7337eee3e16cab15e96613ddf0",
+    )
+
 dependencies {
     ktlintCli("com.pinterest.ktlint:ktlint-cli:1.7.1")
     implementation("jp.ydog.herdr-kt:herdr-kt:0.1.0-SNAPSHOT")
+    implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
@@ -72,6 +86,28 @@ val formatKotlinSources =
     }
 tasks.named("ktlintCheck") { dependsOn(checkKotlinSources) }
 tasks.named("ktlintFormat") { dependsOn(formatKotlinSources) }
+
+val verifySavedSshCrypto =
+    tasks.register("verifySavedSshCrypto") {
+        doLast {
+            val jars =
+                configurations
+                    .getByName("debugRuntimeClasspath")
+                    .incoming
+                    .artifactView {
+                        componentFilter { it is ModuleComponentIdentifier && it.group == "org.bouncycastle" }
+                    }.artifacts.artifacts
+            check(jars.size == savedSshCryptoDigests.size) { "Unexpected saved SSH crypto artifacts" }
+            for (jar in jars) {
+                val id = jar.id.componentIdentifier as ModuleComponentIdentifier
+                val digest = MessageDigest.getInstance("SHA-256").digest(jar.file.readBytes()).joinToString("") { "%02x".format(it) }
+                check(id.version == savedSshCryptoVersion && digest == savedSshCryptoDigests[id.module]) {
+                    "Saved SSH crypto checksum mismatch for $id"
+                }
+            }
+        }
+    }
+tasks.named("preBuild") { dependsOn(verifySavedSshCrypto) }
 
 tasks.register("verifyAndroidArtifact") {
     doLast {

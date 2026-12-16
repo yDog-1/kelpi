@@ -1,9 +1,15 @@
 --- a/build.gradle.kts	2026-12-16 08:08:41.842945983 +0900
 +++ b/build.gradle.kts	2026-12-16 08:08:41.847970852 +0900
-@@ -21,0 +22,3 @@
-+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
-+    implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
-+    implementation("org.bouncycastle:bcutil-jdk18on:1.79")
+@@ -18,2 +18,5 @@
+     }
++
++    // The three Bouncy Castle JARs carry the same license.
++    packaging.resources.pickFirsts.add("META-INF/LICENSE.md")
+ }
+@@ -21,0 +25,3 @@
++    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
++    implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
++    implementation("org.bouncycastle:bcutil-jdk18on:1.87")
 --- a/src/main/java/jp/ydog/kelpi/a02/ProbeInstrumentation.kt	2026-12-16 08:08:41.843412309 +0900
 +++ b/src/main/java/jp/ydog/kelpi/a02/ProbeInstrumentation.kt	2026-12-16 08:08:54.465087147 +0900
 @@ -6,0 +7,14 @@

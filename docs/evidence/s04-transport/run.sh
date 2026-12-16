@@ -3,18 +3,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 core=$(command -v herdr-core)
 [ "$("$core" --version)" = 'hc 0.1.23' ]
-python3 - "$root/.herdr-maven" <<'PY'
-import hashlib, pathlib, sys
-r = pathlib.Path(sys.argv[1]); pin = r / '.kelpi-sdk-pin'
-assert r.is_dir() and not r.is_symlink() and pin.is_file() and not pin.is_symlink()
-h = hashlib.sha256()
-for p in sorted(r.rglob('*'), key=lambda x: x.relative_to(r).as_posix()):
-    assert not p.is_symlink()
-    if p.is_file() and p != pin:
-        h.update(p.relative_to(r).as_posix().encode() + b'\0' + p.read_bytes() + b'\0')
-assert pin.read_text().splitlines() == ['d1cf92ff2b9772fce7d30c1bd3422b0246be2e44', h.hexdigest()], 'SDK publication pin or digest mismatch'
-print('PASS published SDK pin and repository digest')
-PY
+"$root/scripts/publish-herdr-kt.sh" --check
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
 work=$(mktemp -d /tmp/kelpi-s04.XXXXXXXX)
 cleanup() {
