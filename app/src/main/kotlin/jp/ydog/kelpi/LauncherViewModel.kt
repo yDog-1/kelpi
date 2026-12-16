@@ -7,7 +7,12 @@ import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupInput
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -15,9 +20,14 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 internal class LauncherViewModel(
-    context: Context,
-) : ViewModel() {
-    private val owner = SavedHostOwner.get(context.applicationContext)
+    private val owner: SavedHostOwner,
+    scope: CoroutineScope,
+) : ViewModel(scope) {
+    constructor(context: Context) : this(
+        SavedHostOwner.get(context.applicationContext),
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    )
+
     private val mutableState = MutableStateFlow(LauncherState())
     val state = mutableState.asStateFlow()
     private var observation: Job? = null
@@ -28,15 +38,27 @@ internal class LauncherViewModel(
     }
 
     private suspend fun reload() {
+        currentCoroutineContext().ensureActive()
+        observation?.cancel()
+        submit = null
         try {
             val id = owner.load()
             val pending = owner.pendingRemovalId()
             val profile = if (id != null) owner.profileSummary() else null
-            submit = if (id == null && pending == null) owner.setup() else null
-            observation?.cancel()
+            val save = if (id == null && pending == null) owner.setup() else null
             val access = if (id != null) owner.observe(id) else null
             val initial = access?.first()
-            mutableState.value = LauncherState(loading = false, id = id, pendingRemoval = pending, profile = profile, access = initial)
+            currentCoroutineContext().ensureActive()
+            submit = save
+            mutableState.value =
+                LauncherState(
+                    loading = false,
+                    id = id,
+                    pendingRemoval = pending,
+                    profile = profile,
+                    access = initial,
+                    error = if (pending != null) REMOVAL_INCOMPLETE else null,
+                )
             if (access != null) {
                 observation =
                     viewModelScope.launch {
@@ -47,18 +69,12 @@ internal class LauncherViewModel(
             throw cancelled
         } catch (_: Exception) {
             val pending = owner.pendingRemovalId()
+            currentCoroutineContext().ensureActive()
             mutableState.value =
                 LauncherState(
                     loading = false,
                     pendingRemoval = pending,
-                    error =
-                        if (pending ==
-                            null
-                        ) {
-                            "Could not load the saved host. Retry."
-                        } else {
-                            "Removal incomplete. Retry removal of this host."
-                        },
+                    error = if (pending == null) "Could not load the saved host. Retry." else REMOVAL_INCOMPLETE,
                 )
         }
     }
@@ -70,9 +86,11 @@ internal class LauncherViewModel(
     }
 
     fun save(input: SetupInput) {
+        val current = state.value
+        if (current.loading || current.busy) return
         val save = submit ?: return
         submit = null
-        mutableState.value = state.value.copy(busy = true, error = null)
+        mutableState.value = current.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
                 val id = save(input)
@@ -90,12 +108,14 @@ internal class LauncherViewModel(
     fun connect() {
         val current = state.value
         val id = current.id ?: return
-        if (current.pendingRemoval != null || current.busy) return
+        if (current.loading || current.busy || current.pendingRemoval != null) return
         viewModelScope.launch { owner.connect(id) }
     }
 
     fun retryTrust() {
-        val id = state.value.id ?: return
+        val current = state.value
+        val id = current.id ?: return
+        if (current.loading || current.busy || current.pendingRemoval != null) return
         viewModelScope.launch { owner.retryTrust(id) }
     }
 
@@ -104,47 +124,31 @@ internal class LauncherViewModel(
         viewModelScope.launch { owner.disconnect(id) }
     }
 
-    fun remove() {
-        val id = state.value.id ?: return
-        if (state.value.busy) return
-        mutableState.value = state.value.copy(busy = true, error = null)
+    fun remove() = removeHost(state.value.id, owner::removeConfirmed)
+
+    fun retryRemoval() = removeHost(state.value.pendingRemoval, owner::retryPendingRemoval)
+
+    private fun removeHost(
+        id: UUID?,
+        action: suspend (UUID) -> Boolean,
+    ) {
+        val current = state.value
+        if (id == null || current.loading || current.busy) return
+        mutableState.value = current.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
-                if (owner.removeConfirmed(id)) reload() else removalFailed(id)
+                action(id)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                removalFailed(id)
+                // The owner records genuine pending cleanup. Reload even if the action was stale.
             }
+            reload()
         }
-    }
-
-    fun retryRemoval() {
-        if (state.value.pendingRemoval == null || state.value.busy) return
-        mutableState.value = state.value.copy(busy = true, error = null)
-        viewModelScope.launch {
-            try {
-                if (owner.retryPendingRemoval()) reload() else removalFailed(state.value.pendingRemoval)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                removalFailed(state.value.pendingRemoval)
-            }
-        }
-    }
-
-    private fun removalFailed(id: UUID?) {
-        observation?.cancel()
-        mutableState.value =
-            state.value.copy(
-                busy = false,
-                id = null,
-                pendingRemoval = id,
-                access = null,
-                error = "Removal incomplete. Retry removal of this host.",
-            )
     }
 }
+
+private const val REMOVAL_INCOMPLETE = "Removal incomplete. Retry removal of this host."
 
 internal data class LauncherState(
     val loading: Boolean = true,

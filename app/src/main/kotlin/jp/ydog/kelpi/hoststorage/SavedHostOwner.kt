@@ -202,19 +202,22 @@ internal class SavedHostOwner(
     suspend fun pendingRemovalId(): UUID? = gate.withLock { (slot as? Slot.PendingRemoval)?.id }
 
     /** Invoke outside the registered consumers. */
-    suspend fun removeConfirmed(id: UUID): Boolean = remove(id)
+    suspend fun removeConfirmed(id: UUID): Boolean = remove(id, pendingOnly = false)
 
-    /** Retry the same removal without admitting the old slot. Call [load] after a successful retry. */
-    suspend fun retryPendingRemoval(): Boolean = remove(null)
+    /** Retry pending cleanup, optionally requiring the displayed host ID. Call [load] after success. */
+    suspend fun retryPendingRemoval(expectedId: UUID? = null): Boolean = remove(expectedId, pendingOnly = true)
 
-    private suspend fun remove(expectedId: UUID?): Boolean {
+    private suspend fun remove(
+        expectedId: UUID?,
+        pendingOnly: Boolean,
+    ): Boolean {
         val (id, draining) =
             gate.withLock {
                 val current = slot
                 val claim =
                     when (current) {
                         is Slot.Saved -> {
-                            if (current.id != expectedId) return false
+                            if (pendingOnly || current.id != expectedId) return false
                             current.foreground.revoke()
                             current.id to current
                         }

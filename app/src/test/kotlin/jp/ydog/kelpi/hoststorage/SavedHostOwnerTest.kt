@@ -259,6 +259,19 @@ class SavedHostOwnerTest {
         }
 
     @Test
+    fun `keyed retry cannot remove a saved host even with a matching ID`() =
+        ownerTest {
+            val owner = owner()
+            val (id) = create(owner)
+
+            assertFalse(owner.retryPendingRemoval(id))
+
+            assertEquals(id, owner.load())
+            assertEquals(listOf(id), profiles.ids())
+            assertTrue(profiles.pendingRemovalIds().isEmpty())
+        }
+
+    @Test
     fun `failed or ambiguous save requires a reload and cannot overwrite or reuse an attempted ID`() =
         ownerTest {
             val attempted = mutableListOf<UUID>()
