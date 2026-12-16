@@ -18,7 +18,7 @@ jobs:
         id: bundle
         run: |
           git fetch --no-tags origin refs/heads/main
-          test "$(git rev-parse FETCH_HEAD)" = ea7d8c264415514fe68380ad43f0031638c63a19
+          test "$(git rev-parse FETCH_HEAD)" = 4260fc85fec9995836289c29bbeb49f8342e9f49
           git checkout --detach FETCH_HEAD
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
@@ -69,9 +69,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pr: 76, revision: f6df22178fafef8d43ad9d5315ac4cc06bea87d4, mode: strict}
-          - {pr: 75, revision: fc8fd2d445905842ed874acd953a43bb502699b8, mode: refresh}
-          - {pr: 0, revision: ea7d8c264415514fe68380ad43f0031638c63a19, mode: baseline}
+          - {pr: 75, revision: 5db735f93e36f8909576298e2047eab6c92148d8, mode: strict}
+          - {pr: 0, revision: 4260fc85fec9995836289c29bbeb49f8342e9f49, mode: baseline}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,22 +78,16 @@ jobs:
       - name: Check exact candidate
         env:
           PR: ${{ matrix.pr }}
-          MODE: ${{ matrix.mode }}
           REVISION: ${{ matrix.revision }}
         run: |
           git fetch --no-tags origin refs/heads/main
-          test "$(git rev-parse FETCH_HEAD)" = ea7d8c264415514fe68380ad43f0031638c63a19
+          test "$(git rev-parse FETCH_HEAD)" = 4260fc85fec9995836289c29bbeb49f8342e9f49
           git checkout --detach FETCH_HEAD
           if [[ "$PR" != 0 ]]; then
             git fetch --no-tags origin "refs/pull/$PR/head"
             test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
-            if [[ "$MODE" == strict ]]; then
-              git checkout --detach "$REVISION"
-              git merge-base --is-ancestor ea7d8c264415514fe68380ad43f0031638c63a19 HEAD
-            else
-              git show "$REVISION" --format= -- app/build.gradle.kts | git apply --index --3way
-              sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
-            fi
+            git checkout --detach "$REVISION"
+            git merge-base --is-ancestor 4260fc85fec9995836289c29bbeb49f8342e9f49 HEAD
           fi
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -143,24 +136,6 @@ jobs:
             scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads
             scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
           fi
-      - name: Resolve ordinary and terminal dependency graphs
-        if: matrix.mode == 'refresh'
-        env:
-          PR: ${{ matrix.pr }}
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          if [[ "$PR" == 76 ]]; then
-            ./gradlew --no-daemon :app:formatKotlinSources --write-locks
-          fi
-          ./gradlew --no-daemon -PkelpiFixture=true dependencies :app:dependencies :app:assembleFixture --write-locks
-          ./gradlew --no-daemon -PkelpiTerminal=true dependencies :app:dependencies :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:assembleTerminal :app:testTerminalUnitTest ktlintCheck --write-locks
-          ./gradlew --no-daemon -PkelpiProductionTerminal=true -PkelpiTerminal=true -PkelpiS05=true -PkelpiS06=true :app:dependencies :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:assembleTerminal :app:testTerminalUnitTest :app:assembleS05 :app:assembleS06 --write-locks
-          git diff HEAD --check
-          git diff HEAD -- app/src app/build.gradle.kts build.gradle.kts buildscript-gradle.lockfile gradle.lockfile app/gradle.lockfile app/gradle-production-terminal.lockfile > "$RUNNER_TEMP/dependency-locks.patch"
-          echo 'BEGIN_LOCK_PATCH_GZIP_BASE64'
-          gzip -c "$RUNNER_TEMP/dependency-locks.patch" | base64
-          echo 'END_LOCK_PATCH_GZIP_BASE64'
       - name: Build and test with the locks
         if: matrix.mode != 'baseline'
         env:
