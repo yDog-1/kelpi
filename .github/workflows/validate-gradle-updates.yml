@@ -5,45 +5,21 @@ on:
 permissions:
   contents: read
 jobs:
-  validate:
+  sdk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {pr: 74, revision: e2b3c21d3fb34fb6e5b3e3f971f784337b6d1768, mode: strict}
-          - {pr: 76, revision: 708d0dee6fe54898131c337285f27f5f16eab36e, mode: strict}
-          - {pr: 75, revision: 394fda55be032457bf355f7a0daaa1bcb367cf5f, mode: refresh}
-          - {pr: 0, revision: e71b50b22a7727408d5ca5a9a233e6d6139fde4b, mode: baseline}
+    timeout-minutes: 25
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check exact candidate
-        env:
-          PR: ${{ matrix.pr }}
-          MODE: ${{ matrix.mode }}
-          REVISION: ${{ matrix.revision }}
+      - name: Build and package the unchanged pinned SDK
+        id: bundle
         run: |
           git fetch --no-tags origin refs/heads/main
-          test "$(git rev-parse FETCH_HEAD)" = e71b50b22a7727408d5ca5a9a233e6d6139fde4b
+          test "$(git rev-parse FETCH_HEAD)" = ea7d8c264415514fe68380ad43f0031638c63a19
           git checkout --detach FETCH_HEAD
-          if [[ "$PR" != 0 ]]; then
-            git fetch --no-tags origin "refs/pull/$PR/head"
-            test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
-            if [[ "$MODE" == strict ]]; then
-              git checkout --detach "$REVISION"
-              git merge-base --is-ancestor e71b50b22a7727408d5ca5a9a233e6d6139fde4b HEAD
-            else
-              git show "$REVISION" --format= -- app/build.gradle.kts | git apply --index --3way
-              sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
-            fi
-          fi
-      - name: Set up pinned app dependencies
-        env:
-          MODE: ${{ matrix.mode }}
-        run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           export JDK21="$JAVA_HOME_21_X64"
@@ -62,8 +38,97 @@ jobs:
             mv "$RUNNER_TEMP/android-ndk-r28c" "$ANDROID_HOME/ndk/28.2.13676358"
             rm -- "$ndk_zip"
           fi
+          cache_dist() {
+            local version="$1" key="$2" digest="$3" dir
+            dir="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/gradle-$version-bin/$key"
+            mkdir -p "$dir"
+            curl --retry 3 --location --fail --silent --show-error --connect-timeout 15 --max-time 180 "https://services.gradle.org/distributions/gradle-$version-bin.zip" -o "$dir/gradle-$version-bin.zip"
+            printf '%s  %s\n' "$digest" "$dir/gradle-$version-bin.zip" | sha256sum --check
+          }
+          cache_dist 9.5.1 iq79hdu3mqx29lgffhp8bfmx bafc141b619ad6350fd975fc903156dd5c151998cc8b058e8c1044ab5f7b031f
           git clone --no-checkout https://github.com/yDog-1/herdr-kt.git "$RUNNER_TEMP/herdr-kt"
-          git clone --no-checkout https://github.com/connectbot/termlib.git "$RUNNER_TEMP/termlib"
+          for attempt in 1 2 3 4 5; do
+            if scripts/publish-herdr-kt.sh "$RUNNER_TEMP/herdr-kt"; then break; fi
+            test "$attempt" -lt 5
+            sleep $((attempt * 10))
+          done
+          scripts/publish-herdr-kt.sh --check
+          tar -cf "$RUNNER_TEMP/pinned-kelpi-sdk.tar" .herdr-maven
+          sha256sum "$RUNNER_TEMP/pinned-kelpi-sdk.tar" | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: pinned-kelpi-sdk
+          path: ${{ runner.temp }}/pinned-kelpi-sdk.tar
+          retention-days: 1
+          if-no-files-found: error
+  validate:
+    needs: sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {pr: 76, revision: f6df22178fafef8d43ad9d5315ac4cc06bea87d4, mode: strict}
+          - {pr: 75, revision: fc8fd2d445905842ed874acd953a43bb502699b8, mode: refresh}
+          - {pr: 0, revision: ea7d8c264415514fe68380ad43f0031638c63a19, mode: baseline}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check exact candidate
+        env:
+          PR: ${{ matrix.pr }}
+          MODE: ${{ matrix.mode }}
+          REVISION: ${{ matrix.revision }}
+        run: |
+          git fetch --no-tags origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = ea7d8c264415514fe68380ad43f0031638c63a19
+          git checkout --detach FETCH_HEAD
+          if [[ "$PR" != 0 ]]; then
+            git fetch --no-tags origin "refs/pull/$PR/head"
+            test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
+            if [[ "$MODE" == strict ]]; then
+              git checkout --detach "$REVISION"
+              git merge-base --is-ancestor ea7d8c264415514fe68380ad43f0031638c63a19 HEAD
+            else
+              git show "$REVISION" --format= -- app/build.gradle.kts | git apply --index --3way
+              sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
+            fi
+          fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: pinned-kelpi-sdk
+          path: ${{ runner.temp }}/bootstrap-sdk
+      - name: Verify the same-run SDK and set up pinned app dependencies
+        env:
+          MODE: ${{ matrix.mode }}
+          SDK_DIGEST: ${{ needs.sdk.outputs.digest }}
+        run: |
+          [[ "$SDK_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          sdk_bundle="$RUNNER_TEMP/bootstrap-sdk/pinned-kelpi-sdk.tar"
+          printf '%s  %s\n' "$SDK_DIGEST" "$sdk_bundle" | sha256sum --check
+          test ! -e .herdr-maven
+          tar -xf "$sdk_bundle"
+          scripts/publish-herdr-kt.sh --check
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export JDK21="$JAVA_HOME_21_X64"
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f -print | sort -V | tail -n 1)"
+          test -x "$sdkmanager_bin"
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1"
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]]; then
+            ndk_zip="$RUNNER_TEMP/android-ndk-r28c-linux.zip"
+            curl --retry 3 --location --fail --silent --show-error --connect-timeout 15 --max-time 300 https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$ndk_zip"
+            printf '%s  %s\n' a7b54a5de87fecd125a17d54f73c446199e72a64 "$ndk_zip" | sha1sum --check
+            unzip -q "$ndk_zip" -d "$RUNNER_TEMP"
+            mkdir -p "$ANDROID_HOME/ndk"
+            test ! -e "$ANDROID_HOME/ndk/28.2.13676358"
+            mv "$RUNNER_TEMP/android-ndk-r28c" "$ANDROID_HOME/ndk/28.2.13676358"
+            rm -- "$ndk_zip"
+          fi
           cache_dist() {
             local version="$1" key="$2" digest="$3" dir
             dir="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/gradle-$version-bin/$key"
@@ -73,12 +138,8 @@ jobs:
           }
           cache_dist 9.6.1 4ticwg1pgcbps2hj28r8so764 9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14
           cache_dist 9.5.1 iq79hdu3mqx29lgffhp8bfmx bafc141b619ad6350fd975fc903156dd5c151998cc8b058e8c1044ab5f7b031f
-          for attempt in 1 2 3; do
-            if scripts/publish-herdr-kt.sh "$RUNNER_TEMP/herdr-kt"; then break; fi
-            test "$attempt" -lt 3
-            sleep 5
-          done
           if [[ "$MODE" != baseline ]]; then
+            git clone --no-checkout https://github.com/connectbot/termlib.git "$RUNNER_TEMP/termlib"
             scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads
             scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
           fi
