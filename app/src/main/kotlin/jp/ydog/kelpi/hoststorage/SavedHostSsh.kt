@@ -105,18 +105,24 @@ internal class SavedHostSsh(
             currentCoroutineContext().ensureActive()
             val reason =
                 when (failure) {
-                    is SshTransportException.OpenTimeout -> SavedHostOpenException.Reason.OPEN_TIMEOUT
-                    is SshTransportException.HostKeyRejected ->
+                    is SshTransportException.OpenTimeout -> {
+                        SavedHostOpenException.Reason.OPEN_TIMEOUT
+                    }
+
+                    is SshTransportException.HostKeyRejected -> {
                         when (failure.reason) {
                             SshTransportException.HostKeyRejected.Reason.CHANGED -> SavedHostOpenException.Reason.HOST_KEY_CHANGED
                             SshTransportException.HostKeyRejected.Reason.UNKNOWN -> SavedHostOpenException.Reason.HOST_KEY_UNKNOWN
                         }
-                    else ->
+                    }
+
+                    else -> {
                         when {
                             credentialFailed.get() -> SavedHostOpenException.Reason.CREDENTIAL_UNAVAILABLE
                             failure is SshTransportException.AuthenticationFailed -> SavedHostOpenException.Reason.AUTHENTICATION_FAILED
                             else -> SavedHostOpenException.Reason.CONNECTION_FAILED
                         }
+                    }
                 }
             throw SavedHostOpenException(reason)
         }

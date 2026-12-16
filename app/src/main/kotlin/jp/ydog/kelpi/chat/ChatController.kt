@@ -95,9 +95,18 @@ internal class ChatController(
                         clearDraft(attempt)
                         Phase.Awaiting
                     }
-                    SendOutcome.Unknown -> Phase.Unknown
-                    SendOutcome.Stale -> Phase.Rejected(null)
-                    is SendOutcome.Rejected -> Phase.Rejected(outcome.reason)
+
+                    SendOutcome.Unknown -> {
+                        Phase.Unknown
+                    }
+
+                    SendOutcome.Stale -> {
+                        Phase.Rejected(null)
+                    }
+
+                    is SendOutcome.Rejected -> {
+                        Phase.Rejected(outcome.reason)
+                    }
                 }
             local.value = local.value.copy(attempt = attempt.copy(phase = phase))
         }
@@ -212,10 +221,17 @@ internal fun phaseFor(
     if (attempt.phase == Phase.Sending || attempt.phase is Phase.Rejected) return attempt.phase
     if (run == null || !run.matches(attempt)) return attempt.phase
     return when (run) {
-        is ChatRun.Receiving -> Phase.Receiving(run.text.value)
-        is ChatRun.Settled -> Phase.Settled(run.text.value, run.completeness)
-        is ChatRun.Interrupted ->
+        is ChatRun.Receiving -> {
+            Phase.Receiving(run.text.value)
+        }
+
+        is ChatRun.Settled -> {
+            Phase.Settled(run.text.value, run.completeness)
+        }
+
+        is ChatRun.Interrupted -> {
             if (attempt.phase == Phase.Unknown && run.text.value.isEmpty()) Phase.Unknown else Phase.Interrupted(run.text.value)
+        }
     }
 }
 

@@ -68,8 +68,14 @@ class TerminalAttachment internal constructor(
                 while (true) {
                     if (lock.withLock { !active }) return
                     when (val event = stream.receive()) {
-                        is ChannelEvent.Data -> lock.withLock { if (active) engine.output(event.bytes) }
-                        is ChannelEvent.Resize -> lock.withLock { if (active) engine.remoteResize(event.cols, event.rows) }
+                        is ChannelEvent.Data -> {
+                            lock.withLock { if (active) engine.output(event.bytes) }
+                        }
+
+                        is ChannelEvent.Resize -> {
+                            lock.withLock { if (active) engine.remoteResize(event.cols, event.rows) }
+                        }
+
                         is ChannelEvent.Closed -> {
                             lock.withLock { active = false }
                             return
