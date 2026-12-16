@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+p=jp.ydog.kelpi
+apk=$1
+guard=$2
+a=(adb -H 127.0.0.1 -P "$K02_ADB_SERVER_PORT" -s "$ANDROID_SERIAL")
+shadb() { "${a[@]}" shell "$@"; }
+bm() { "$guard" >&2 || return 91; shadb bmgr "$@"; }
+phase() { printf '\n== %s ==\n' "$*"; }
+line() { printf '%s\n' "$1"; }
+phase transport-ready
+enabled=$(bm enabled)
+line "$enabled"
+grep -Fxq 'Backup Manager currently enabled' <<< "$enabled"
+sets=$(bm list sets)
+line "$sets"
+token=$(python3 -c 'import re,sys
+m=re.fullmatch(r"\s*([0-9a-fA-F]+)\s*:\s*Local disk image\s*",sys.stdin.read()); assert m, "Expected exactly one LocalTransport restore set"; print(m.group(1))' <<< "$sets")
+auto=$(bm autorestore false)
+line "$auto"
+grep -Fxq 'Auto restore is now disabled for user 0' <<< "$auto"
+phase install-and-confirm-runtime-flags
+"$guard"
+[[ -z $(shadb pm list packages "$p") ]]
+"${a[@]}" install "$apk"
+[[ $(shadb pm list packages "$p") == "package:$p" ]]
+shadb dumpsys package "$p" > "$PWD/package-before.txt"
+python3 - "$PWD/package-before.txt" <<'PY'
+import re,sys
+s=open(sys.argv[1]).read()
+assert re.search(r'^\s*Package \[jp\.ydog\.kelpi\]',s,re.M)
+flags=re.findall(r'^\s*(?:pkgFlags|flags)=\[([^\]]*)\]',s,re.M)
+assert flags and any('DEBUGGABLE' in f.split() for f in flags), flags
+assert all('ALLOW_BACKUP' not in f.split() for f in flags), flags
+print('Package manager flags (DEBUGGABLE present, ALLOW_BACKUP absent):', flags)
+PY
+nonce=$(python3 -c 'import secrets; print("k02-nonsecret-"+secrets.token_hex(16))')
+phase seed-and-read-back
+shadb "run-as $p sh -c 'mkdir -p files && printf %s $nonce > files/k02-localtransport-canary'"
+before=$(shadb "run-as $p cat files/k02-localtransport-canary")
+[[ $before == "$nonce" ]]
+line "Seeded and read back $before"
+phase request-package-backup
+"$guard"
+backup=$(shadb bmgr backupnow "$p" 2>&1) && backup_rc=0 || backup_rc=$?
+line "$backup"
+line "Backup command exit=$backup_rc"
+phase uninstall-reinstall-and-confirm-absence
+"$guard"
+[[ $("${a[@]}" uninstall "$p") == Success ]]
+"${a[@]}" install "$apk"
+[[ $(shadb pm list packages "$p") == "package:$p" ]]
+absent() {
+    local status
+    status=$(shadb "run-as $p sh -c 'if [ -e files/k02-localtransport-canary ] || [ -L files/k02-localtransport-canary ]; then printf PRESENT; else printf ABSENT; fi'")
+    line "$status"
+    [[ $status == ABSENT ]]
+}
+absent
+phase request-explicit-package-restore
+"$guard"
+restore=$(shadb bmgr restore "$token" "$p" 2>&1) && restore_rc=0 || restore_rc=$?
+line "$restore"
+line "Restore command exit=$restore_rc"
+phase inspect-post-restore
+absent
+"$guard"
+[[ $("${a[@]}" uninstall "$p") == Success ]]
+[[ -z $(shadb pm list packages "$p") ]]
+line 'Production debug package cleanup succeeded'
