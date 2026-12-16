@@ -32,10 +32,8 @@ import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.chat.ChatScreen
+import jp.ydog.kelpi.persistence.AppDraftOwners
 import jp.ydog.kelpi.persistence.DraftController
-import jp.ydog.kelpi.persistence.DraftKey
-import jp.ydog.kelpi.persistence.DraftPersistence
-import jp.ydog.kelpi.persistence.DraftStore
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.persistence.draftIoDispatcher
@@ -106,22 +104,8 @@ fun DevelopmentConnection(
                 }
                 val controller =
                     remember(current.client, current.draftProfileId) {
-                        val persistence =
-                            current.draftProfileId?.let { host ->
-                                object : DraftPersistence {
-                                    override fun read(session: PiSessionId): String? =
-                                        DraftStore(context).use { it.draft(DraftKey(host, session)) }
-
-                                    override fun write(
-                                        session: PiSessionId,
-                                        text: String,
-                                    ) = DraftStore(context).use { it.saveDraft(DraftKey(host, session), text) }
-
-                                    override fun clear(session: PiSessionId) =
-                                        DraftStore(context).use { it.clearDraft(DraftKey(host, session)) }
-                                }
-                            } ?: InMemoryDraftPersistence()
-                        DraftController(persistence, uiScope, draftIoDispatcher)
+                        current.draftProfileId?.let { AppDraftOwners.get(context).forHost(it) }
+                            ?: DraftController(InMemoryDraftPersistence(), uiScope, draftIoDispatcher)
                     }
                 if (current.draftProfileId == null) Text(stringResource(R.string.draft_memory_only))
                 LiveFixture(current.core, current.client, label, current.scope, controller)

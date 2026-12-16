@@ -228,6 +228,19 @@ internal fun ChatScreen(
                     Text(stringResource(R.string.draft_storage_failed))
                     TextButton(onClick = { controller.retry(chat.session) }) { Text(stringResource(R.string.draft_storage_retry)) }
                 }
+                if (controller.persistent && draftState != null && !draftState.loading && draftState.error == null) {
+                    Text(
+                        stringResource(
+                            if (draftState.savedRevision ==
+                                draftState.revision
+                            ) {
+                                R.string.draft_saved
+                            } else {
+                                R.string.draft_saving
+                            },
+                        ),
+                    )
+                }
                 OutlinedTextField(
                     value = draft,
                     enabled = draftState != null && !draftState.loading && draftState.error == null,
