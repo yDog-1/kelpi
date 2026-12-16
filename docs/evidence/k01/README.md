@@ -2,7 +2,7 @@
 
 The K01 API generates RSA 3072 keys and imports unencrypted PKCS#8 PEM RSA keys of 2048 to 8192 bits. Import reads at most 16 KiB. It returns an OpenSSH `authorized_keys` line and a copy of the unencrypted private PEM. OpenSSH private-key files, PKCS#1, encrypted keys, and password authentication are not supported. No storage or UI is included.
 
-The pinned herdr-kt `SshCredentials.KeyFiles` accepts OpenSSH and PKCS#8 PEM files, but exposes no key generation or import API. JCA supplies RSA generation and parsing. The package encodes the public RSA exponent and modulus in the SSH wire format and uses the standard Base64 encoder. This avoids a second cryptography provider. The transport still requires a file path, so K02 must decide how to provide a private file safely without a durable plaintext copy. The fixture uses temporary files and does not establish that K02 requirement.
+The pinned herdr-kt `SshCredentials.KeyFiles` accepts OpenSSH and PKCS#8 PEM files, but exposes no key generation or import API. The app uses JCA for RSA generation and an explicit Bouncy Castle 1.87 provider for PKCS#8 decoding. The decoder preserves the RSA CRT parameters that the app validates, even on API 26 where Android's default RSA factory does not expose them for a valid key. The package encodes the public RSA exponent and modulus in the SSH wire format and uses the standard Base64 encoder. The separate JVM probe uses the JVM's default RSA factory. The transport still requires a file path, so K02 must decide how to provide a private file safely without a durable plaintext copy. The fixture uses temporary files and does not establish that K02 requirement.
 
 ## Run the isolated host check
 

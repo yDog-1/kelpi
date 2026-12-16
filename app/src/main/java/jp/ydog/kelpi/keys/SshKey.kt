@@ -1,13 +1,14 @@
 package jp.ydog.kelpi.keys
 
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.math.BigInteger
-import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.RSAPrivateCrtKey
-import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 
 /** In-memory RSA credentials. Private material is never included in diagnostic strings. */
@@ -24,6 +25,7 @@ class SshKey private constructor(
         private const val MAX_PEM_BYTES = 16384
         private const val HEADER = "-----BEGIN PRIVATE KEY-----"
         private const val FOOTER = "-----END PRIVATE KEY-----"
+        private val pkcs8Provider by lazy { BouncyCastleProvider() }
 
         /** Generates an RSA 3072 key in unencrypted PKCS#8 PEM format. */
         fun generate(): SshKey {
@@ -89,7 +91,8 @@ class SshKey private constructor(
                 }
             val key =
                 try {
-                    KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(der)) as? RSAPrivateCrtKey
+                    // Android's default RSA factory can discard the CRT interface on a valid PKCS#8 key.
+                    JcaPEMKeyConverter().setProvider(pkcs8Provider).getPrivateKey(PrivateKeyInfo.getInstance(der)) as? RSAPrivateCrtKey
                 } catch (_: Exception) {
                     null
                 } finally {
