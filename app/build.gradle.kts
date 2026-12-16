@@ -62,7 +62,7 @@ dependencies {
     ktlintCli("com.pinterest.ktlint:ktlint-cli:1.7.1")
     implementation("jp.ydog.herdr-kt:herdr-kt:0.1.0-SNAPSHOT")
     implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.activity:activity-compose:1.11.0")
@@ -258,7 +258,7 @@ for ((localName, types) in listOf(
             add("${type}Implementation", "androidx.core:core-ktx:1.18.0")
             add("${type}Implementation", "androidx.compose.ui:ui-tooling-preview")
             add("${type}Implementation", "com.google.android.material:material:1.14.0")
-            add("${type}Implementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+            add("${type}Implementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
         }
     }
 }
