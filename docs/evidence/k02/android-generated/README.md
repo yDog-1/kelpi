@@ -29,13 +29,13 @@ If AAPT2 cannot execute on the host, use the override described in the encrypted
 
 ## Run
 
-The wrapper uses private ports 22268, 22270, and 22271. It refuses to start if they are occupied. The runner uses reverse port 32170 inside that private ADB server.
+The wrapper requires Linux `ss` with process information, `timeout`, and an ADB version that supports `--one-device` and `server nodaemon`. It uses private ports 22268, 22270, and 22271 and refuses to start if they are occupied or cannot be inspected. It waits for its own foreground ADB child to bind 127.0.0.1:22268 before starting the emulator or any ADB client. Run one wrapper at a time on these ports and use a separate scratch directory for each run. The runner uses reverse port 32170 inside the private ADB server.
 
 ```sh
 bash "$work/emulator-shell.sh" bash "$work/run.sh"
 ```
 
-Require exit status zero, `A02_TRUSTED_PASS`, instrumentation code `-1`, and the one forced command message. The runner starts and stops the fixture, removes its reverse mapping, and uninstalls the probe. The wrapper stops its emulator and private ADB server. If interrupted, check for remaining fixture and emulator processes before removing the private scratch directory.
+Require exit status zero, `A02_TRUSTED_PASS`, instrumentation code `-1`, and the one forced command message. The runner starts and stops the fixture, removes its reverse mapping, and uninstalls the probe. The wrapper terminates only its own emulator and ADB child processes, escalating to `KILL` after five seconds. It does not call `adb kill-server`. If interrupted, check for remaining fixture and emulator processes before removing the private scratch directory.
 
 ## API 26
 
