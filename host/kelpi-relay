@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import sys
+from threading import Thread
+
+
+COMMANDS = {
+    "kelpi-s05-core": "core",
+    "'kelpi-s05-core'": "core",
+    "kelpi-s05-pi": "pi",
+    "'kelpi-s05-pi'": "pi",
+}
+REQUEST_LIMIT = 64 * 1024
+RECORD_LIMIT = 6 * REQUEST_LIMIT + 4096
+
+
+class Unavailable(ValueError):
+    pass
+
+
+def absolute(path):
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise Unavailable()
+    return Path(path)
+
+
+def config(file):
+    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Unavailable()
+        data = json.loads(source.read(4096))
+    if not isinstance(data, dict) or data.keys() - {"core_socket", "pi"}:
+        raise Unavailable()
+    core = absolute(data.get("core_socket"))
+    if "pi" not in data:
+        return core, None
+    pi = data["pi"]
+    if not isinstance(pi, dict) or pi.keys() != {"terminal", "socket"}:
+        raise Unavailable()
+    terminal, branch = pi["terminal"], absolute(pi["socket"])
+    if not isinstance(terminal, str) or not terminal.strip() or core.resolve() == branch.resolve():
+        raise Unavailable()
+    return core, (terminal, branch)
+
+
+def connect(path):
+    parent = path.parent.stat()
+    node = path.lstat()
+    if (path.resolve() != path or parent.st_uid != os.getuid() or parent.st_mode & 0o077
+            or node.st_uid != os.getuid() or not stat.S_ISSOCK(node.st_mode)):
+        raise Unavailable()
+    stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        stream.settimeout(5)
+        stream.connect(str(path))
+        credentials = stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        pid, uid, _ = struct.unpack("3i", credentials)
+        if uid != os.getuid() or pid <= 0:
+            raise Unavailable()
+        return stream, pid
+    except BaseException:
+        stream.close()
+        raise
+
+
+def relay_core(path):
+    stream, _ = connect(path)
+    with stream:
+        stream.settimeout(None)
+
+        def upstream():
+            try:
+                while data := os.read(sys.stdin.fileno(), REQUEST_LIMIT):
+                    stream.sendall(data)
+                stream.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        Thread(target=upstream, daemon=True).start()
+        while data := stream.recv(REQUEST_LIMIT):
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+
+
+def record(source, limit):
+    line = source.readline(limit + 1)
+    if len(line) > limit or not line.endswith(b"\n"):
+        raise Unavailable()
+    return line
+
+
+def terminal_pid(core, terminal):
+    stream, _ = connect(core)
+    with stream, stream.makefile("rb") as source:
+        def rpc(id_, method, params):
+            request = {"jsonrpc": "2.0", "id": id_, "method": method, "params": params}
+            stream.sendall(json.dumps(request).encode() + b"\n")
+            reply = json.loads(record(source, RECORD_LIMIT))
+            if reply["id"] != id_:
+                raise Unavailable()
+            return reply["result"]
+
+        rpc(1, "hello", {"framed": False})
+        info = rpc(2, "terminal.get", {"terminal": terminal})
+        if info["state"] != "live" or info["address"] != terminal or type(info["pid"]) is not int:
+            raise Unavailable()
+        return info["pid"]
+
+
+def verified_identity(stream, pid):
+    stream.sendall(b'{"op":"identity"}\n')
+    with stream.makefile("rb") as source:
+        line = record(source, RECORD_LIMIT)
+    reply = json.loads(line)
+    identity = reply["identity"]
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    if (reply["kind"] != "identity" or type(identity["pid"]) is not int or identity["pid"] != pid
+            or identity["startTicks"] != fields[19] or fields[0] in {"Z", "X"}
+            or not isinstance(identity["sessionId"], str) or not identity["sessionId"]
+            or not (identity["leafId"] is None or isinstance(identity["leafId"], str))):
+        raise Unavailable()
+    return line
+
+
+def relay_pi(core, binding):
+    if binding is None:
+        raise Unavailable()
+    terminal, branch = binding
+    request = record(sys.stdin.buffer, REQUEST_LIMIT)
+    op = json.loads(request)["op"]
+    if op not in ("identity", "status", "prompt-v4"):
+        raise Unavailable()
+    stream, pid = connect(branch)
+    with stream:
+        if op == "identity":
+            line = verified_identity(stream, pid)
+            if terminal_pid(core, terminal) != pid:
+                raise Unavailable()
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            return
+        identity_stream, identity_pid = connect(branch)
+        with identity_stream:
+            if identity_pid != pid:
+                raise Unavailable()
+            verified_identity(identity_stream, pid)
+        if terminal_pid(core, terminal) != pid:
+            raise Unavailable()
+        stream.settimeout(30)
+        try:
+            stream.sendall(request)
+            with stream.makefile("rb") as source:
+                while line := source.readline(RECORD_LIMIT + 1):
+                    if len(line) > RECORD_LIMIT or not line.endswith(b"\n"):
+                        return
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
+        except OSError:
+            return
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Kelpi on-demand SSH relay")
+    parser.add_argument("config", type=Path)
+    args = parser.parse_args()
+    command = COMMANDS.get(os.environ.get("SSH_ORIGINAL_COMMAND"))
+    if command is None:
+        print("Unsupported Kelpi SSH command", file=sys.stderr)
+        return 2
+    try:
+        core, binding = config(args.config)
+        if command == "core":
+            relay_core(core)
+        else:
+            relay_pi(core, binding)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+        if command == "pi":
+            print('{"kind":"error","error":"Pi relay unavailable"}', flush=True)
+        else:
+            print("Core relay unavailable", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
