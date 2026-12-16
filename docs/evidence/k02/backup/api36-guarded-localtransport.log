@@ -1,0 +1,81 @@
+supervisor namespace: net:[4026531833]
+worker namespace: net:[4026533508]
+[{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"mtu":65536,"qdisc":"noqueue","operstate":"UNKNOWN","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"loopback","address":"00:00:00:00:00:00","broadcast":"00:00:00:00:00:00"}]
+* daemon not running; starting now at tcp:localhost:22768
+* daemon started successfully
+emulator launch PID=18 server PID=8
+boot completed
+List of devices attached
+emulator-22770	device
+
+36
+transport after settling:   * com.android.localtransport/.LocalTransport
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Performing Streamed Install
+Success
+INSTRUMENTATION_RESULT: stream=
+SEED_PASS
+
+INSTRUMENTATION_CODE: -1
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Backup Manager now enabled
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Running incremental backup for 1 requested packages.
+Package @pm@ with result: Success
+Package jp.ydog.kelpi.k02backup with progress: 512/1024
+Package jp.ydog.kelpi.k02backup with progress: 2048/1024
+Package jp.ydog.kelpi.k02backup with progress: 2560/1024
+Package jp.ydog.kelpi.k02backup with progress: 3072/1024
+Package jp.ydog.kelpi.k02backup with result: Success
+Backup finished with result: Success
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+  1 : Local disk image
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Auto restore is now disabled for user 0
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Success
+Performing Streamed Install
+Success
+INSTRUMENTATION_RESULT: stream=
+FRESH_PASS
+
+INSTRUMENTATION_CODE: -1
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Scheduling restore: Local disk image
+restoreStarting: 1 packages
+onUpdate: 1 = jp.ydog.kelpi.k02backup
+restoreFinished: 0
+done
+INSTRUMENTATION_RESULT: stream=
+RESTORE_PASS
+
+INSTRUMENTATION_CODE: -1
+network namespace: net:[4026533508], emulator PID: 18
+network namespace links: ['lo']
+  * com.android.localtransport/.LocalTransport
+GUARD_PASS: loopback-only namespace and selected LocalTransport
+Success
+Fixture package cleanup succeeded
+PROOF_PASS
+worker exit=0

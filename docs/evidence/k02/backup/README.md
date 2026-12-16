@@ -14,7 +14,7 @@ export ANDROID_HOME=/tmp/kelpi-s04-sdk-no-ndk-499710
 sha256sum docs/evidence/k02/backup/build/outputs/apk/debug/kelpi-k02-backup-debug.apk
 ```
 
-The staged APK is in the ignored build directory, not versioned. Inspect the APK's package and merged manifest before use. The historical run used the APK with SHA-256 `c0769cbed928665d5b449047046a607ba8fb45ccaf571e340515fffc21f4f7b2`; the current fixture has changed and must be rebuilt.
+The staged APK is in the ignored build directory, not versioned. Inspect the APK's package and merged manifest before use. The guarded run below used the APK with SHA-256 `fa769d008a028fd808a891248f7965b62a7df4d54d34018940eb1334da4d8d44`. A rebuild can produce a different digest.
 
 ## Private lease required before any device work
 
@@ -31,7 +31,7 @@ export K02_ADB_SERVER_PID=<adb-server-process-pid>
 docs/evidence/k02/backup/run.sh docs/evidence/k02/backup/build/outputs/apk/debug/kelpi-k02-backup-debug.apk
 ```
 
-The guard requires `/proc/1/ns/net` to be readable and different from the runner's namespace. Some unprivileged `unshare -Urn` environments deny that read; the guard fails closed there. Use an isolated launch that permits the check, and do not bypass it. This revision has not verified another launch method on an emulator.
+The guard requires `/proc/1/ns/net` to be readable and different from the runner's namespace. Some unprivileged `unshare -Urn` environments deny that read; the guard fails closed there. The guarded run used a private PID and mount namespace with a PID 1 supervisor in the original network namespace. The supervisor started the emulator worker in a nested network namespace and waited for it. The worker brought up `lo` and ran the private ADB server, emulator, and unchanged guard in the nested namespace. Do not bypass the guard.
 
 The guard checks the namespace, the ADB server listener and device list, the target's emulator property, and the selected `com.android.localtransport/.LocalTransport`. It does not select a transport. The supplied emulator PID is checked for namespace membership, not bound to the selected serial. The lease owner must establish that the PID belongs to the selected emulator. The runner checks the guard before global backup-manager operations and package backup and restore requests. A private ADB port alone does not provide network isolation or prevent another process with namespace access from connecting between checks.
 
@@ -43,8 +43,18 @@ Run the hermetic fault tests without an emulator:
 python3 -m unittest discover -s docs/evidence/k02/backup -p 'test_*.py'
 ```
 
-## API 36 result
+## Guarded API 36 result
 
-The [run log](api36-localtransport.log) reports a positive `filesDir` canary and absent `noBackupFilesDir` canary and profile after an explicit LocalTransport restore. Auto-restore was disabled before uninstall and reinstall. The [historical run script](api36-run.sh.txt) records the commands used, not a reusable runner. Its guard can accept failed or empty namespace queries, and its result checks and cleanup do not meet the stricter requirements for a rerun. The recorded result is therefore not conclusive evidence of backup exclusion. The log says cleanup ran, but does not establish successful cleanup.
+The [guarded run log](api36-guarded-localtransport.log) records a successful run on a disposable AOSP API 36 x86_64 emulator. The emulator reported API 36. The system image's `build.prop`, inspected on the host, identifies Android 16 and `ro.system.build.fingerprint=Android/sdk_phone64_x86_64/emu64x:16/BE2A.250530.026.D1/13818094:userdebug/test-keys`. The fingerprint was not queried from the running device.
+
+The ADB server used a dummy `--one-device` value and port 22768. The only listed device was `emulator-22770`. The worker waited for transport registration after boot. The already-selected transport was LocalTransport. Earlier immediate queries on both Google APIs and AOSP images returned `No transports available`, and the guard stopped those runs before installation.
+
+The run seeded a per-run positive `filesDir` canary and negative `noBackupFilesDir` canary and profile. After successful backup, uninstall, and reinstall with auto-restore disabled, the fresh check passed. Explicit restore returned `restoreFinished: 0`. The verification required the positive nonce to return and both negative controls to remain absent. The runner reported successful fixture cleanup and `PROOF_PASS`. The emulator and private ADB server exited after the run.
+
+This result applies to the synthetic package and this emulator only. It does not prove backup behavior on other Android versions or devices, or for the final app manifest. It does not establish Keystore key restoration or complete K02.
+
+## Historical API 36 result
+
+The [historical run log](api36-localtransport.log) reports a positive `filesDir` canary and absent `noBackupFilesDir` canary and profile after an explicit LocalTransport restore. Auto-restore was disabled before uninstall and reinstall. The [historical run script](api36-run.sh.txt) records the commands used, not a reusable runner. Its guard can accept failed or empty namespace queries, and its result checks and cleanup do not meet the stricter requirements for a rerun. The recorded result is therefore not conclusive evidence of backup exclusion. The log says cleanup ran, but does not establish successful cleanup.
 
 This result applies to the synthetic package and this emulator only. It does not prove backup behavior on other Android versions or devices, or for the final app manifest. It does not establish Keystore key restoration or complete K02.
