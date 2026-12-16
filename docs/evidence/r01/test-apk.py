@@ -93,6 +93,8 @@ def main():
             ('relative fixture alias target', 'android:allowBackup="false"',
              '<activity-alias android:name=".Alias" android:targetActivity=".s06.Hidden" />',
              'fixture component in manifest'),
+            ('fixture-looking component', 'android:allowBackup="false"',
+             '<activity android:name=".chat.ChatDriverActivityOther$Nested" />', None),
             ('fixture-looking metadata', 'android:allowBackup="false"',
              '<meta-data android:name="jp.ydog.kelpi.s05.decoy" android:value="false" />', None),
         ):
@@ -100,6 +102,23 @@ def main():
             manifest = link_manifest(args.aapt2, args.android_jar, root, attrs, declarations)
             rebuild(args.release, apk, {'AndroidManifest.xml': manifest})
             expect(label, apk, release=True, reason=reason)
+
+        for variant, source in (('debug', args.debug), ('release', args.release)):
+            for cls, tag in (('chat.ChatDriverActivity', 'activity'),
+                             ('persistence.DraftStoreVerifier', 'receiver'),
+                             ('persistence.DraftStoreVerifier$FixtureMismatch', 'receiver')):
+                for value in ('.' + cls, 'jp.ydog.kelpi.' + cls):
+                    manifest = link_manifest(args.aapt2, args.android_jar, root, 'android:allowBackup="false"',
+                                             f'<{tag} android:name="{value}" />')
+                    apk = root / 'driver-manifest.apk'
+                    rebuild(source, apk, {'AndroidManifest.xml': manifest})
+                    expect(f'{variant} manifest {value}', apk, release=variant == 'release',
+                           reason='fixture component in manifest')
+                manifest = link_manifest(args.aapt2, args.android_jar, root, 'android:allowBackup="false"',
+                                         f'<activity-alias android:name=".Alias" android:targetActivity=".{cls}" />')
+                rebuild(source, apk, {'AndroidManifest.xml': manifest})
+                expect(f'{variant} alias target {cls}', apk, release=variant == 'release',
+                       reason='fixture component in manifest')
 
         manifest = link_manifest(args.aapt2, args.android_jar, root, 'android:allowBackup="false"', '',
                                  tag='decoy:application')
@@ -138,6 +157,32 @@ def main():
         apk = root / 'fixture-in-classes10.apk'
         rebuild(args.release, apk, {'classes10.dex': fixture_dex})
         expect('fixture class in classes10', apk, release=True, reason='fixture class:')
+
+        d8 = Path(args.aapt2).with_name('d8')
+        for package, classname, forbidden in (
+            ('chat', 'ChatDriverActivity', True),
+            ('chat', 'ChatDriverActivity$Companion', True),
+            ('persistence', 'DraftStoreVerifier', True),
+            ('persistence', 'DraftStoreVerifier$FixtureMismatch', True),
+            ('session', 'FakeSessionClient', True),
+            ('session', 'FakeSessionClient$Outer$Inner', True),
+            ('chat', 'ChatDriverActivityOther', False),
+            ('chat', 'ChatDriverActivityOther$Nested', False),
+            ('persistence', 'DraftStoreVerifierOther', False),
+            ('session', 'FakeSessionClientOther', False),
+        ):
+            java = root / f'{classname}.java'
+            java.write_text(f'package jp.ydog.kelpi.{package}; public class {classname} {{}}')
+            subprocess.run(['javac', '-d', root, java], check=True)
+            classfile = root / 'jp' / 'ydog' / 'kelpi' / package / f'{classname}.class'
+            subprocess.run([d8, '--output', root, classfile], check=True)
+            dex = (root / 'classes.dex').read_bytes()
+            for variant, source in (('debug', args.debug), ('release', args.release)):
+                for member in ('classes.dex', 'classes10.dex'):
+                    apk = root / 'driver-dex.apk'
+                    rebuild(source, apk, {member: dex})
+                    reason = f'fixture class: jp/ydog/kelpi/{package}/{classname} in {member}' if forbidden else None
+                    expect(f'{variant} {classname} in {member}', apk, release=variant == 'release', reason=reason)
 
         apk = root / 'private-pem.apk'
         rebuild(args.release, apk, {'res/raw-en/synthetic.txt': b'-----BEGIN PRIVATE KEY-----\n' + b'A' * 40})

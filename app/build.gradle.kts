@@ -26,6 +26,10 @@ android {
         compose = true
     }
 
+    sourceSets.getByName("testDebug") {
+        kotlin.directories.add("src/fixture/kotlin/jp/ydog/kelpi/session")
+    }
+
     // All three Bouncy Castle JARs carry the same license.
     packaging.resources.pickFirsts.add("META-INF/LICENSE.md")
 
@@ -122,6 +126,22 @@ tasks.register("verifyAndroidArtifact") {
                     id.group == "jp.ydog.herdr-kt" && id.module == "herdr-kt-android" && it.file.extension == "aar"
             },
         ) { "herdr-kt Android AAR was not resolved" }
+    }
+}
+
+if (providers.gradleProperty("kelpiFixture").orNull == "true") {
+    val incompatible =
+        listOf("kelpiTerminal", "kelpiS05", "kelpiS06", "kelpiProductionTerminal")
+            .filter { providers.gradleProperty(it).orNull == "true" }
+    check(incompatible.isEmpty()) {
+        val flags = incompatible.joinToString { "-P$it=true" }
+        "-PkelpiFixture=true cannot be combined with $flags. Run them in separate Gradle invocations."
+    }
+    dependencyLocking { lockMode = LockMode.STRICT }
+    android.buildTypes.create("fixture") {
+        initWith(android.buildTypes.getByName("debug"))
+        applicationIdSuffix = ".fixture"
+        matchingFallbacks += "debug"
     }
 }
 

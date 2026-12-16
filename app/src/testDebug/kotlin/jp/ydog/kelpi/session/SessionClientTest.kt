@@ -27,6 +27,29 @@ class SessionClientTest {
         }
 
     @Test
+    fun `settlement keeps the original run and only the newly offered leaf accepts another prompt`() =
+        runBlocking {
+            val other = TerminalTarget(TerminalId("host:other"))
+            val fake = FakeSessionClient(listOf(SessionOption(terminal, live), SessionOption(other, null)))
+            var cursor = live
+            for (number in 1..2) {
+                val request = RequestId("turn-$number")
+                assertEquals(SendOutcome.Accepted, fake.send(cursor, request, "prompt $number"))
+                val settled = ChatRun.Settled(cursor, request, ChatText("response $number"), TextCompleteness.Complete)
+                fake.updateRun(settled)
+                assertEquals(settled, fake.currentRun.value)
+                assertEquals(SendOutcome.Stale, fake.send(cursor, RequestId("old-$number"), "old leaf"))
+                val (chatOption, otherOption) = fake.sessions.value
+                assertEquals(SessionOption(other, null), otherOption)
+                val next = checkNotNull(chatOption.chat)
+                assertEquals(cursor, next.copy(leaf = cursor.leaf))
+                cursor = next
+            }
+            assertEquals(SendOutcome.Accepted, fake.send(cursor, RequestId("turn-3"), "prompt 3"))
+            assertEquals((1..3).map { RequestId("turn-$it") to "prompt $it" }, fake.submitted)
+        }
+
+    @Test
     fun `unknown send is not replayed on reconnect and stale branch is rejected`() =
         runBlocking {
             val fake = FakeSessionClient(listOf(SessionOption(terminal, live)))

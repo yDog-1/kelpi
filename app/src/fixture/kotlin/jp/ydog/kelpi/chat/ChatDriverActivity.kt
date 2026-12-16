@@ -69,6 +69,7 @@ class ChatDriverActivity : ComponentActivity() {
             var terminalOpened by remember { mutableStateOf(false) }
             MaterialTheme {
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                    Text("Terminal actions are simulated; no remote interaction.")
                     Text("Fake send outcome: $outcome")
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         Button(onClick = {
@@ -97,20 +98,20 @@ class ChatDriverActivity : ComponentActivity() {
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         Button(onClick = {
-                            client.submitted.lastOrNull()?.let { (request, _) ->
-                                client.updateRun(ChatRun.Receiving(live, request, ChatText("Streaming response")))
+                            client.lastSubmission?.let { (session, request) ->
+                                client.updateRun(ChatRun.Receiving(session, request, ChatText("Streaming response")))
                             }
                         }) { Text("Stream") }
                         Button(onClick = {
-                            client.submitted.lastOrNull()?.let { (request, _) ->
+                            client.lastSubmission?.let { (session, request) ->
                                 client.updateRun(
-                                    ChatRun.Settled(live, request, ChatText("Settled response"), TextCompleteness.Complete),
+                                    ChatRun.Settled(session, request, ChatText("Settled response"), TextCompleteness.Complete),
                                 )
                             }
                         }) { Text("Settle") }
                         Button(onClick = {
-                            client.submitted.lastOrNull()?.let { (request, _) ->
-                                client.updateRun(ChatRun.Interrupted(live, request, ChatText("Interrupted response")))
+                            client.lastSubmission?.let { (session, request) ->
+                                client.updateRun(ChatRun.Interrupted(session, request, ChatText("Interrupted response")))
                             }
                         }) { Text("Interrupt") }
                     }
