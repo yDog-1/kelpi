@@ -21,6 +21,8 @@ interface DraftPersistence {
     )
 
     fun clear(session: PiSessionId)
+
+    fun clearAll()
 }
 
 class StoredDraftPersistence(
@@ -35,6 +37,8 @@ class StoredDraftPersistence(
     ) = store.saveDraft(DraftKey(host, session), text)
 
     override fun clear(session: PiSessionId) = store.clearDraft(DraftKey(host, session))
+
+    override fun clearAll() = store.clearHostDrafts(host)
 }
 
 class InMemoryDraftPersistence : DraftPersistence {
@@ -54,6 +58,11 @@ class InMemoryDraftPersistence : DraftPersistence {
     @Synchronized
     override fun clear(session: PiSessionId) {
         values.remove(session)
+    }
+
+    @Synchronized
+    override fun clearAll() {
+        values.clear()
     }
 }
 
@@ -97,7 +106,8 @@ class DraftController(
     val drafts = mutableDrafts.asStateFlow()
     private val commands = Channel<Command>(Channel.UNLIMITED)
 
-    init {
+    private var retired = false
+    private val writer =
         scope
             .launch(dispatcher) {
                 for (command in commands) {
@@ -106,11 +116,19 @@ class DraftController(
                         is Command.Save -> save(command.session, command.text, command.generation, command.revision)
                     }
                 }
-            }.invokeOnCompletion { commands.cancel() }
+            }.also { it.invokeOnCompletion { commands.cancel() } }
+
+    @Synchronized
+    internal fun retire() {
+        retired = true
+        commands.close()
     }
+
+    internal suspend fun awaitRetired() = writer.join()
 
     @Synchronized
     fun load(session: PiSessionId) {
+        check(!retired) { "Draft owner is retired" }
         val existing = entries[session]
         if (existing != null && (existing.loaded || existing.state.loading || existing.state.error != null)) return
         val entry = existing ?: Entry().also { entries[session] = it }
@@ -124,6 +142,7 @@ class DraftController(
         session: PiSessionId,
         text: String,
     ): Boolean {
+        check(!retired) { "Draft owner is retired" }
         require(text.length <= 65_536)
         if (session !in entries) load(session)
         val entry = entries.getValue(session)
@@ -136,6 +155,7 @@ class DraftController(
 
     @Synchronized
     fun retry(session: PiSessionId) {
+        check(!retired) { "Draft owner is retired" }
         val entry = entries[session] ?: return
         if (entry.state.error == null || entry.state.loading) return
         if (!entry.loaded) {
@@ -155,6 +175,7 @@ class DraftController(
         sentText: String,
         sentRevision: Long,
     ) {
+        check(!retired) { "Draft owner is retired" }
         val entry = entries[session] ?: return
         if (entry.state.text == sentText && entry.state.revision == sentRevision) edit(session, "")
     }

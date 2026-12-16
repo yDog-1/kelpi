@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -153,6 +155,67 @@ class DraftControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun removingHostWaitsForWriterAndIsRetriable() =
+        runBlocking {
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val host = HostProfileId("host")
+            val other = HostProfileId("other")
+            val second = PiSessionId("second")
+            val stores = mapOf(host to InMemoryDraftPersistence(), other to InMemoryDraftPersistence())
+            stores.getValue(host).write(second, "another draft")
+            stores.getValue(other).write(session, "untouched")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val owners =
+                    DraftOwners(scope, Dispatchers.IO) { id ->
+                        val memory = stores.getValue(id)
+                        object : DraftPersistence by memory {
+                            override fun write(
+                                session: PiSessionId,
+                                text: String,
+                            ) {
+                                started.countDown()
+                                check(release.await(5, TimeUnit.SECONDS))
+                                memory.write(session, text)
+                            }
+                        }
+                    }
+                val controller = owners.forHost(host)
+                controller.load(session)
+                eventually { controller.drafts.value[session]?.loading == false }
+                controller.edit(session, "in flight")
+                check(started.await(5, TimeUnit.SECONDS))
+                val removal = launch(Dispatchers.Default) { owners.removeHost(host) }
+                eventually { runCatching { owners.forHost(host) }.isFailure }
+                assertFalse(removal.isCompleted)
+                removal.cancel()
+                removal.join()
+                release.countDown()
+                owners.removeHost(host)
+                owners.removeHost(host)
+                assertEquals(null, stores.getValue(host).read(session))
+                assertEquals(null, stores.getValue(host).read(second))
+                assertEquals("untouched", stores.getValue(other).read(session))
+                assertTrue(runCatching { controller.edit(session, "late") }.isFailure)
+                val replacement = owners.forHost(host)
+                replacement.load(session)
+                eventually { replacement.drafts.value[session]?.loading == false }
+                assertEquals(
+                    "",
+                    replacement.drafts.value
+                        .getValue(session)
+                        .text,
+                )
+                replacement.edit(session, "new identity")
+                eventually { stores.getValue(host).read(session) == "new identity" }
+            } finally {
+                release.countDown()
+                scope.cancel()
+            }
+        }
 
     @Test
     fun failuresRequireExplicitRetry() {
