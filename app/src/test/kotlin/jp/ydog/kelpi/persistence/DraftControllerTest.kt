@@ -96,6 +96,65 @@ class DraftControllerTest {
     }
 
     @Test
+    fun ownersSurviveReattachmentAndAcknowledgeOnlyCommittedRevisions() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stores = mutableMapOf<HostProfileId, InMemoryDraftPersistence>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val owners =
+                DraftOwners(scope, Dispatchers.IO) { host ->
+                    val memory = stores.getOrPut(host) { InMemoryDraftPersistence() }
+                    object : DraftPersistence by memory {
+                        override fun write(
+                            session: PiSessionId,
+                            text: String,
+                        ) {
+                            if (text == "first") {
+                                started.countDown()
+                                check(release.await(5, TimeUnit.SECONDS))
+                            }
+                            memory.write(session, text)
+                        }
+                    }
+                }
+            val host = HostProfileId("host")
+            val first = owners.forHost(host)
+            first.load(session)
+            eventually { first.drafts.value[session]?.loading == false }
+            first.edit(session, "first")
+            check(started.await(5, TimeUnit.SECONDS))
+            val reattached = owners.forHost(host)
+            reattached.edit(session, "newer")
+            assertEquals(
+                0,
+                reattached.drafts.value
+                    .getValue(session)
+                    .savedRevision,
+            )
+            release.countDown()
+            eventually {
+                reattached.drafts.value
+                    .getValue(session)
+                    .savedRevision == 2L
+            }
+            assertEquals("newer", stores.getValue(host).read(session))
+            val other = owners.forHost(HostProfileId("other"))
+            other.load(session)
+            eventually { other.drafts.value[session]?.loading == false }
+            assertEquals(
+                "",
+                other.drafts.value
+                    .getValue(session)
+                    .text,
+            )
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun failuresRequireExplicitRetry() {
         val memory = InMemoryDraftPersistence().apply { write(session, "stored") }
         val failRead = AtomicBoolean(true)

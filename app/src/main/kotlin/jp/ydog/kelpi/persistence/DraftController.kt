@@ -62,12 +62,14 @@ data class DraftState(
     val loading: Boolean = true,
     val error: Throwable? = null,
     val revision: Long = 0,
+    val savedRevision: Long = 0,
 )
 
 class DraftController(
     private val store: DraftPersistence,
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher,
+    val persistent: Boolean = false,
 ) {
     private data class Entry(
         var state: DraftState = DraftState(),
@@ -86,6 +88,7 @@ class DraftController(
             override val session: PiSessionId,
             val text: String,
             val generation: Long,
+            val revision: Long,
         ) : Command
     }
 
@@ -100,7 +103,7 @@ class DraftController(
                 for (command in commands) {
                     when (command) {
                         is Command.Load -> read(command.session)
-                        is Command.Save -> save(command.session, command.text, command.generation)
+                        is Command.Save -> save(command.session, command.text, command.generation, command.revision)
                     }
                 }
             }.invokeOnCompletion { commands.cancel() }
@@ -127,7 +130,7 @@ class DraftController(
         if (!entry.loaded || entry.state.loading) return false
         entry.state = entry.state.copy(text = text, revision = entry.state.revision + 1)
         publish()
-        if (entry.state.error == null) commands.trySend(Command.Save(session, text, entry.generation)).getOrThrow()
+        if (entry.state.error == null) commands.trySend(Command.Save(session, text, entry.generation, entry.state.revision)).getOrThrow()
         return true
     }
 
@@ -142,7 +145,7 @@ class DraftController(
         } else {
             entry.state = entry.state.copy(error = null)
             publish()
-            commands.trySend(Command.Save(session, entry.state.text, entry.generation)).getOrThrow()
+            commands.trySend(Command.Save(session, entry.state.text, entry.generation, entry.state.revision)).getOrThrow()
         }
     }
 
@@ -179,6 +182,7 @@ class DraftController(
         session: PiSessionId,
         text: String,
         generation: Long,
+        revision: Long,
     ) {
         if (!synchronized(
                 this,
@@ -190,7 +194,7 @@ class DraftController(
             if (text.isEmpty()) store.clear(session) else store.write(session, text)
             synchronized(this) {
                 val entry = entries.getValue(session)
-                entry.state = entry.state.copy(error = null)
+                entry.state = entry.state.copy(error = null, savedRevision = revision)
                 publish()
             }
         } catch (error: Exception) {

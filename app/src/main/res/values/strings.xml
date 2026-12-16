@@ -26,4 +26,6 @@
     <string name="draft_storage_failed">Draft storage failed. Your changes may not be saved.</string>
     <string name="draft_storage_retry">Retry draft storage</string>
     <string name="draft_memory_only">Drafts are in memory only</string>
+    <string name="draft_saved">Draft saved</string>
+    <string name="draft_saving">Saving draft…</string>
 </resources>
