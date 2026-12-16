@@ -12,10 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pr: 74, revision: 4823f4f72098c78eefbf7bf78ffb2b76c36e8d7c, mode: refresh}
-          - {pr: 75, revision: 499a896ebd16a42e7d3902fdb88954adf905803c, mode: refresh}
-          - {pr: 76, revision: 3d5dbcc7e5934fc1f0ecb3a6725c1298e8540a16, mode: refresh}
-          - {pr: 77, revision: 08d2c9544ce86a21e0aae30ab3c5098f4b64044b, mode: refresh}
+          - {pr: 77, revision: 175b0fed29dc00033c67788dc2d03bc2caaba825, mode: strict}
+          - {pr: 75, revision: 394fda55be032457bf355f7a0daaa1bcb367cf5f, mode: refresh}
+          - {pr: 0, revision: a7b4e3b486c067fbc086b4fba2147e301223ccf9, mode: baseline}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,16 +24,23 @@ jobs:
           PR: ${{ matrix.pr }}
           REVISION: ${{ matrix.revision }}
         run: |
-          git fetch --no-tags origin "refs/pull/$PR/head"
-          test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
           git fetch --no-tags origin refs/heads/main
           test "$(git rev-parse FETCH_HEAD)" = a7b4e3b486c067fbc086b4fba2147e301223ccf9
           git checkout --detach FETCH_HEAD
-          git show "$REVISION" --format= -- build.gradle.kts app/build.gradle.kts | git apply --index --3way
-          if [[ "$PR" == 75 ]]; then
-            sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
+          if [[ "$PR" != 0 ]]; then
+            git fetch --no-tags origin "refs/pull/$PR/head"
+            test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
+            if [[ "$PR" == 77 ]]; then
+              git checkout --detach "$REVISION"
+              git merge-base --is-ancestor a7b4e3b486c067fbc086b4fba2147e301223ccf9 HEAD
+            else
+              git show "$REVISION" --format= -- app/build.gradle.kts | git apply --index --3way
+              sed -i 's/compose-bom:2026\.12\.00/compose-bom:2026.06.01/g' app/build.gradle.kts
+            fi
           fi
       - name: Set up pinned app dependencies
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
@@ -70,8 +76,10 @@ jobs:
             test "$attempt" -lt 3
             sleep 5
           done
-          scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads
-          scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
+          if [[ "$MODE" != baseline ]]; then
+            scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads
+            scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
+          fi
       - name: Resolve ordinary and terminal dependency graphs
         if: matrix.mode == 'refresh'
         env:
@@ -91,6 +99,7 @@ jobs:
           gzip -c "$RUNNER_TEMP/dependency-locks.patch" | base64
           echo 'END_LOCK_PATCH_GZIP_BASE64'
       - name: Build and test with the locks
+        if: matrix.mode != 'baseline'
         env:
           MODE: ${{ matrix.mode }}
         run: |
@@ -100,3 +109,9 @@ jobs:
           ./gradlew --no-daemon -PkelpiFixture=true :app:assembleFixture
           ./gradlew --no-daemon -PkelpiProductionTerminal=true -PkelpiTerminal=true -PkelpiS05=true -PkelpiS06=true :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:assembleTerminal :app:testTerminalUnitTest :app:assembleS05 :app:assembleS06 :app:lintRelease
           if [[ "$MODE" == strict ]]; then git diff --exit-code; fi
+      - name: Test the SSH deadline on unchanged main
+        if: matrix.mode == 'baseline'
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest --tests 'jp.ydog.kelpi.hoststorage.SavedHostSshTest'
