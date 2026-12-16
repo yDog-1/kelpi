@@ -1,6 +1,6 @@
 # Kelpi product and host direction
 
-Kelpi should let a user open an existing remote Pi session, send a prompt, read the response, and switch to the terminal without losing that session. The first usable release should do this for one host. It does not need to support every Pi setup or operation.
+Kelpi aims to cover the built-in functions of herdr-core as a chat-first Android client. Use chat for compatible live Pi sessions and keep the same terminal within reach. The first release starts with one foreground host and sessions that already exist. It is the starting point for broader Core coverage, not the end of the product scope.
 
 ## Choose the first connection path
 
@@ -19,7 +19,15 @@ A Pi extension can expose live Pi state. A host control service can discover com
 
 Support sessions started independently of Kelpi on a tested host setup. If a session does not support structured chat, show that before the user sends anything and offer its terminal. Keep standard and custom extension UI in the terminal until a chat client can answer or cancel each supported dialog without racing the terminal. Treat resuming a saved conversation as a separate action from attaching to a live process.
 
-Ship the one-host foreground flow first. Require strict SSH host-key verification and secure credential storage for release. After a disconnect, refresh current state and never resend input automatically. If Kelpi cannot tell whether a prompt arrived, say so. Multi-host operation, history search, and background notifications follow independent probes. Do not promise permanent screen-off connectivity or delivery of alerts missed during disconnection.
+Ship the one-host foreground flow first. Require strict SSH host-key verification and secure credential storage for release. After a disconnect, refresh current state and never resend input automatically. If Kelpi cannot tell whether a prompt arrived, say so.
+
+## Prioritize built-in Core operations
+
+After the one-host baseline, make it possible to work across live sessions without leaving Kelpi. Prioritize switching between compatible Pi chats, then expose built-in terminal operations through Android controls. Keep terminal access for sessions without structured chat and for Pi actions that chat cannot handle.
+
+Use the supported Core API to decide what Kelpi can expose. Record gaps when an operation is missing from that API or the pinned SDK. Do not treat a terminal workaround as proof of native UI coverage. Herdr App spaces, tabs, and panes are client layout state, not layout operations in herdr-core 0.1.23. Investigate sharing those layouts separately.
+
+Browsing, searching, and retrieving past Pi conversations are separate from listing live Core terminals or attaching to one. Defer the history work until after built-in Core coverage. Multi-host operation, background connectivity, and mobile notifications do not gate that coverage. Do not promise screen-off connectivity or delivery of alerts missed during disconnection.
 
 ## Decide when to add a host service
 
