@@ -15,5 +15,6 @@ mkdir -p "$work"/{home,run,state,config,cache,data,consumer}
 chmod 700 "$work/run"
 cp -R "$root/docs/evidence/s04-transport/consumer/." "$work/consumer/"
 cp "$root/app/src/main/java/jp/ydog/kelpi/session/TerminalAttachment.kt" "$root/app/src/main/java/jp/ydog/kelpi/session/Session.kt" "$work/consumer/src/main/kotlin/"
+cp "$root/app/src/main/kotlin/jp/ydog/kelpi/transport/HostTrustFailure.kt" "$work/consumer/src/main/kotlin/"
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" XDG_STATE_HOME="$work/state" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data" HC_SESSION=s04 HERDR_CORE_EXECUTABLE="$core"
 "$root/gradlew" --no-daemon -p "$work/consumer" -PsdkRepository="$root/.herdr-maven" probe
