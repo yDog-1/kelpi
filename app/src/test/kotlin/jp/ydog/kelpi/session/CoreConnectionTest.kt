@@ -5,6 +5,7 @@ import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.transport.HostTrustFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -53,8 +54,9 @@ internal class CoreReplies(
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
     private var framed = false
-    var closed = false
-        private set
+    val transportClosed = CompletableDeferred<Unit>()
+    val closed: Boolean
+        get() = transportClosed.isCompleted
     private val terminal =
         """{"address":"term","labels":{},"argv":[],"cwd":"/","state":"live","created_ms":0,"screen":"","cols":80,"rows":24,"pid":$pid}"""
 
@@ -111,8 +113,12 @@ internal class CoreReplies(
         return reply.size
     }
 
-    override fun close() {
-        closed = true
+    fun endInput() {
         replies.close()
+    }
+
+    override fun close() {
+        endInput()
+        transportClosed.complete(Unit)
     }
 }

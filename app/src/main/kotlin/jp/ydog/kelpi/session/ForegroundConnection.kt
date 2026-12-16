@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.session.HerdrSession
+import jp.ydog.herdr.kt.session.SessionException
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.hoststorage.HostProfile
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -10,7 +11,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -89,13 +89,11 @@ internal class ForegroundConnection(
                     }.also { job ->
                         connection = job
                         setPhase(Phase.Connecting)
-                        job.invokeOnCompletion {
+                        job.invokeOnCompletion { cause ->
                             synchronized(lock) {
                                 connection = null
-                                when (state.value.phase) {
-                                    Phase.Closed -> Unit
-                                    Phase.Disconnecting -> setPhase(Phase.Disconnected)
-                                    else -> setPhase(if (failed) Phase.Failed else Phase.Disconnected)
+                                if (state.value.phase != Phase.Closed) {
+                                    setPhase(if (failed && cause == null) Phase.Failed else Phase.Disconnected)
                                 }
                             }
                         }
@@ -156,14 +154,28 @@ internal class ForegroundConnection(
             )
         coreConnection.withCore { core ->
             coroutineScope {
+                launch(start = CoroutineStart.UNDISPATCHED) { watchCoreClosure(core) }
                 val client = checkNotNull(withTimeoutOrNull(15_000) { coreConnection.sessions(core, this@coroutineScope) })
                 synchronized(lock) {
                     ensureActive()
                     if (state.value.phase != Phase.Connecting) throw CancellationException()
+                    check(!core.isClosed)
                     mutableState.value = State(Phase.Ready(core, guarded(client, this), this))
                 }
-                awaitCancellation()
             }
+        }
+    }
+
+    private suspend fun watchCoreClosure(core: HerdrSession) {
+        try {
+            // The pinned SDK has no awaitClosed API. Session closure closes this notification
+            // queue with a SessionException. This owner does not subscribe to notifications.
+            while (true) core.receiveNotification()
+        } catch (failure: SessionException) {
+            synchronized(lock) {
+                if (state.value.phase is Phase.Ready) setPhase(Phase.Disconnecting)
+            }
+            throw failure
         }
     }
 
