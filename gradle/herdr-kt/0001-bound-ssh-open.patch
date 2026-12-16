@@ -1,0 +1,1049 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+index 6a07ab6..7c42c78 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -87,6 +87,36 @@ tasks.named<Test>("jvmTest") {
+     }
+ }
+ 
++providers.gradleProperty("sshOpenTestAar").orNull?.let { archive ->
++    val aar = file(archive)
++    val aarClasses = layout.buildDirectory.file("ssh-open-aar/classes.jar")
++    val extractAarClasses =
++        tasks.register<Copy>("extractSshOpenAarClasses") {
++            from(zipTree(aar)) { include("classes.jar") }
++            into(aarClasses.map { it.asFile.parentFile })
++        }
++    tasks.register<Test>("sshOpenAarTest") {
++        val jvmTests = tasks.named<Test>("jvmTest").get()
++        dependsOn(extractAarClasses, tasks.named("jvmTestClasses"))
++        javaLauncher.set(jvmTests.javaLauncher)
++        testClassesDirs = jvmTests.testClassesDirs
++        classpath =
++            files(aarClasses) +
++            jvmTests.classpath.filter {
++                it !=
++                    layout.buildDirectory
++                        .dir("classes/kotlin/jvm/main")
++                        .get()
++                        .asFile
++            }
++        systemProperty("herdr.test.aar.classes", aarClasses.get().asFile.absolutePath)
++        filter {
++            includeTestsMatching("*SshResolvedOpenTest*")
++            includeTestsMatching("*SshExecTransportTest*")
++        }
++    }
++}
++
+ tasks.register<Test>("jvmCoreTest") {
+     val jvmTest = tasks.named<Test>("jvmTest").get()
+     testClassesDirs = jvmTest.testClassesDirs
+diff --git a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshCredentials.kt b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshCredentials.kt
+index 43829c7..7146ec9 100644
+--- a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshCredentials.kt
++++ b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshCredentials.kt
+@@ -30,6 +30,18 @@ public sealed interface SshCredentials {
+         override fun toString(): String = "SshCredentials.KeyFiles(${privateKeyPaths.size} key files)"
+     }
+ 
++    /**
++     * A worker-owned key-file lease for [SshExecTransport.openResolved].
++     *
++     * [use] must acquire the lease on the calling worker and call `load` once and synchronously.
++     * Call `checkActive` before acquiring the lease and before producing any passphrase.
++     * Keep the paths and passphrases valid until `load` returns or throws, then release them in
++     * a `finally` block. Cancellation stops the caller's wait, not this cleanup.
++     */
++    public class ScopedKeyFiles(
++        internal val use: (checkActive: () -> Unit, load: (KeyFiles) -> Unit) -> Unit,
++    ) : SshCredentials
++
+     /**
+      * Password authentication. [password] is called during connection setup only and must not block on user input.
+      * The transport zeroes the returned array after use, so return a fresh copy on each call.
+diff --git a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecConfig.kt b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecConfig.kt
+index 74c541c..198c567 100644
+--- a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecConfig.kt
++++ b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecConfig.kt
+@@ -16,6 +16,11 @@ public sealed class SshTransportException(
+         cause: Throwable?,
+     ) : SshTransportException("SSH connection failed", cause)
+ 
++    /** The acquisition deadline for a resolved SSH exec connection expired. */
++    public class OpenTimeout internal constructor(
++        timeoutMillis: Int,
++    ) : SshTransportException("SSH open exceeded $timeoutMillis ms", null)
++
+     /** The server rejected every offered authentication method, or a credential could not be loaded. */
+     public class AuthenticationFailed internal constructor(
+         cause: Throwable?,
+diff --git a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecTransport.kt b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecTransport.kt
+index 8e81976..beb03d9 100644
+--- a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecTransport.kt
++++ b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshExecTransport.kt
+@@ -7,6 +7,7 @@ import com.jcraft.jsch.JSch
+ import com.jcraft.jsch.JSchChangedHostKeyException
+ import com.jcraft.jsch.JSchException
+ import com.jcraft.jsch.JSchUnknownHostKeyException
++import com.jcraft.jsch.Logger
+ import com.jcraft.jsch.Session
+ import com.jcraft.jsch.UserInfo
+ import jp.ydog.herdr.kt.transport.BlockingIoFailure
+@@ -24,6 +25,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
+ import java.io.IOException
+ import java.io.InputStream
+ import java.io.OutputStream
++import java.net.InetAddress
+ import java.util.Base64
+ import java.util.concurrent.atomic.AtomicReference
+ import kotlin.coroutines.resume
+@@ -187,6 +189,7 @@ public class SshExecTransport private constructor(
+          */
+         public suspend fun open(config: SshExecConfig): SshExecTransport =
+             suspendCancellableCoroutine { continuation ->
++                require(config.credentials !is SshCredentials.ScopedKeyFiles) { "Scoped key files require openResolved" }
+                 val session = AtomicReference<Session?>(null)
+                 val worker =
+                     Thread(
+@@ -214,6 +217,82 @@ public class SshExecTransport private constructor(
+                 }
+             }
+ 
++        /**
++         * Opens a pinned exec connection using a worker-owned [SshCredentials.ScopedKeyFiles] lease.
++         * The [addresses] are dial targets only; the configured host and port still select the pin.
++         * The caller resolves all addresses before invoking this method, against the same [deadline].
++         *
++         * Cancellation and [SshTransportException.OpenTimeout] close the owned socket without waiting
++         * for the worker to finish. They do not retract an exec request already sent to the server.
++         */
++        public suspend fun openResolved(
++            config: SshExecConfig,
++            addresses: List<InetAddress>,
++            deadline: SshOpenDeadline,
++        ): SshExecTransport {
++            val credentials = config.credentials
++            require(credentials is SshCredentials.ScopedKeyFiles) { "Resolved open requires scoped key files" }
++            require(config.hostKeys.unknownKeyPolicy == UnknownHostKeyPolicy.REJECT) { "Resolved open requires a pin" }
++            val dialTargets = addresses.toList()
++            require(dialTargets.isNotEmpty()) { "No resolved SSH addresses" }
++            val attempt = SshOpenAttempt(deadline)
++            return attempt.open { startResolved(config, credentials, attempt, dialTargets) }
++        }
++
++        private fun startResolved(
++            config: SshExecConfig,
++            credentials: SshCredentials.ScopedKeyFiles,
++            attempt: SshOpenAttempt,
++            addresses: List<InetAddress>,
++        ): SshExecTransport {
++            val repository = JschHostKeyRepository(config.hostKeys)
++            val jsch = JSch().apply { setInstanceLogger(QuietLogger) }
++            val session =
++                newSession(config, jsch, repository).apply {
++                    setConfig("PreferredAuthentications", "publickey")
++                    setSocketFactory(attempt.socketFactory(addresses))
++                }
++            try {
++                try {
++                    loadScopedCredentials(jsch, credentials, attempt::checkActive)
++                    session.connect(attempt.remainingMillis())
++                } catch (failure: JSchException) {
++                    throw connectFailure(config, repository, failure)
++                } finally {
++                    jsch.removeAllIdentity()
++                }
++                attempt.checkActive()
++                return startExec(config, session, attempt::remainingMillis, attempt::closeSocket)
++            } catch (failure: Throwable) {
++                attempt.closeSocket()
++                runCatching { session.disconnect() }
++                throw failure
++            }
++        }
++
++        private fun loadScopedCredentials(
++            jsch: JSch,
++            credentials: SshCredentials.ScopedKeyFiles,
++            checkActive: () -> Unit,
++        ) {
++            try {
++                var called = false
++                var loaded = false
++                checkActive()
++                credentials.use(checkActive) { keys ->
++                    check(!called) { "Credential scope must load exactly once" }
++                    called = true
++                    addCredentials(jsch, keys, checkActive)
++                    loaded = true
++                }
++                check(loaded) { "Credential scope did not load key files" }
++            } catch (failure: Exception) {
++                checkActive()
++                // Caller callbacks and JSch can include file paths or other credential data in errors.
++                throw SshTransportException.AuthenticationFailed(null)
++            }
++        }
++
+         private fun start(
+             config: SshExecConfig,
+             currentSession: AtomicReference<Session?>,
+@@ -221,13 +300,7 @@ public class SshExecTransport private constructor(
+             val repository = JschHostKeyRepository(config.hostKeys)
+             val jsch = JSch()
+             addCredentials(jsch, config.credentials)
+-            jsch.hostKeyRepository = repository
+-            val session =
+-                jsch.getSession(config.user, config.host, config.port).apply {
+-                    setConfig("StrictHostKeyChecking", "yes")
+-                    setConfig("PreferredAuthentications", "publickey,password")
+-                    userInfo = HeadlessUserInfo
+-                }
++            val session = newSession(config, jsch, repository)
+             currentSession.set(session)
+             setPassword(session, config.credentials)
+             try {
+@@ -242,9 +315,24 @@ public class SshExecTransport private constructor(
+             return startExec(config, session)
+         }
+ 
++        private fun newSession(
++            config: SshExecConfig,
++            jsch: JSch,
++            repository: JschHostKeyRepository,
++        ): Session {
++            jsch.hostKeyRepository = repository
++            return jsch.getSession(config.user, config.host, config.port).apply {
++                setConfig("StrictHostKeyChecking", "yes")
++                setConfig("PreferredAuthentications", "publickey,password")
++                userInfo = HeadlessUserInfo
++            }
++        }
++
+         private fun startExec(
+             config: SshExecConfig,
+             session: Session,
++            connectTimeout: () -> Int = { config.connectTimeoutMillis },
++            abortSocket: () -> Unit = {},
+         ): SshExecTransport {
+             val tail = DiagnosticTail(config.stderrTailBytes)
+             var stderrThread: Thread? = null
+@@ -262,7 +350,7 @@ public class SshExecTransport private constructor(
+                         isDaemon = true
+                         start()
+                     }
+-                channel.connect(config.connectTimeoutMillis)
++                channel.connect(connectTimeout())
+                 return SshExecTransport(
+                     config = config,
+                     session = session,
+@@ -274,9 +362,15 @@ public class SshExecTransport private constructor(
+                     stderrThread = stderrThread,
+                 )
+             } catch (failure: JSchException) {
++                abortSocket()
+                 abortStart(stderrThread, session, failure)
+             } catch (failure: IOException) {
++                abortSocket()
+                 abortStart(stderrThread, session, failure)
++            } catch (failure: CancellationException) {
++                abortSocket()
++                stderrThread?.interrupt()
++                throw failure
+             }
+         }
+ 
+@@ -310,11 +404,14 @@ public class SshExecTransport private constructor(
+         private fun addCredentials(
+             jsch: JSch,
+             credentials: SshCredentials,
++            checkActive: () -> Unit = {},
+         ) {
+             if (credentials !is SshCredentials.KeyFiles) return
+             for (path in credentials.privateKeyPaths) {
+                 try {
++                    checkActive()
+                     val passphrase = credentials.passphrase?.invoke()
++                    checkActive()
+                     if (passphrase == null) {
+                         jsch.addIdentity(path.toString())
+                     } else {
+@@ -380,6 +477,15 @@ public class SshExecTransport private constructor(
+     }
+ }
+ 
++private object QuietLogger : Logger {
++    override fun isEnabled(level: Int): Boolean = false
++
++    override fun log(
++        level: Int,
++        message: String?,
++    ): Unit = Unit
++}
++
+ /** Never answers an interactive prompt: a GUI, a service, or a test cannot supply one. */
+ private object HeadlessUserInfo : UserInfo {
+     override fun getPassphrase(): String? = null
+diff --git a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshOpenAttempt.kt b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshOpenAttempt.kt
+new file mode 100644
+index 0000000..8a4abbc
+--- /dev/null
++++ b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshOpenAttempt.kt
+@@ -0,0 +1,195 @@
++package jp.ydog.herdr.kt.transport.ssh
++
++import com.jcraft.jsch.SocketFactory
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.suspendCancellableCoroutine
++import java.io.IOException
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import java.net.Proxy
++import java.net.Socket
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.ScheduledFuture
++import java.util.concurrent.ScheduledThreadPoolExecutor
++import java.util.concurrent.TimeUnit
++import kotlin.coroutines.EmptyCoroutineContext
++import kotlin.coroutines.resume
++import kotlin.coroutines.resumeWithException
++
++internal class SshOpenAttempt(
++    private val deadline: SshOpenDeadline,
++) {
++    private sealed interface State {
++        object Opening : State
++
++        class Ready(
++            val transport: SshExecTransport,
++        ) : State
++
++        class Stopped(
++            val failure: Throwable,
++        ) : State
++
++        object Claimed : State
++    }
++
++    private val lock = Any()
++    private var state: State = State.Opening
++    private var socket: Socket? = null
++    private val handoff = CountDownLatch(1)
++
++    suspend fun open(connect: () -> SshExecTransport): SshExecTransport {
++        val context = currentCoroutineContext()
++        context.ensureActive()
++        deadline.checkActive()
++        val cancelBeforeClaim = Job(context[Job])
++        cancelBeforeClaim.invokeOnCompletion { cause -> if (cause != null) stop(cause) }
++        var alarm: ScheduledFuture<*>? = null
++        try {
++            suspendCancellableCoroutine<Unit> { continuation ->
++                val nanos = deadline.remainingNanos()
++                alarm =
++                    alarms.schedule({
++                        val timeout = deadline.timeout()
++                        if (stop(timeout)) {
++                            Dispatchers.Default.dispatch(EmptyCoroutineContext) {
++                                continuation.resumeWithException(timeout)
++                            }
++                        }
++                    }, nanos, TimeUnit.NANOSECONDS)
++                if (continuation.isActive) {
++                    Thread({
++                        val transport =
++                            try {
++                                checkActive()
++                                connect()
++                            } catch (failure: Throwable) {
++                                val reported = if (deadline.remainingNanos() == 0L) deadline.timeout() else failure
++                                if (stop(reported)) continuation.resumeWithException(reported)
++                                return@Thread
++                            }
++                        try {
++                            if (ready(transport)) {
++                                continuation.resume(Unit)
++                                handoff.await()
++                            }
++                        } finally {
++                            if (synchronized(lock) { state != State.Claimed }) {
++                                closeSocket()
++                                runCatching { transport.close() }
++                            }
++                        }
++                    }, "herdr-ssh-open-resolved").apply {
++                        isDaemon = true
++                        start()
++                    }
++                }
++            }
++            return synchronized(lock) {
++                context.ensureActive()
++                deadline.checkActive()
++                when (val current = state) {
++                    is State.Ready -> {
++                        state = State.Claimed
++                        socket = null
++                        handoff.countDown()
++                        current.transport
++                    }
++
++                    is State.Stopped -> {
++                        throw current.failure
++                    }
++
++                    else -> {
++                        error("SSH open signalled before a result was ready")
++                    }
++                }
++            }
++        } finally {
++            stop(CancellationException("SSH open was not claimed"))
++            cancelBeforeClaim.complete()
++            alarm?.cancel(false)
++        }
++    }
++
++    private fun ready(transport: SshExecTransport): Boolean =
++        synchronized(lock) {
++            if (state != State.Opening) return false
++            state = State.Ready(transport)
++            true
++        }
++
++    /** Returns true when the stop must also signal the waiter. */
++    private fun stop(failure: Throwable): Boolean =
++        synchronized(lock) {
++            val current = state
++            if (current is State.Stopped || current == State.Claimed) return false
++            state = State.Stopped(failure)
++            closeSocket()
++            handoff.countDown()
++            current == State.Opening
++        }
++
++    fun checkActive() {
++        synchronized(lock) {
++            val current = state
++            if (current is State.Stopped) throw current.failure
++            deadline.checkActive()
++        }
++    }
++
++    fun remainingMillis(): Int {
++        checkActive()
++        return deadline.remainingMillis().takeIf { it > 0 }?.toInt() ?: throw deadline.timeout()
++    }
++
++    fun closeSocket() {
++        synchronized(lock) {
++            socket?.let { runCatching { it.close() } }
++            socket = null
++        }
++    }
++
++    fun socketFactory(addresses: List<InetAddress>): SocketFactory =
++        object : SocketFactory {
++            override fun createSocket(
++                host: String,
++                port: Int,
++            ): Socket {
++                var lastFailure: IOException? = null
++                for (address in addresses) {
++                    val candidate = Socket(Proxy.NO_PROXY)
++                    try {
++                        synchronized(lock) {
++                            checkActive()
++                            socket = candidate
++                        }
++                        candidate.connect(InetSocketAddress(address, port), remainingMillis())
++                        checkActive()
++                        return candidate
++                    } catch (failure: Throwable) {
++                        runCatching { candidate.close() }
++                        if (failure !is IOException) throw failure
++                        lastFailure = failure
++                    }
++                }
++                checkActive()
++                throw IOException("SSH TCP connect failed", lastFailure)
++            }
++
++            override fun getInputStream(socket: Socket) = socket.getInputStream()
++
++            override fun getOutputStream(socket: Socket) = socket.getOutputStream()
++        }
++
++    private companion object {
++        val alarms =
++            ScheduledThreadPoolExecutor(1) { task ->
++                Thread(task, "herdr-ssh-open-alarm").apply { isDaemon = true }
++            }.apply { removeOnCancelPolicy = true }
++    }
++}
+diff --git a/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshOpenDeadline.kt b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshOpenDeadline.kt
+new file mode 100644
+index 0000000..a4aa142
+--- /dev/null
++++ b/src/jvmAndroidMain/kotlin/jp/ydog/herdr/kt/transport/ssh/SshOpenDeadline.kt
+@@ -0,0 +1,26 @@
++package jp.ydog.herdr.kt.transport.ssh
++
++import java.util.concurrent.TimeUnit
++
++/** One elapsed-time budget for resolution, credential loading, authentication, and exec startup. */
++public class SshOpenDeadline(
++    private val timeoutMillis: Int,
++) {
++    init {
++        require(timeoutMillis in 1..SshExecConfig.MAX_CONNECT_TIMEOUT_MILLIS) { "Invalid SSH open duration" }
++    }
++
++    private val endNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis.toLong())
++
++    internal fun remainingNanos(): Long = (endNanos - System.nanoTime()).coerceAtLeast(0)
++
++    /** Returns the remaining time rounded up, or zero once expired. */
++    public fun remainingMillis(): Long = (remainingNanos() + 999_999) / 1_000_000
++
++    /** Throws [SshTransportException.OpenTimeout] once the budget is exhausted. */
++    public fun checkActive() {
++        if (remainingNanos() == 0L) throw timeout()
++    }
++
++    internal fun timeout(): SshTransportException.OpenTimeout = SshTransportException.OpenTimeout(timeoutMillis)
++}
+diff --git a/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/EmbeddedSshServer.kt b/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/EmbeddedSshServer.kt
+index ceafe83..2d2c9eb 100644
+--- a/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/EmbeddedSshServer.kt
++++ b/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/EmbeddedSshServer.kt
+@@ -1,12 +1,17 @@
+ package jp.ydog.herdr.kt.transport.ssh
+ 
++import org.apache.sshd.client.future.OpenFuture
++import org.apache.sshd.common.channel.Channel
+ import org.apache.sshd.common.config.keys.PublicKeyEntry
++import org.apache.sshd.common.session.Session
++import org.apache.sshd.common.util.buffer.Buffer
+ import org.apache.sshd.server.Environment
+ import org.apache.sshd.server.ExitCallback
+ import org.apache.sshd.server.SshServer
+ import org.apache.sshd.server.auth.password.PasswordAuthenticator
+ import org.apache.sshd.server.auth.pubkey.PublickeyAuthenticator
+ import org.apache.sshd.server.channel.ChannelSession
++import org.apache.sshd.server.channel.ChannelSessionFactory
+ import org.apache.sshd.server.command.Command
+ import org.apache.sshd.server.command.CommandFactory
+ import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+@@ -119,6 +124,7 @@ internal class EmbeddedSshServer private constructor(
+             password: String? = null,
+             user: String = "tester",
+             immediateOutput: ByteArray? = null,
++            channelOpen: (() -> OpenFuture)? = null,
+         ): EmbeddedSshServer {
+             Files.createDirectories(root)
+             val state = State()
+@@ -133,6 +139,17 @@ internal class EmbeddedSshServer private constructor(
+                     setStrictFilePermissions(false)
+                 }
+             sshd.keyPairProvider = hostKeyProvider
++            if (channelOpen != null) {
++                sshd.channelFactories =
++                    listOf(
++                        object : ChannelSessionFactory() {
++                            override fun createChannel(session: Session): Channel =
++                                object : ChannelSession() {
++                                    override fun doInit(buffer: Buffer): OpenFuture = channelOpen()
++                                }
++                        },
++                    )
++            }
+             authorizedKey?.let { expected ->
+                 sshd.publickeyAuthenticator =
+                     PublickeyAuthenticator { username, given, _ ->
+diff --git a/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/SshResolvedOpenTest.kt b/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/SshResolvedOpenTest.kt
+new file mode 100644
+index 0000000..e2ae818
+--- /dev/null
++++ b/src/jvmAndroidTest/kotlin/jp/ydog/herdr/kt/transport/ssh/SshResolvedOpenTest.kt
+@@ -0,0 +1,475 @@
++package jp.ydog.herdr.kt.transport.ssh
++
++import com.jcraft.jsch.JSch
++import com.jcraft.jsch.KeyPair
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeout
++import org.apache.sshd.client.future.DefaultOpenFuture
++import org.apache.sshd.common.config.keys.PublicKeyEntry
++import org.apache.sshd.common.config.keys.PublicKeyEntryResolver
++import java.io.ByteArrayOutputStream
++import java.net.InetAddress
++import java.net.ServerSocket
++import java.net.Socket
++import java.net.SocketException
++import java.nio.file.Files
++import java.nio.file.Path
++import java.security.PublicKey
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.LinkedBlockingQueue
++import java.util.concurrent.TimeUnit.MILLISECONDS
++import java.util.concurrent.atomic.AtomicReference
++import kotlin.coroutines.CoroutineContext
++import kotlin.coroutines.EmptyCoroutineContext
++import kotlin.test.BeforeTest
++import kotlin.test.Test
++import kotlin.test.assertContentEquals
++import kotlin.test.assertEquals
++import kotlin.test.assertFailsWith
++import kotlin.test.assertFalse
++import kotlin.test.assertNotNull
++import kotlin.test.assertTrue
++
++class SshResolvedOpenTest {
++    @BeforeTest
++    fun verifyRuntime() {
++        System.getProperty("herdr.test.aar.classes")?.let { classes ->
++            val loaded =
++                Path.of(
++                    SshExecTransport::class.java.protectionDomain.codeSource.location
++                        .toURI(),
++                )
++            assertEquals(Path.of(classes), loaded)
++        }
++        assertEquals("2.28.9", JSch::class.java.`package`.implementationVersion)
++    }
++
++    @Test
++    fun cancellationClosesSilentPeer() = cancelBeforeBanner(drip = false)
++
++    @Test
++    fun cancellationClosesDrippingPeer() = cancelBeforeBanner(drip = true)
++
++    private fun cancelBeforeBanner(drip: Boolean) =
++        runBlocking {
++            BannerPeer(drip).use { peer ->
++                EncryptedKey().use { key ->
++                    val waiting =
++                        async(start = CoroutineStart.UNDISPATCHED) {
++                            open(peer.port, key, timeout = 10_000).close()
++                        }
++                    peer.awaitReady()
++                    assertTrue(key.released, "lease must end before the peer sees any SSH traffic")
++                    withTimeout(1_000) {
++                        waiting.cancel()
++                        withContext(Dispatchers.IO) { peer.awaitClose(950) }
++                        waiting.join()
++                    }
++                    key.awaitWorkerExit()
++                }
++            }
++        }
++
++    @Test
++    fun oneDeadlineClosesDrippingPeer() = expireBeforeBanner(drip = true)
++
++    @Test
++    fun oneDeadlineClosesSilentPeer() = expireBeforeBanner(drip = false)
++
++    private fun expireBeforeBanner(drip: Boolean) =
++        runBlocking {
++            BannerPeer(drip).use { peer ->
++                EncryptedKey().use { key ->
++                    withTimeout(2_000) {
++                        val waiting =
++                            async(start = CoroutineStart.UNDISPATCHED) {
++                                assertFailsWith<SshTransportException.OpenTimeout> {
++                                    open(peer.port, key, timeout = 1_000).close()
++                                }
++                            }
++                        withContext(Dispatchers.IO) {
++                            peer.awaitReady()
++                            peer.awaitClose(1_500)
++                        }
++                        waiting.await()
++                    }
++                    key.awaitWorkerExit()
++                }
++            }
++        }
++
++    @Test
++    fun oneDeadlineClosesAuthenticatedPeerWithChannelOpenUnacknowledged() =
++        runBlocking {
++            EncryptedKey().use { key ->
++                val channelRequested = CountDownLatch(1)
++                key
++                    .server(channelOpen = {
++                        channelRequested.countDown()
++                        DefaultOpenFuture("withhold-channel-ack", null)
++                    })
++                    .use { server ->
++                        val waiting =
++                            async(start = CoroutineStart.UNDISPATCHED) {
++                                assertFailsWith<SshTransportException.OpenTimeout> {
++                                    open(server.port, key, server.hostKey, timeout = 2_000).close()
++                                }
++                            }
++                        assertTrue(channelRequested.await(2_000, MILLISECONDS), "authenticated channel open was not observed")
++                        assertTrue(key.released)
++                        withTimeout(3_000) { waiting.await() }
++                        server.awaitNoActiveSessions(1_000)
++                        assertEquals(0, server.commandStarts)
++                        key.awaitWorkerExit()
++                    }
++            }
++        }
++
++    @Test
++    fun resolvedAddressIsNotThePinEndpoint() =
++        runBlocking {
++            EncryptedKey().use { key ->
++                key.server().use { server ->
++                    val failure =
++                        assertFailsWith<SshTransportException.HostKeyRejected> {
++                            open(server.port, key).close()
++                        }
++                    assertEquals(PIN_HOST, failure.host)
++                    assertEquals(server.port, failure.port)
++                    assertEquals(0, server.authenticationAttempts)
++                    assertEquals(0, server.commandStarts)
++                    assertTrue(key.released)
++                    key.awaitWorkerExit()
++                }
++            }
++            EncryptedKey().use { key ->
++                key.server().use { server ->
++                    open(server.port, key, server.hostKey).use { transport ->
++                        val byte = ByteArray(1)
++                        assertEquals(1, withTimeout(2_000) { transport.read(byte) })
++                        assertContentEquals(byteArrayOf(13), byte)
++                        assertTrue(key.released)
++                    }
++                    key.awaitWorkerExit()
++                }
++            }
++        }
++
++    @Test
++    fun cancelledBeforeLoadDeniesPassphraseAndNeverDials() = cancelDuringCredentials(Pause.BEFORE_LOAD)
++
++    @Test
++    fun cancelledDuringCallbackReturnsBeforeLeaseCleanupAndNeverDials() = cancelDuringCredentials(Pause.IN_CALLBACK)
++
++    @Test
++    fun cancelledAfterCallbackKeepsLeaseValidUntilLoadReturns() = cancelDuringCredentials(Pause.AFTER_CALLBACK)
++
++    @Test
++    fun expiredBudgetDoesNotStartCredentialsOrDial() =
++        runBlocking {
++            BannerPeer(drip = false).use { peer ->
++                EncryptedKey().use { key ->
++                    val deadline = SshOpenDeadline(1)
++                    while (deadline.remainingMillis() > 0) delay(1)
++                    assertFailsWith<SshTransportException.OpenTimeout> {
++                        open(peer.port, key, deadline = deadline).close()
++                    }
++                    assertFalse(key.workerStarted)
++                    peer.assertNeverAccepted()
++                }
++            }
++        }
++
++    @Test
++    fun deadlineReturnsWhileCredentialCallbackIsStillEntered() = cancelDuringCredentials(Pause.IN_CALLBACK, expire = true)
++
++    private enum class Pause { BEFORE_LOAD, IN_CALLBACK, AFTER_CALLBACK }
++
++    private fun cancelDuringCredentials(
++        pause: Pause,
++        expire: Boolean = false,
++    ) = runBlocking {
++        val entered = CountDownLatch(1)
++        val releaseWorker = CountDownLatch(1)
++        val pauseWorker = {
++            entered.countDown()
++            check(releaseWorker.await(5_000, MILLISECONDS)) { "credential worker was not released" }
++        }
++        EncryptedKey(
++            beforeLoad = if (pause == Pause.BEFORE_LOAD) pauseWorker else ({}),
++            beforePassphraseReturns = if (pause == Pause.IN_CALLBACK) pauseWorker else ({}),
++            afterPassphraseReturns = if (pause == Pause.AFTER_CALLBACK) pauseWorker else ({}),
++        ).use { key ->
++            BannerPeer(drip = false).use { peer ->
++                try {
++                    val waiting =
++                        async(start = CoroutineStart.UNDISPATCHED) {
++                            if (expire) {
++                                assertFailsWith<SshTransportException.OpenTimeout> {
++                                    open(peer.port, key, timeout = 1_000).close()
++                                }
++                            } else {
++                                open(peer.port, key, timeout = 10_000).close()
++                            }
++                        }
++                    assertTrue(entered.await(2_000, MILLISECONDS))
++                    if (expire) withTimeout(2_000) { waiting.await() } else withTimeout(1_000) { waiting.cancelAndJoin() }
++                    assertFalse(key.released)
++                    assertEquals(pause != Pause.BEFORE_LOAD, key.passphraseRequested)
++                    assertTrue(key.secretIsIntact)
++                    assertTrue(key.pathExists)
++                } finally {
++                    releaseWorker.countDown()
++                    key.awaitWorkerExit()
++                }
++                assertTrue(key.released)
++                assertEquals(pause != Pause.BEFORE_LOAD, key.passphraseRequested)
++                assertEquals(pause == Pause.AFTER_CALLBACK, key.loadReturned)
++                peer.assertNeverAccepted()
++            }
++        }
++    }
++
++    @Test
++    fun cancellationClosesReadyButUndeliveredTransport() = stopBeforeClaim(cancel = true)
++
++    @Test
++    fun deadlineClosesReadyButUndeliveredTransport() = stopBeforeClaim(cancel = false)
++
++    private fun stopBeforeClaim(cancel: Boolean) =
++        runBlocking {
++            EncryptedKey().use { key ->
++                key.server().use { server ->
++                    val dispatcher = HoldDispatch()
++                    val waiting =
++                        async(dispatcher, start = CoroutineStart.UNDISPATCHED) {
++                            if (cancel) {
++                                open(server.port, key, server.hostKey, timeout = 10_000).use { error("Delivered after cancel") }
++                            } else {
++                                assertFailsWith<SshTransportException.OpenTimeout> {
++                                    open(server.port, key, server.hostKey, timeout = 2_000).close()
++                                }
++                            }
++                        }
++                    try {
++                        val claim = assertNotNull(dispatcher.queue.poll(2_000, MILLISECONDS), "result did not reach dispatch")
++                        try {
++                            assertTrue(key.released)
++                            assertEquals(1, server.commandStarts)
++                            if (cancel) waiting.cancel()
++                            server.awaitNoActiveSessions(if (cancel) 1_000 else 3_000)
++                        } finally {
++                            claim.run()
++                        }
++                        withTimeout(1_000) { waiting.awaitUnlessCancelled() }
++                    } finally {
++                        waiting.cancel()
++                        dispatcher.release()
++                    }
++                    server.awaitNoActiveSessions(1_000)
++                    key.awaitWorkerExit()
++                }
++            }
++        }
++
++    private suspend fun open(
++        port: Int,
++        key: EncryptedKey,
++        pin: SshHostKey? = null,
++        timeout: Int = 10_000,
++        deadline: SshOpenDeadline = SshOpenDeadline(timeout),
++    ): SshExecTransport {
++        val store = InMemorySshHostKeyStore()
++        if (pin != null) store.record(PIN_HOST, port, pin)
++        return SshExecTransport.openResolved(
++            SshExecConfig(PIN_HOST, "tester", key.credentials, SshHostKeyVerification(store), port = port),
++            listOf(LOOPBACK),
++            deadline,
++        )
++    }
++
++    private inline fun <T> SshExecTransport.use(block: (SshExecTransport) -> T): T =
++        try {
++            block(this)
++        } finally {
++            close()
++        }
++
++    private suspend fun <T> kotlinx.coroutines.Deferred<T>.awaitUnlessCancelled() {
++        if (isCancelled) {
++            join()
++        } else {
++            await()
++        }
++    }
++
++    private class HoldDispatch : CoroutineDispatcher() {
++        val queue = LinkedBlockingQueue<Runnable>()
++
++        private var holding = true
++
++        @Synchronized
++        override fun dispatch(
++            context: CoroutineContext,
++            block: Runnable,
++        ) {
++            if (holding) queue.add(block) else Dispatchers.Default.dispatch(context, block)
++        }
++
++        @Synchronized
++        fun release() {
++            holding = false
++            while (true) {
++                val block = queue.poll() ?: return
++                Dispatchers.Default.dispatch(EmptyCoroutineContext, block)
++            }
++        }
++    }
++
++    private class EncryptedKey(
++        private val beforeLoad: () -> Unit = {},
++        private val beforePassphraseReturns: () -> Unit = {},
++        private val afterPassphraseReturns: () -> Unit = {},
++    ) : AutoCloseable {
++        private val root = Files.createTempDirectory("herdr-ssh-resolved-")
++        private val path = root.resolve("encrypted")
++        private val passphrase = "loopback-test-only".toByteArray()
++        private val worker = AtomicReference<Thread>()
++        private val publicKey: PublicKey
++        private val encrypted: ByteArray
++        val workerStarted: Boolean get() = worker.get() != null
++        val released: Boolean get() = !pathExists && passphrase.all { it == 0.toByte() }
++        val pathExists: Boolean get() = Files.exists(path)
++        val secretIsIntact: Boolean get() = passphrase.contentEquals("loopback-test-only".toByteArray())
++
++        @Volatile var passphraseRequested = false
++            private set
++
++        @Volatile var loadReturned = false
++            private set
++
++        init {
++            val key = KeyPair.genKeyPair(JSch(), KeyPair.RSA, 2048)
++            try {
++                encrypted = ByteArrayOutputStream().also { key.writePrivateKey(it, passphrase) }.toByteArray()
++                val publicLine = ByteArrayOutputStream().also { key.writePublicKey(it, "herdr-loopback") }
++                publicKey =
++                    PublicKeyEntry
++                        .parsePublicKeyEntry(publicLine.toString(Charsets.UTF_8))
++                        .resolvePublicKey(null, emptyMap<String, String>(), PublicKeyEntryResolver.IGNORING)
++            } finally {
++                key.dispose()
++            }
++        }
++
++        val credentials =
++            SshCredentials.ScopedKeyFiles { checkActive, load ->
++                worker.set(Thread.currentThread())
++                Files.write(path, encrypted)
++                try {
++                    beforeLoad()
++                    val leasedPath =
++                        object : Path by path {
++                            override fun toString(): String {
++                                afterPassphraseReturns()
++                                check(secretIsIntact && pathExists)
++                                return path.toString()
++                            }
++                        }
++                    load(
++                        SshCredentials.KeyFiles(listOf(leasedPath)) {
++                            checkActive()
++                            passphraseRequested = true
++                            beforePassphraseReturns()
++                            passphrase
++                        },
++                    )
++                    loadReturned = true
++                } finally {
++                    passphrase.fill(0)
++                    Files.delete(path)
++                }
++            }
++
++        fun server(channelOpen: (() -> DefaultOpenFuture)? = null): EmbeddedSshServer =
++            EmbeddedSshServer
++                .start(root.resolve("server"), authorizedKey = publicKey, immediateOutput = byteArrayOf(13), channelOpen = channelOpen)
++
++        fun awaitWorkerExit() {
++            val thread = assertNotNull(worker.get(), "SDK worker never entered the credential scope")
++            thread.join(2_000)
++            assertFalse(thread.isAlive, "SDK worker did not settle")
++        }
++
++        override fun close() {
++            root.toFile().deleteRecursively()
++        }
++    }
++
++    private class BannerPeer(
++        drip: Boolean,
++    ) : AutoCloseable {
++        private val listener = ServerSocket(0, 1, LOOPBACK)
++        private val ready = CountDownLatch(1)
++        private val peerClosed = CountDownLatch(1)
++        private val accepted = CountDownLatch(1)
++        private val connection = AtomicReference<Socket>()
++        val port: Int get() = listener.localPort
++        private val thread =
++            Thread({
++                try {
++                    listener.accept().use { socket ->
++                        connection.set(socket)
++                        accepted.countDown()
++                        val input = socket.getInputStream().bufferedReader()
++                        check(input.readLine().startsWith("SSH-"))
++                        if (drip) {
++                            val notice = "notice\r\n".toByteArray()
++                            var writes = 0
++                            while (true) {
++                                socket.getOutputStream().write(notice)
++                                if (++writes == 3) ready.countDown()
++                                Thread.sleep(25)
++                            }
++                        } else {
++                            ready.countDown()
++                            while (input.read() != -1) {
++                            }
++                            peerClosed.countDown()
++                        }
++                    }
++                } catch (failure: SocketException) {
++                    if (ready.count == 0L) peerClosed.countDown()
++                } catch (_: InterruptedException) {
++                }
++            }, "herdr-test-banner-peer").apply {
++                isDaemon = true
++                start()
++            }
++
++        fun awaitReady() = assertTrue(ready.await(2_000, MILLISECONDS), "peer did not see client identification")
++
++        fun awaitClose(millis: Long) = assertTrue(peerClosed.await(millis, MILLISECONDS), "peer did not see socket close")
++
++        fun assertNeverAccepted() = assertFalse(accepted.await(100, MILLISECONDS), "cancelled credential load dialed")
++
++        override fun close() {
++            listener.close()
++            connection.get()?.close()
++            thread.interrupt()
++            thread.join(2_000)
++        }
++    }
++
++    private companion object {
++        const val PIN_HOST = "saved-host.invalid"
++        val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
++    }
++}
