@@ -132,7 +132,9 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
         if (draft.hostKey.isNotBlank() && SetupField.HostKey in errors) {
             Text("Paste one OpenSSH RSA host public key line (ssh-rsa, 2048–8192 bits).", color = MaterialTheme.colorScheme.error)
         }
-        Text("Obtain the host key from a trusted source and compare its fingerprint before continuing.")
+        Text(
+            "Obtain the server RSA public key through a trusted administrator channel. On the server, run ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub and compare the fingerprint. Do not use ssh-keyscan as proof. This server key is not Kelpi’s client key for authorized_keys.",
+        )
         fingerprint?.let {
             Text("Host fingerprint: $it")
             Row {
@@ -143,6 +145,16 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
                 )
                 Text("I verified this fingerprint for this host and port")
             }
+        }
+        OutlinedTextField(
+            value = draft.structuredTerminal,
+            onValueChange = { draft.structuredTerminal = it },
+            label = { Text("Core terminal address (optional)") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text("Match the terminal configured for the host relay, for example t1 or box/t1. Leave blank for terminal-only access.")
+        if (SetupField.StructuredTerminal in errors) {
+            Text("Enter a valid Core terminal address, such as t1 or box/t1.", color = MaterialTheme.colorScheme.error)
         }
         Button(
             onClick = {
