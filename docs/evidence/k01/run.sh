@@ -13,4 +13,4 @@ cp "$here/probe.py" "$work/probe/"
 cp "$here/consumer/build.gradle.kts" "$here/consumer/settings.gradle.kts" "$work/probe/consumer/"
 cp -R "$here/consumer/src" "$work/probe/consumer/"
 "$work/sdk/gradlew" --no-daemon -p "$work/sdk" -PreleaseRepository="$work/maven" publishAllPublicationsToReleaseTestRepository
-python3 "$work/probe/probe.py" "$work/sdk/gradlew" "$work/maven" "$repo/app/src/main/java"
+python3 "$work/probe/probe.py" "$work/sdk/gradlew" "$work/maven" "$repo/app/src/main/java/jp/ydog/kelpi/keys"
