@@ -13,8 +13,10 @@ import java.io.DataOutputStream
 import java.util.Base64
 
 class SetupDraftTest {
-    private val credential = SshKey.generate()
-    private val pin = credential.authorizedKey
+    companion object {
+        private val credential by lazy { SshKey.generate() }
+        private val pin by lazy { credential.authorizedKey }
+    }
 
     private fun ready() =
         SetupDraft().apply {
@@ -22,7 +24,7 @@ class SetupDraftTest {
             port = "2222"
             username = " alice "
             hostKey = pin
-            this.credential = this@SetupDraftTest.credential
+            this.credential = SetupDraftTest.credential
             confirmed = true
         }
 
@@ -42,41 +44,48 @@ class SetupDraftTest {
     @Test
     fun rejectsMalformedAndMismatchedPins() {
         val draft = ready()
-        for (invalid in listOf(
-            "SHA256:abc",
-            "ssh-rsa !!!",
-            "ssh-ed25519 ${pin.substringAfter(' ')}",
-            "ssh-rsa AAAA",
-            "ssh-rsa AAAAB3NzaC1yc2EB",
-        )) {
+        val invalidPins =
+            listOf(
+                "SHA256:abc",
+                "ssh-rsa !!!",
+                "ssh-ed25519 ${pin.substringAfter(' ')}",
+                "ssh-rsa AAAA",
+                "ssh-rsa AAAAB3NzaC1yc2EB",
+                "ssh-rsa\n${pin.substringAfter(' ')}",
+                "$pin\n$pin",
+                "$pin comment\u2028$pin",
+                "$pin comment\u0000",
+                keyLine("ssh-rsa", byteArrayOf(3), byteArrayOf(15)),
+                keyLine("ssh-rsa", byteArrayOf(1), ByteArray(256) { 127 }),
+                keyLine("ssh-rsa", byteArrayOf(4), ByteArray(256) { 127 }),
+                keyLine("ssh-rsa", byteArrayOf(3), ByteArray(256) { 126 }),
+                keyLine("ssh-rsa", byteArrayOf(0, 3), ByteArray(256) { 127 }),
+                keyLine("ecdsa-sha2-nistp256", "nistp256".toByteArray(), byteArrayOf(4) + ByteArray(64)),
+                keyLine("ssh-ed25519", ByteArray(32)),
+            )
+        for (invalid in invalidPins) {
             draft.hostKey = invalid
-            assertNull(draft.hostKeyPreview())
+            assertNull(invalid, draft.hostKeyPreview())
             assertTrue(SetupField.HostKey in (draft.validate() as SetupValidation.Invalid).errors)
         }
-        draft.hostKey = "$pin ordinary comment"
+        draft.hostKey = "$pin ordinary\tcomment\r\n"
         assertNotNull(draft.hostKeyPreview())
         draft.hostKey = "x".repeat(16385)
         assertNull(draft.hostKeyPreview())
     }
 
-    @Test
-    fun validatesEd25519KeyStructure() {
-        fun encoded(size: Int): String {
-            val bytes = ByteArrayOutputStream()
-            DataOutputStream(bytes).use { output ->
-                val algorithm = "ssh-ed25519".toByteArray()
-                output.writeInt(algorithm.size)
-                output.write(algorithm)
-                output.writeInt(size)
-                output.write(ByteArray(size) { 1 })
+    private fun keyLine(
+        algorithm: String,
+        vararg fields: ByteArray,
+    ): String {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { output ->
+            for (field in arrayOf(algorithm.toByteArray(), *fields)) {
+                output.writeInt(field.size)
+                output.write(field)
             }
-            return "ssh-ed25519 ${Base64.getEncoder().encodeToString(bytes.toByteArray())}"
         }
-        val draft = ready()
-        draft.hostKey = encoded(32)
-        assertNotNull(draft.hostKeyPreview())
-        draft.hostKey = encoded(31)
-        assertNull(draft.hostKeyPreview())
+        return "$algorithm ${Base64.getEncoder().encodeToString(bytes.toByteArray())}"
     }
 
     @Test
@@ -97,17 +106,42 @@ class SetupDraftTest {
     }
 
     @Test
-    fun rejectsOversizedHostAndUsername() {
+    fun acceptsOnlyBareHostnamesAndIpLiterals() {
         val draft = ready()
-        draft.host = "a".repeat(1024)
-        draft.username = "b".repeat(1024)
-        draft.confirmed = true
-        assertTrue(draft.validate() is SetupValidation.Valid)
-        draft.host += "a"
-        draft.username += "b"
-        val errors = (draft.validate() as SetupValidation.Invalid).errors
-        assertTrue(SetupField.Host in errors)
-        assertTrue(SetupField.Username in errors)
+        for (host in listOf("box", "example.org.", "192.0.2.42", "2001:db8::1", "::ffff:192.0.2.42")) {
+            draft.host = host
+            draft.confirmed = true
+            assertTrue(host, draft.validate() is SetupValidation.Valid)
+        }
+        for (host in listOf(
+            "ssh://box",
+            "https://box/path",
+            "box:22",
+            "alice@box",
+            "box/path",
+            "box?query",
+            "box#fragment",
+            "[2001:db8::1]",
+            "fe80::1%wlan0",
+            "2001:::1",
+            "192.0.2.256",
+            "127.1",
+            "bad..box",
+            "a".repeat(64),
+        )) {
+            draft.host = host
+            draft.confirmed = true
+            assertTrue(host, SetupField.Host in (draft.validate() as SetupValidation.Invalid).errors)
+        }
+    }
+
+    @Test
+    fun rejectsUsernamesTheSdkCannotUse() {
+        val draft = ready()
+        for (username in listOf("alice@host", "alice:host", "alice bob", "a".repeat(1025))) {
+            draft.username = username
+            assertTrue(username, SetupField.Username in (draft.validate() as SetupValidation.Invalid).errors)
+        }
     }
 
     @Test
@@ -115,9 +149,40 @@ class SetupDraftTest {
         val draft = ready()
         draft.hostKey = "bad"
         draft.confirmed = true
+        assertFalse(draft.confirmed)
         assertTrue(SetupField.HostKey in (draft.validate() as SetupValidation.Invalid).errors)
         draft.hostKey = pin
         assertFalse(draft.confirmed)
+    }
+
+    @Test
+    fun continueConsumesOnlyTheCurrentConfirmedInput() {
+        val draft = ready()
+        assertTrue(draft.validate() is SetupValidation.Valid)
+
+        draft.host = "ssh://other.example"
+        assertNull(draft.consume())
+        draft.host = "example.org"
+        assertNull(draft.consume())
+        draft.confirmed = true
+        draft.hostKey = "$pin another comment"
+        draft.username = "bob"
+
+        val input = draft.consume()!!
+        assertEquals("bob", input.username)
+        assertSame(credential, input.credential)
+        assertNull(draft.consume())
+    }
+
+    @Test
+    fun changingToAnotherValidPinRequiresVerification() {
+        val draft = ready()
+        val replacement = SshKey.generate().authorizedKey
+        draft.hostKey = replacement
+        assertNotNull(draft.hostKeyPreview())
+        assertNull(draft.consume())
+        draft.hostKey = pin
+        assertNull(draft.consume())
     }
 
     @Test

@@ -1,83 +1,73 @@
 package jp.ydog.kelpi.setup
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.kelpi.keys.SshKey
-import java.nio.ByteBuffer
-import java.util.Base64
+
+private data class HostIdentity(
+    val address: String,
+    val port: Int,
+    val key: SshHostKey,
+)
 
 internal class SetupDraft {
-    var host: String = ""
-        set(value) {
-            if (field != value) confirmed = false
-            field = value
-        }
-    var port: String = "22"
-        set(value) {
-            if (field != value) confirmed = false
-            field = value
-        }
-    var username: String = ""
-    var hostKey: String = ""
-        set(value) {
-            if (field != value) confirmed = false
-            field = value
-        }
-    var credential: SshKey? = null
-    var confirmed: Boolean = false
+    private var addressText by mutableStateOf("")
+    private var portText by mutableStateOf("22")
+    private var pin by mutableStateOf<Pair<String, SshHostKey?>>("" to null)
+    private var verifiedHost by mutableStateOf<HostIdentity?>(null)
 
-    fun hostKeyPreview(): SshHostKey? {
-        if (hostKey.length > 16384) return null
-        val parts = hostKey.trim().split(Regex("\\s+"), limit = 3)
-        if (parts.size < 2) return null
-        return try {
-            val blob = Base64.getDecoder().decode(parts[1])
-            val key = SshHostKey.fromBlob(blob)
-            if (key.algorithm == parts[0] && validKeyBlob(blob, key.algorithm)) key else null
-        } catch (_: IllegalArgumentException) {
-            null
+    var host: String
+        get() = addressText
+        set(value) {
+            addressText = value
+            retainCurrentVerification()
         }
-    }
+    var port: String
+        get() = portText
+        set(value) {
+            portText = value
+            retainCurrentVerification()
+        }
+    var hostKey: String
+        get() = pin.first
+        set(value) {
+            pin = value to parseSetupHostKey(value)
+            retainCurrentVerification()
+        }
+    var username by mutableStateOf("")
+    var credential by mutableStateOf<SshKey?>(null)
+    var confirmed: Boolean
+        get() = verifiedHost?.let { it == currentHost() } == true
+        set(value) {
+            verifiedHost = if (value) currentHost() else null
+        }
+
+    fun hostKeyPreview(): SshHostKey? = pin.second
 
     fun validate(): SetupValidation = SetupInput.validate(this)
-}
 
-private fun validKeyBlob(
-    blob: ByteArray,
-    algorithm: String,
-): Boolean {
-    val buffer = ByteBuffer.wrap(blob)
-
-    fun string(): ByteArray? {
-        if (buffer.remaining() < 4) return null
-        val length = buffer.int
-        if (length < 0 || length > buffer.remaining()) return null
-        return ByteArray(length).also { buffer.get(it) }
+    fun consume(): SetupInput? {
+        val input = (validate() as? SetupValidation.Valid)?.value ?: return null
+        credential = null
+        return input
     }
 
-    fun positiveInteger(value: ByteArray?): Boolean =
-        value != null && value.isNotEmpty() && value[0] >= 0 && value.any { it != 0.toByte() } &&
-            (value.size == 1 || value[0] != 0.toByte() || value[1] < 0)
+    private fun currentHost(): HostIdentity? {
+        val address = parseHost() ?: return null
+        val port = parsePort() ?: return null
+        val key = hostKeyPreview() ?: return null
+        return HostIdentity(address, port, key)
+    }
 
-    if (string()?.toString(Charsets.US_ASCII) != algorithm) return false
-    val valid =
-        when (algorithm) {
-            "ssh-rsa" -> positiveInteger(string()) && positiveInteger(string())
-            "ssh-ed25519" -> string()?.size == 32
-            "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521" -> {
-                val curve = algorithm.removePrefix("ecdsa-sha2-")
-                val size =
-                    when (curve) {
-                        "nistp256" -> 65
-                        "nistp384" -> 97
-                        else -> 133
-                    }
-                val name = string()?.toString(Charsets.US_ASCII)
-                val point = string()
-                name == curve && point?.size == size && point[0] == 4.toByte()
-            }
-            else -> false
-        }
-    return valid && !buffer.hasRemaining()
+    private fun retainCurrentVerification() {
+        if (!confirmed) verifiedHost = null
+    }
+
+    fun parseHost(): String? = host.trim().takeIf(::isSetupHostAddress)
+
+    fun parsePort(): Int? = port.toIntOrNull()?.takeIf { it in 1..65535 }
 }
 
 internal enum class SetupField { Host, Port, Username, HostKey, Credential, Confirmation }
@@ -102,23 +92,21 @@ internal class SetupInput private constructor(
     companion object {
         fun validate(draft: SetupDraft): SetupValidation {
             val errors = mutableSetOf<SetupField>()
-            val host = draft.host.trim()
+            val host = draft.parseHost()
             val username = draft.username.trim()
-            val port = draft.port.toIntOrNull()
+            val port = draft.parsePort()
             val pin = draft.hostKeyPreview()
             val credential = draft.credential
-            if (host.isEmpty() || host.length > 1024 || host.any { it.isWhitespace() || it.isISOControl() }) {
-                errors += SetupField.Host
-            }
-            if (port == null || port !in 1..65535) errors += SetupField.Port
-            if (username.isEmpty() || username.length > 1024 || username.any { it.isWhitespace() || it.isISOControl() }) {
+            if (host == null) errors += SetupField.Host
+            if (port == null) errors += SetupField.Port
+            if (username.length !in 1..1024 || username.any { it.isWhitespace() || it.isISOControl() || it in "@:" }) {
                 errors += SetupField.Username
             }
             if (pin == null) errors += SetupField.HostKey
             if (credential == null) errors += SetupField.Credential
             if (!draft.confirmed) errors += SetupField.Confirmation
             if (errors.isNotEmpty()) return SetupValidation.Invalid(errors)
-            return SetupValidation.Valid(SetupInput(host, port!!, username, pin!!, credential!!))
+            return SetupValidation.Valid(SetupInput(host!!, port!!, username, pin!!, credential!!))
         }
     }
 }
