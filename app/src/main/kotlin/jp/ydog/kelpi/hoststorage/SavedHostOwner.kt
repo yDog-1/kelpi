@@ -11,6 +11,7 @@ import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.setup.SetupInput
+import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -18,28 +19,54 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** The future K03 caller must use this owner for saved-host operations, not the stores directly. */
+internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnection.Command) -> ByteStreamTransport =
+    { id, command ->
+        try {
+            ssh.open(id, listOf(command.executable))
+        } catch (failure: SavedHostOpenException) {
+            currentCoroutineContext().ensureActive()
+            when (failure.reason) {
+                SavedHostOpenException.Reason.HOST_KEY_CHANGED -> throw HostTrustFailure(HostTrustFailure.Reason.CHANGED)
+                SavedHostOpenException.Reason.HOST_KEY_UNKNOWN -> throw HostTrustFailure(HostTrustFailure.Reason.UNKNOWN)
+                else -> throw failure
+            }
+        }
+    }
+
+/** Process owner for saved-host admission, connections, and removal. */
 internal class SavedHostOwner(
     private val profiles: HostProfileStore,
     private val drafts: DraftOwners,
     private val lifetime: CoroutineScope,
-    private val open: suspend (HostProfile, ForegroundConnection.Command) -> ByteStreamTransport,
+    private val open: suspend (UUID, ForegroundConnection.Command) -> ByteStreamTransport,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val saveProfile: (UUID, HostProfile) -> Unit = profiles::save,
+    private val chatDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
+    data class ProfileSummary(
+        val id: UUID,
+        val host: String,
+        val port: Int,
+        val username: String,
+        val fingerprint: String,
+    )
+
     private sealed interface Slot {
         data object Unloaded : Slot
 
         class Empty : Slot
 
         data class Saved(
+            val profile: ProfileSummary,
             val foreground: ForegroundConnection,
             val chat: Job,
         ) : Slot {
@@ -51,7 +78,7 @@ internal class SavedHostOwner(
         ) : Slot
 
         data class PendingRemoval(
-            val saved: Saved,
+            val id: UUID,
         ) : Slot
     }
 
@@ -65,13 +92,20 @@ internal class SavedHostOwner(
         gate.withLock {
             when (val current = slot) {
                 is Slot.Saved -> return current.id
-                is Slot.Empty -> return null
+                is Slot.Empty, is Slot.PendingRemoval -> return null
                 Slot.Unloaded -> slot = loading
                 else -> error("Saved host slot is unavailable")
             }
         }
         try {
-            for (id in removal.pendingIds()) removal.resume(id)
+            for (id in removal.pendingIds()) {
+                try {
+                    removal.resume(id)
+                } catch (failure: Exception) {
+                    withContext(NonCancellable) { gate.withLock { slot = Slot.PendingRemoval(id) } }
+                    throw failure
+                }
+            }
             val record =
                 withContext(dispatcher) {
                     val ids = profiles.ids()
@@ -124,11 +158,18 @@ internal class SavedHostOwner(
             id
         }
 
-    suspend fun connect(id: UUID): StateFlow<ForegroundConnection.State>? =
+    suspend fun profileSummary(): ProfileSummary? = gate.withLock { (slot as? Slot.Saved)?.profile }
+
+    suspend fun summary(id: UUID): Flow<ForegroundConnection.Summary>? = gate.withLock { admitted(id)?.foreground?.summary }
+
+    /** Observe the admitted slot without opening a transport, even after Core EOF. */
+    suspend fun observe(id: UUID): Flow<ForegroundConnection.Access>? = gate.withLock { admitted(id)?.foreground?.access }
+
+    suspend fun connect(id: UUID): Flow<ForegroundConnection.Access>? =
         gate.withLock {
             val foreground = admitted(id)?.foreground ?: return null
             foreground.connect()
-            foreground.state
+            foreground.access
         }
 
     suspend fun retryTrust(id: UUID): Boolean = gate.withLock { admitted(id)?.foreground }?.retryTrust() ?: false
@@ -157,25 +198,43 @@ internal class SavedHostOwner(
         return job
     }
 
-    /** Invoke outside the registered consumers. Retry with the same ID if removal fails. */
-    suspend fun removeConfirmed(id: UUID): Boolean {
-        val draining =
+    suspend fun pendingRemovalId(): UUID? = gate.withLock { (slot as? Slot.PendingRemoval)?.id }
+
+    /** Invoke outside the registered consumers. */
+    suspend fun removeConfirmed(id: UUID): Boolean = remove(id)
+
+    /** Retry the same removal without admitting the old slot. Call [load] after a successful retry. */
+    suspend fun retryPendingRemoval(): Boolean = remove(null)
+
+    private suspend fun remove(expectedId: UUID?): Boolean {
+        val (id, draining) =
             gate.withLock {
-                val saved = (slot as? Slot.PendingRemoval)?.saved ?: admitted(id) ?: return false
-                if (saved.id != id) return false
-                saved.foreground.revoke()
-                slot = Slot.Busy(saved)
-                saved
+                val current = slot
+                val claim =
+                    when (current) {
+                        is Slot.Saved -> {
+                            if (current.id != expectedId) return false
+                            current.foreground.revoke()
+                            current.id to current
+                        }
+                        is Slot.PendingRemoval -> {
+                            if (expectedId != null && current.id != expectedId) return false
+                            current.id to null
+                        }
+                        else -> return false
+                    }
+                slot = Slot.Busy(claim.second)
+                claim
             }
         withContext(NonCancellable) {
             try {
                 removal.removeConfirmed(id)
             } catch (failure: Exception) {
                 stopAndJoinConsumers(id)
-                gate.withLock { slot = Slot.PendingRemoval(draining) }
+                gate.withLock { slot = Slot.PendingRemoval(id) }
                 throw failure
             }
-            gate.withLock { slot = Slot.Empty() }
+            gate.withLock { slot = if (draining == null) Slot.Unloaded else Slot.Empty() }
         }
         return true
     }
@@ -194,7 +253,15 @@ internal class SavedHostOwner(
         profile: HostProfile,
     ): Slot.Saved =
         Slot.Saved(
-            ForegroundConnection(id, profile, lifetime, profile.structuredTerminal?.let { TerminalTarget(TerminalId(it.value)) }, open),
+            ProfileSummary(id, profile.host, profile.port, profile.username, profile.pinFingerprint()),
+            ForegroundConnection(
+                id,
+                lifetime,
+                profile.structuredTerminal?.let { TerminalTarget(TerminalId(it.value)) },
+                chatDispatcher,
+                { drafts.forHost(HostProfileId(id.toString())) },
+                open,
+            ),
             SupervisorJob(lifetime.coroutineContext[Job]),
         )
 
@@ -202,15 +269,12 @@ internal class SavedHostOwner(
         private var owner: SavedHostOwner? = null
 
         @Synchronized
-        fun get(
-            context: Context,
-            open: suspend (HostProfile, ForegroundConnection.Command) -> ByteStreamTransport,
-        ): SavedHostOwner =
+        fun get(context: Context): SavedHostOwner =
             owner ?: SavedHostOwner(
                 HostProfileStore(context.applicationContext),
                 AppDraftOwners.get(context.applicationContext),
                 CoroutineScope(SupervisorJob() + Dispatchers.Default),
-                open,
+                savedHostOpener(SavedHostSsh(context.applicationContext)),
             ).also { owner = it }
     }
 }

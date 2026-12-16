@@ -35,7 +35,9 @@ import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class ChatDriverActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,7 +65,12 @@ class ChatDriverActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             val chat =
                 remember(delayedClient) {
-                    ChatController(delayedClient, DraftController(InMemoryDraftPersistence(), scope, draftIoDispatcher), scope)
+                    ChatController(
+                        delayedClient,
+                        DraftController(InMemoryDraftPersistence(), scope, draftIoDispatcher),
+                        scope,
+                        MutableStateFlow(HostTrustState.Snapshot()),
+                    )
                 }
             var outcome by remember { mutableStateOf("Accepted") }
             var terminalOpened by remember { mutableStateOf(false) }

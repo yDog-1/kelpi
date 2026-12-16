@@ -12,10 +12,12 @@ import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -23,11 +25,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/** Keep one controller and its drafts per live client. Call it on the same main thread as [scope]. */
+/**
+ * Keep one controller and its drafts per live client. Call it on the same main thread as [scope].
+ * The client owner publishes pin rejections to [trust] before throwing [HostTrustFailure].
+ */
 internal class ChatController(
     private val client: SessionClient,
     val drafts: DraftController,
     private val scope: CoroutineScope,
+    private val trust: StateFlow<HostTrustState>,
 ) {
     data class State(
         val sessions: List<SessionOption>,
@@ -44,12 +50,11 @@ internal class ChatController(
         val selected: TerminalId? = null,
         val attempt: Attempt? = null,
         val reconnecting: Boolean = false,
-        val trustFailure: HostTrustFailure.Reason? = null,
     )
 
     private val local = MutableStateFlow(Local())
     val state =
-        combine(local, client.sessions, client.currentRun, drafts.drafts, ::view)
+        combine(local, client.sessions, client.currentRun, drafts.drafts, trust, ::view)
             .stateIn(scope, SharingStarted.Eagerly, currentView())
 
     init {
@@ -65,11 +70,6 @@ internal class ChatController(
         local.value = local.value.copy(selected = terminal)
     }
 
-    /** Call only after the connection owner verifies the saved pin again. Does not check or replay the run. */
-    fun hostTrustRestored() {
-        local.value = local.value.copy(trustFailure = null)
-    }
-
     fun send(session: LiveSession) {
         val view = currentView()
         if (!view.canSend || view.option?.chat != session) return
@@ -83,8 +83,8 @@ internal class ChatController(
                     client.send(attempt.session, attempt.request, attempt.draft.text)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (untrusted: HostTrustFailure) {
-                    local.value = local.value.copy(attempt = previous, trustFailure = untrusted.reason)
+                } catch (_: HostTrustFailure) {
+                    local.value = local.value.copy(attempt = previous)
                     return@launch
                 } catch (_: Exception) {
                     SendOutcome.Unknown
@@ -115,8 +115,8 @@ internal class ChatController(
                 if (attempt.phase == Phase.Unknown && run is ChatRun.Settled && run.matches(attempt)) clearDraft(attempt)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (untrusted: HostTrustFailure) {
-                local.value = local.value.copy(trustFailure = untrusted.reason)
+            } catch (_: HostTrustFailure) {
+                return@launch
             } finally {
                 local.value = local.value.copy(reconnecting = false)
             }
@@ -127,14 +127,16 @@ internal class ChatController(
         drafts.clearIfUnchanged(attempt.session.session, attempt.draft.text, attempt.draft.revision)
     }
 
-    private fun currentView() = view(local.value, client.sessions.value, client.currentRun.value, drafts.drafts.value)
+    private fun currentView() = view(local.value, client.sessions.value, client.currentRun.value, drafts.drafts.value, trust.value)
 
     private fun view(
         local: Local,
         sessions: List<SessionOption>,
         run: ChatRun?,
         drafts: Map<PiSessionId, DraftState>,
+        trust: HostTrustState,
     ): State {
+        val trustFailure = trust.trustFailure
         val option = sessions.firstOrNull { it.terminal.id == local.selected }
         val chat = option?.chat
         val attempt = local.attempt
@@ -148,12 +150,12 @@ internal class ChatController(
             draft = draft,
             phase = phase,
             canSend =
-                chat != null && local.trustFailure == null && !local.reconnecting && available &&
+                chat != null && trustFailure == null && !local.reconnecting && available &&
                     draft != null && !draft.loading && draft.error == null && draft.text.isNotBlank() &&
                     (phase !is Phase.Settled || chat != attempt?.session),
-            canReconnect = local.trustFailure == null && canReconnect(chat, attempt, run),
+            canReconnect = trustFailure == null && canReconnect(chat, attempt, run),
             reconnecting = local.reconnecting,
-            trustFailure = local.trustFailure,
+            trustFailure = trustFailure,
         )
     }
 }

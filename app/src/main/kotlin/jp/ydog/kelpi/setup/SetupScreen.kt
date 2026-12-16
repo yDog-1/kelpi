@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.keys.SshKey
 import kotlinx.coroutines.CancellationException
@@ -40,7 +41,10 @@ private enum class KeyOperation { Picking, Loading }
 
 /** Internal setup surface. The caller owns the key after submission. */
 @Composable
-internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
+internal fun SetupScreen(
+    saving: Boolean = false,
+    onSubmit: (SetupInput) -> Unit,
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -95,24 +99,27 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("SSH setup", style = MaterialTheme.typography.headlineMedium)
-        Text("This screen prepares setup details only. It does not connect or save a host.")
+        Text("Save this host and connect using the verified fingerprint.")
         OutlinedTextField(
             value = draft.host,
             onValueChange = { draft.host = it },
             label = { Text("Host") },
-            modifier = Modifier.fillMaxWidth(),
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().testTag("setup-host"),
         )
         OutlinedTextField(
             value = draft.port,
             onValueChange = { draft.port = it },
             label = { Text("Port") },
-            modifier = Modifier.fillMaxWidth(),
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().testTag("setup-port"),
         )
         OutlinedTextField(
             value = draft.username,
             onValueChange = { draft.username = it },
             label = { Text("Username") },
-            modifier = Modifier.fillMaxWidth(),
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().testTag("setup-username"),
         )
         if (draft.host.isNotEmpty() && SetupField.Host in errors) {
             Text("Enter a hostname or an IP address without brackets, a port, or a URL.", color = MaterialTheme.colorScheme.error)
@@ -127,7 +134,8 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
             value = draft.hostKey,
             onValueChange = { draft.hostKey = it },
             label = { Text("SSH host public key") },
-            modifier = Modifier.fillMaxWidth(),
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().testTag("setup-host-key"),
         )
         if (draft.hostKey.isNotBlank() && SetupField.HostKey in errors) {
             Text("Paste one OpenSSH RSA host public key line (ssh-rsa, 2048–8192 bits).", color = MaterialTheme.colorScheme.error)
@@ -140,7 +148,8 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
             Row {
                 Checkbox(
                     checked = draft.confirmed,
-                    enabled = SetupField.Host !in errors && SetupField.Port !in errors,
+                    enabled = !saving && SetupField.Host !in errors && SetupField.Port !in errors,
+                    modifier = Modifier.testTag("setup-confirm-fingerprint"),
                     onCheckedChange = { draft.confirmed = it },
                 )
                 Text("I verified this fingerprint for this host and port")
@@ -150,7 +159,8 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
             value = draft.structuredTerminal,
             onValueChange = { draft.structuredTerminal = it },
             label = { Text("Core terminal address (optional)") },
-            modifier = Modifier.fillMaxWidth(),
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().testTag("setup-terminal"),
         )
         Text("Match the terminal configured for the host relay, for example t1 or box/t1. Leave blank for terminal-only access.")
         if (SetupField.StructuredTerminal in errors) {
@@ -160,7 +170,8 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
             onClick = {
                 if (operation == null) loadKey("Could not generate a private key.") { SshKey.generate() }
             },
-            enabled = operation == null,
+            enabled = !saving && operation == null,
+            modifier = Modifier.testTag("setup-generate-key"),
         ) { Text("Generate key") }
         Button(
             onClick = {
@@ -175,7 +186,8 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
                     }
                 }
             },
-            enabled = operation == null,
+            enabled = !saving && operation == null,
+            modifier = Modifier.testTag("setup-import-key"),
         ) { Text("Import private key") }
         Text("Import supports unencrypted PKCS#8 PEM RSA keys.")
         if (operation == KeyOperation.Loading) Text("Preparing key…")
@@ -192,7 +204,8 @@ internal fun SetupScreen(onSubmit: (SetupInput) -> Unit) {
             onClick = {
                 if (operation == null) draft.consume()?.let(onSubmit)
             },
-            enabled = operation == null && validation is SetupValidation.Valid,
-        ) { Text("Continue") }
+            enabled = !saving && operation == null && validation is SetupValidation.Valid,
+            modifier = Modifier.testTag("save-connect"),
+        ) { Text(if (saving) "Saving…" else "Save & Connect") }
     }
 }

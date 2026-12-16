@@ -28,7 +28,7 @@ import jp.ydog.kelpi.transport.HostTrustFailure
 internal fun ChatScreen(
     controller: ChatController,
     enableReconnect: Boolean = false,
-    onTerminal: (TerminalTarget) -> Unit,
+    onTerminal: ((TerminalTarget) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsState()
     val option = state.option
@@ -63,9 +63,11 @@ internal fun ChatScreen(
             }
         }
         if (option != null) {
-            TextButton(onClick = { onTerminal(option.terminal) }) { Text(stringResource(R.string.chat_open_terminal)) }
+            if (onTerminal != null) {
+                TextButton(onClick = { onTerminal(option.terminal) }) { Text(stringResource(R.string.chat_open_terminal)) }
+            }
             if (chat == null) {
-                Text(stringResource(R.string.chat_terminal_only))
+                Text(stringResource(if (onTerminal == null) R.string.chat_unavailable else R.string.chat_terminal_only))
             } else {
                 if (enableReconnect && state.canReconnect) {
                     Button(

@@ -153,6 +153,18 @@ val terminalBuilds =
     }
 
 val productionTerminal = providers.gradleProperty("kelpiProductionTerminal").orNull == "true"
+android {
+    for (type in listOf("debug", "release")) {
+        sourceSets.getByName(type).kotlin.directories.add(
+            if (productionTerminal) "src/connectedTerminal/kotlin" else "src/connectedFallback/kotlin",
+        )
+    }
+    sourceSets
+        .findByName("fixture")
+        ?.kotlin
+        ?.directories
+        ?.add("src/connectedFallback/kotlin")
+}
 if (productionTerminal) {
     dependencyLocking {
         lockFile = file("gradle-production-terminal.lockfile")
@@ -213,6 +225,11 @@ for ((localName, types) in listOf(
                 }
             }
             sourceSets.getByName(type) {
+                if (!production) {
+                    kotlin.directories.add(
+                        if (type == "terminal") "src/connectedFallback/kotlin" else "src/connectedTerminal/kotlin",
+                    )
+                }
                 assets.directories.add(local.resolve("assets").absolutePath)
                 if (type == "terminal") {
                     kotlin.directories.add("src/s04Verifier/kotlin")

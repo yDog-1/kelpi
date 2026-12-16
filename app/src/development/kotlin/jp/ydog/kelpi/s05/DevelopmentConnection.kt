@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import jp.ydog.herdr.kt.session.HerdrSession
+import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.InMemorySshHostKeyStore
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
 import jp.ydog.herdr.kt.transport.ssh.SshExecConfig
@@ -25,6 +26,7 @@ import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
+import jp.ydog.kelpi.OrdinaryConnectedScreen
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.persistence.AppDraftOwners
@@ -36,7 +38,8 @@ import jp.ydog.kelpi.session.CoreConnection
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
-import jp.ydog.kelpi.terminal.ConnectedChat
+import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -44,6 +47,9 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -67,11 +73,11 @@ fun DevelopmentConnection(
             host.withCore { core ->
                 coroutineScope {
                     val client = checkNotNull(withTimeoutOrNull(15_000) { host.sessions(core, this@coroutineScope) })
-                    connection = Connection.Ready(core, client, this, config.draftProfileId)
+                    connection = Connection.Ready(core, client, this, config.draftProfileId, host.trust)
                     awaitCancellation()
                 }
             }
-        } catch (rejected: SshTransportException.HostKeyRejected) {
+        } catch (_: HostTrustFailure) {
             connection = Connection.Failed(if (fixture) "Fixture host key rejected" else "Host key rejected")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -101,11 +107,11 @@ fun DevelopmentConnection(
                         val drafts =
                             current.draftProfileId?.let { AppDraftOwners.get(context).forHost(it) }
                                 ?: DraftController(InMemoryDraftPersistence(), current.scope, draftIoDispatcher)
-                        ChatController(current.client, drafts, current.scope)
+                        ChatController(current.client, drafts, current.scope, current.trust)
                     }
                 if (current.draftProfileId == null) Text(stringResource(R.string.draft_memory_only))
                 Text(label)
-                ConnectedChat(current.core, chat, current.scope)
+                OrdinaryConnectedScreen(current.core, chat, current.scope)
             }
         }
     }
@@ -127,6 +133,7 @@ private sealed interface Connection {
         val client: SessionClient,
         val scope: CoroutineScope,
         val draftProfileId: HostProfileId?,
+        val trust: StateFlow<HostTrustState>,
     ) : Connection
 }
 
@@ -150,6 +157,8 @@ class FixtureHost(
     private val pinnedKeys = InMemorySshHostKeyStore().apply { record(host, port, pin) }
     private val credentials = SshCredentials.KeyFiles(listOf(config.key.toPath()))
     private val structuredTarget = config.structuredTerminal?.let { TerminalTarget(TerminalId(it)) }
+    private val mutableTrust = MutableStateFlow(HostTrustState.Snapshot())
+    internal val trust = mutableTrust.asStateFlow()
 
     private fun ssh(command: String) =
         SshExecConfig(
@@ -161,12 +170,22 @@ class FixtureHost(
             remoteCommand = listOf(command),
         )
 
-    private val connection =
-        CoreConnection(
-            structuredTarget,
-            { SshExecTransport.open(ssh("kelpi-s05-core")) },
-            { SshExecTransport.open(ssh("kelpi-s05-pi")) },
-        )
+    private suspend fun open(command: String): ByteStreamTransport {
+        mutableTrust.value.trustFailure?.let { throw HostTrustFailure(it) }
+        try {
+            return SshExecTransport.open(ssh(command))
+        } catch (failure: SshTransportException.HostKeyRejected) {
+            val reason =
+                when (failure.reason) {
+                    SshTransportException.HostKeyRejected.Reason.CHANGED -> HostTrustFailure.Reason.CHANGED
+                    SshTransportException.HostKeyRejected.Reason.UNKNOWN -> HostTrustFailure.Reason.UNKNOWN
+                }
+            mutableTrust.value = HostTrustState.Snapshot(reason)
+            throw HostTrustFailure(reason)
+        }
+    }
+
+    private val connection = CoreConnection(structuredTarget, { open("kelpi-s05-core") }, { open("kelpi-s05-pi") })
 
     suspend fun withCore(use: suspend (HerdrSession) -> Unit) = connection.withCore(use)
 
