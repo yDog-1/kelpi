@@ -69,7 +69,7 @@ class SavedHostOwnerTest {
                     CoreReplies()
                 }
             val (id) = create(owner)
-            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", setupInput().hostKey.fingerprint)
+            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", setupInput().hostKey.fingerprint, null)
             assertEquals(expected, owner.profileSummary())
             val restored = owner()
             assertEquals(id, restored.load())
@@ -297,6 +297,26 @@ class SavedHostOwnerTest {
             val input = setupInput("box/t1")
             val id = checkNotNull(checkNotNull(owner.setup())(input))
             assertEquals("box/t1", checkNotNull(profiles.load(id)).structuredTerminal?.value)
+            val restored = owner()
+            assertEquals(id, restored.load())
+            assertEquals(StructuredTerminalAddress("box/t1"), checkNotNull(restored.profileSummary()).structuredTerminal)
+        }
+
+    @Test
+    fun `addressless profile and drafts survive reload until confirmed removal`() =
+        ownerTest {
+            val (id) = create(owner())
+            draft(id).write(session, "keep this draft")
+            val restored = owner { _, _ -> error("Loading the saved host must not connect") }
+            assertEquals(id, restored.load())
+            assertNull(checkNotNull(restored.profileSummary()).structuredTerminal)
+            assertNull(restored.setup())
+            assertNull(checkNotNull(profiles.load(id)).structuredTerminal)
+            assertEquals("keep this draft", draft(id).read(session))
+
+            assertTrue(restored.removeConfirmed(id))
+            assertNull(profiles.load(id))
+            assertNull(draft(id).read(session))
         }
 
     @Test
@@ -476,7 +496,7 @@ class SavedHostOwnerTest {
 
         private fun setupInput(terminal: String = ""): SetupInput =
             checkNotNull(
-                SetupDraft()
+                SetupDraft(hasTerminalRenderer = true)
                     .apply {
                         host = "example.org"
                         structuredTerminal = terminal

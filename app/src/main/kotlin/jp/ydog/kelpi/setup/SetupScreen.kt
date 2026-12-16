@@ -42,13 +42,14 @@ private enum class KeyOperation { Picking, Loading }
 /** Internal setup surface. The caller owns the key after submission. */
 @Composable
 internal fun SetupScreen(
+    hasTerminalRenderer: Boolean,
     saving: Boolean = false,
     onSubmit: (SetupInput) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val draft = remember { SetupDraft() }
+    val draft = remember(hasTerminalRenderer) { SetupDraft(hasTerminalRenderer) }
     var operation by remember { mutableStateOf<KeyOperation?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
 
@@ -158,12 +159,19 @@ internal fun SetupScreen(
         OutlinedTextField(
             value = draft.structuredTerminal,
             onValueChange = { draft.structuredTerminal = it },
-            label = { Text("Core terminal address (optional)") },
+            label = { Text(if (hasTerminalRenderer) "Core terminal address (optional)" else "Core terminal address (required)") },
             enabled = !saving,
             modifier = Modifier.fillMaxWidth().testTag("setup-terminal"),
         )
-        Text("Match the terminal configured for the host relay, for example t1 or box/t1. Leave blank for terminal-only access.")
-        if (SetupField.StructuredTerminal in errors) {
+        Text("Match the terminal configured for the host relay, for example t1 or box/t1.")
+        Text(
+            if (hasTerminalRenderer) {
+                "Leave blank for terminal-only access."
+            } else {
+                "This build has no Terminal view. Enter a Core terminal address to use structured chat."
+            },
+        )
+        if (draft.structuredTerminal.isNotBlank() && SetupField.StructuredTerminal in errors) {
             Text("Enter a valid Core terminal address, such as t1 or box/t1.", color = MaterialTheme.colorScheme.error)
         }
         Button(

@@ -58,6 +58,7 @@ internal class SavedHostOwner(
         val port: Int,
         val username: String,
         val fingerprint: String,
+        val structuredTerminal: StructuredTerminalAddress?,
     )
 
     private sealed interface Slot {
@@ -253,7 +254,7 @@ internal class SavedHostOwner(
         profile: HostProfile,
     ): Slot.Saved =
         Slot.Saved(
-            ProfileSummary(id, profile.host, profile.port, profile.username, profile.pinFingerprint()),
+            ProfileSummary(id, profile.host, profile.port, profile.username, profile.pinFingerprint(), profile.structuredTerminal),
             ForegroundConnection(
                 id,
                 lifetime,

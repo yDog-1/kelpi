@@ -6,6 +6,8 @@ import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.terminal.ConnectedChat
 import kotlinx.coroutines.CoroutineScope
 
+internal const val HAS_TERMINAL_RENDERER = true
+
 @Composable
 internal fun OrdinaryConnectedScreen(
     core: HerdrSession,

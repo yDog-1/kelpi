@@ -72,7 +72,8 @@ private fun LauncherScreen(model: LauncherViewModel) {
                         Text(state.error.orEmpty())
                         Button(onClick = model::retryLoad, modifier = Modifier.testTag("retry-load")) { Text("Retry") }
                     }
-                state.id == null -> SetupScreen(saving = state.busy, onSubmit = model::save)
+                state.id == null ->
+                    SetupScreen(hasTerminalRenderer = HAS_TERMINAL_RENDERER, saving = state.busy, onSubmit = model::save)
                 else -> {
                     val access = state.access
                     val live = access?.live
@@ -85,7 +86,16 @@ private fun LauncherScreen(model: LauncherViewModel) {
                             ?.value
                     val trust = access?.summary?.trustFailure ?: chatState?.trustFailure
                     val status = access?.summary?.status ?: ForegroundConnection.Status.DISCONNECTED
-                    val controls = launcherControls(status, state.busy, state.pendingRemoval != null, terminal != null, trust)
+                    val controls =
+                        launcherControls(
+                            status,
+                            state.busy,
+                            state.pendingRemoval != null,
+                            terminal != null,
+                            trust,
+                            hasTerminalRenderer = HAS_TERMINAL_RENDERER,
+                            profile = state.profile,
+                        )
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Saved host", style = MaterialTheme.typography.titleLarge)
                         state.profile?.let {
@@ -93,47 +103,53 @@ private fun LauncherScreen(model: LauncherViewModel) {
                             Text("Host fingerprint: ${it.fingerprint}", Modifier.testTag("saved-fingerprint"))
                         }
                         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        Text(
-                            when (status) {
-                                ForegroundConnection.Status.DISCONNECTED -> "Disconnected"
-                                ForegroundConnection.Status.CONNECTING -> "Connecting…"
-                                ForegroundConnection.Status.DISCONNECTING -> "Disconnecting…"
-                                ForegroundConnection.Status.FAILED -> "Connection failed"
-                                ForegroundConnection.Status.CLOSED -> "Host removed"
-                                ForegroundConnection.Status.READY -> "Connected"
-                            },
-                        )
-                        if (trust != null) {
+                        if (controls.unavailable) {
+                            Text("Host unavailable in this build", Modifier.testTag("saved-host-unavailable"))
+                            Text("This saved host has no Core terminal address, and this build has no Terminal view.")
+                            Text("Use a build with Terminal, or remove this host and set it up with a Core terminal address.")
+                        } else {
                             Text(
-                                "SSH host key ${trust.name.lowercase()}. Connection blocked. Verify the saved fingerprint through a trusted channel.",
-                                Modifier.testTag("trust-warning"),
-                                color = MaterialTheme.colorScheme.error,
+                                when (status) {
+                                    ForegroundConnection.Status.DISCONNECTED -> "Disconnected"
+                                    ForegroundConnection.Status.CONNECTING -> "Connecting…"
+                                    ForegroundConnection.Status.DISCONNECTING -> "Disconnecting…"
+                                    ForegroundConnection.Status.FAILED -> "Connection failed"
+                                    ForegroundConnection.Status.CLOSED -> "Host removed"
+                                    ForegroundConnection.Status.READY -> "Connected"
+                                },
                             )
-                            if (controls.refreshTrust) {
-                                Button(
-                                    onClick = model::retryTrust,
-                                    modifier = Modifier.testTag("refresh-trust"),
-                                ) { Text("Refresh same pin") }
+                            if (trust != null) {
+                                Text(
+                                    "SSH host key ${trust.name.lowercase()}. Connection blocked. Verify the saved fingerprint through a trusted channel.",
+                                    Modifier.testTag("trust-warning"),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                if (controls.refreshTrust) {
+                                    Button(
+                                        onClick = model::retryTrust,
+                                        modifier = Modifier.testTag("refresh-trust"),
+                                    ) { Text("Refresh same pin") }
+                                }
                             }
-                        }
-                        when (status) {
-                            ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED ->
-                                Button(
-                                    onClick = model::connect,
-                                    enabled = controls.connect,
-                                    modifier = Modifier.testTag("connect"),
-                                ) { Text("Connect") }
-                            ForegroundConnection.Status.READY ->
-                                Button(
-                                    onClick = model::disconnect,
-                                    enabled = controls.disconnect,
-                                    modifier = Modifier.testTag("disconnect"),
-                                ) { Text("Disconnect") }
-                            else -> Unit
+                            when (status) {
+                                ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED ->
+                                    Button(
+                                        onClick = model::connect,
+                                        enabled = controls.connect,
+                                        modifier = Modifier.testTag("connect"),
+                                    ) { Text("Connect") }
+                                ForegroundConnection.Status.READY ->
+                                    Button(
+                                        onClick = model::disconnect,
+                                        enabled = controls.disconnect,
+                                        modifier = Modifier.testTag("disconnect"),
+                                    ) { Text("Disconnect") }
+                                else -> Unit
+                            }
                         }
                         Button(
                             onClick = { confirmRemove = true },
-                            enabled = !state.busy,
+                            enabled = controls.remove,
                             modifier = Modifier.testTag("remove"),
                         ) { Text("Remove host") }
                     }
