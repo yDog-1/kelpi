@@ -97,6 +97,12 @@ val terminalBuilds =
     }
 
 val productionTerminal = providers.gradleProperty("kelpiProductionTerminal").orNull == "true"
+if (productionTerminal) {
+    dependencyLocking {
+        lockFile = file("gradle-production-terminal.lockfile")
+        lockMode = LockMode.STRICT
+    }
+}
 
 for ((localName, types) in listOf(
     ".terminal-renderer" to terminalBuilds,
@@ -120,9 +126,16 @@ for ((localName, types) in listOf(
         }
     val digest = sha256(renderer)
     val pin = local.resolve(".kelpi-terminal-pin").takeIf { it.isFile }?.readLines()
+    val expectedPin =
+        listOfNotNull(
+            pins.getProperty("engine"),
+            pins.getProperty("patched"),
+            if (production) "release" else null,
+            digest,
+        )
     val notices = local.resolve("assets/notices")
     check(
-        digest != null && pin == listOfNotNull(pins.getProperty("engine"), pins.getProperty("patched"), if (production) "release" else null, digest) &&
+        digest != null && pin == expectedPin &&
             sha256(notices.resolve("CONNECTBOT-APACHE-2.0.txt")) == pins.getProperty("apache_sha") &&
             sha256(notices.resolve("LIBVTERM-MIT.txt")) == pins.getProperty("mit_sha") &&
             sha256(notices.resolve("CONNECTBOT-MODIFICATIONS.txt")) == pins.getProperty("modifications_sha"),
@@ -131,15 +144,17 @@ for ((localName, types) in listOf(
     }
     for (type in types) {
         android {
-            if (!production) buildTypes.create(type) {
-                initWith(buildTypes.getByName("debug"))
-                applicationIdSuffix =
-                    when (type) {
-                        "terminal" -> ".s04view"
-                        "s05" -> ".s05"
-                        else -> ".s06"
-                    }
-                matchingFallbacks += "debug"
+            if (!production) {
+                buildTypes.create(type) {
+                    initWith(buildTypes.getByName("debug"))
+                    applicationIdSuffix =
+                        when (type) {
+                            "terminal" -> ".s04view"
+                            "s05" -> ".s05"
+                            else -> ".s06"
+                        }
+                    matchingFallbacks += "debug"
+                }
             }
             sourceSets.getByName(type) {
                 assets.directories.add(local.resolve("assets").absolutePath)

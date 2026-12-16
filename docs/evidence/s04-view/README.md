@@ -22,11 +22,18 @@ The bootstrap is offline by default. On a cold Gradle cache, add `--allow-gradle
 
 ## Opt in to production packaging
 
-The normal debug and release builds do not include the renderer by default. To prepare a separate release publication, run the bootstrap command above with `--release`. It builds the upstream `lib:assembleRelease` variant into `.terminal-renderer-release/`, leaving the fixture publication in `.terminal-renderer/` untouched. Its receipt records the upstream commit, patched tree, variant, and resulting AAR SHA-256. Archive hashes can differ between builds; retain the receipt for the artifact being shipped. The original license files and modification notice are checked against the same pins as the fixture publication.
+The normal debug and release builds do not include the renderer by default. To prepare a separate release publication, run the bootstrap command above with `--release`. It builds the upstream `lib:assembleRelease` variant into `.terminal-renderer-release/`, leaving the fixture publication in `.terminal-renderer/` untouched. Its receipt records the upstream commit, patched tree, variant, and resulting AAR SHA-256. Native debug metadata can differ between builds even when the source and toolchain pins match. Keep the receipt for the exact AAR you package. The original license files and modification notice are checked against the same pins as the fixture publication.
 
 Build with `-PkelpiProductionTerminal=true` to add the terminal pane, the release AAR, and their notices to the ordinary debug and release variants. This does not add a launcher or connect the pane to the app. The S04 verifier and S05/S06 development activities remain confined to their own variants. Until K03 adopts the pane, leave the option off for ordinary builds.
 
-The production option adds dependencies to the ordinary configurations. Their locked dependency state must match the selected dependency graph; update the app lockfile as part of K03 integration before using this option in a locked build.
+The production option uses `app/gradle-production-terminal.lockfile` with strict dependency locking. Ordinary builds still use `app/gradle.lockfile`. When changing shared app dependencies, update both lockfiles and build both modes. To update the production lock, run:
+
+```sh
+./gradlew -PkelpiProductionTerminal=true :app:dependencies :app:assembleDebug \
+  :app:assembleRelease :app:testDebugUnitTest --write-locks
+```
+
+To update the fixture configurations in that lockfile too, bootstrap the fixture AAR. Add the fixture flags and their assemble and test tasks to the same command. Do not skip release lint.
 
 ## Build and replay the app
 
