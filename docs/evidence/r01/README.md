@@ -2,6 +2,8 @@
 
 This check covers the [host relay](../../../host/README.md), not the full Android release gate. It runs the installed helper as an OpenSSH forced command with a real Core and Pi, an in-process bridge, and a synthetic model. It does not use an Android device, an existing Core instance, or a real key or model provider.
 
+For a longer operator session, see [Run the persistent R01 host fixture](persistent-host.md).
+
 ## Run
 
 Use a disposable x86-64 Linux environment with `hc` 0.1.23, OpenSSH (`ssh`, `sshd`, `ssh-keygen`), Python 3, and the [pinned Pi 1.10.0 executable](../s02/probe.py) provisioned at the path in that probe. OpenSSH must be able to start a loopback server as the current account.
