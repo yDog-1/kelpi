@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.session
 
+import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.flow.StateFlow
 
 @JvmInline
@@ -95,11 +96,13 @@ interface SessionClient {
     val sessions: StateFlow<List<SessionOption>>
     val currentRun: StateFlow<ChatRun?>
 
+    /** @throws HostTrustFailure if SSH rejects the host key before Pi accepts the prompt. */
     suspend fun send(
         session: LiveSession,
         request: RequestId,
         text: String,
     ): SendOutcome
 
+    /** @throws HostTrustFailure if SSH rejects the status channel. The interrupted run remains unconfirmed. */
     suspend fun reconnect()
 }

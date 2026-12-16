@@ -12,6 +12,7 @@ import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
+import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -444,6 +445,99 @@ class PiSessionClientTest {
             assertTrue(client.send(session, request, "prompt") is SendOutcome.Rejected)
             assertEquals(null, client.currentRun.value)
             assertEquals(SendOutcome.Stale, client.send(session, request, "again"))
+        }
+
+    @Test
+    fun promptOpenReportsHostTrustFailureWithoutStartingAnUnconfirmedRun() {
+        for (reason in HostTrustFailure.Reason.entries) {
+            val failure =
+                assertThrows(HostTrustFailure::class.java) {
+                    runBlocking {
+                        val client = PiSessionClient(session, this) { throw HostTrustFailure(reason) }
+                        try {
+                            client.send(session, request, "draft")
+                        } finally {
+                            assertEquals(null, client.currentRun.value)
+                        }
+                    }
+                }
+            assertEquals(reason, failure.reason)
+        }
+    }
+
+    @Test
+    fun readFailureAfterPromptWriteDoesNotBecomeAnOpenerRejection() =
+        runBlocking {
+            val sent = mutableListOf<String>()
+            val client =
+                PiSessionClient(session, this) {
+                    object : ByteStreamTransport by ScriptedTransport(sent, "") {
+                        override suspend fun read(
+                            destination: ByteArray,
+                            offset: Int,
+                            length: Int,
+                        ): Int = throw HostTrustFailure(HostTrustFailure.Reason.CHANGED)
+                    }
+                }
+            assertEquals(SendOutcome.Unknown, client.send(session, request, "draft"))
+            assertTrue(client.currentRun.value is ChatRun.Interrupted)
+            assertTrue(client.send(session, RequestId("r2"), "draft") is SendOutcome.Rejected)
+            assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
+        }
+
+    @Test
+    fun staleAttachmentRefreshReportsTrustFailureWithoutLeavingAnUnconfirmedRun() =
+        runBlocking {
+            val sent = mutableListOf<String>()
+            val client =
+                PiSessionClient(session, this) {
+                    if (sent.isNotEmpty()) throw HostTrustFailure(HostTrustFailure.Reason.CHANGED)
+                    ScriptedTransport(sent, staleIdentity)
+                }
+            val failure =
+                try {
+                    client.send(session, request, "draft")
+                    error("expected a trust failure")
+                } catch (failure: HostTrustFailure) {
+                    failure
+                }
+            assertEquals(HostTrustFailure.Reason.CHANGED, failure.reason)
+            assertEquals(null, client.currentRun.value)
+            val option = client.sessions.value.single()
+            assertEquals(session, option.chat)
+            assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
+        }
+
+    @Test
+    fun trustFailureDuringStatusPreservesUnconfirmedRunWithoutReplayingPrompt() =
+        runBlocking {
+            val sent = mutableListOf<String>()
+            var blocked = false
+            val client =
+                PiSessionClient(session, this) {
+                    if (blocked) throw HostTrustFailure(HostTrustFailure.Reason.CHANGED)
+                    ScriptedTransport(sent, if (sent.isEmpty()) "" else status("recovered"))
+                }
+            assertEquals(SendOutcome.Unknown, client.send(session, request, "draft"))
+            val unconfirmed = client.currentRun.value
+            assertTrue(unconfirmed is ChatRun.Interrupted)
+            blocked = true
+            val failure =
+                try {
+                    client.reconnect()
+                    error("expected a trust failure")
+                } catch (failure: HostTrustFailure) {
+                    failure
+                }
+            assertEquals(HostTrustFailure.Reason.CHANGED, failure.reason)
+            assertEquals(unconfirmed, client.currentRun.value)
+            assertTrue(client.send(session, RequestId("r2"), "draft") is SendOutcome.Rejected)
+            assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
+            blocked = false
+            client.reconnect()
+            assertEquals("recovered", (client.currentRun.value as ChatRun.Settled).text.value)
+            assertTrue(sent.last().contains("\"op\":\"status\""))
+            assertEquals(2, sent.size)
         }
 
     @Test

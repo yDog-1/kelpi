@@ -20,6 +20,7 @@ import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
+import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -44,10 +45,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.util.UUID
-
-private class HostKeyRejectedBeforeWrite(
-    cause: Throwable,
-) : Exception(cause)
 
 private const val MAX_LINE = 397_312
 private const val MAX_INPUT = 65_536
@@ -140,9 +137,20 @@ class PiSessionClient internal constructor(
                     var refreshed: PiAttachment? = null
                     var terminalEvent = false
                     var rejection: SendOutcome? = null
+                    var trustFailure: HostTrustFailure? = null
                     try {
+                        val transport =
+                            try {
+                                open()
+                            } catch (untrusted: HostTrustFailure) {
+                                trustFailure = untrusted
+                                return@launch
+                            } catch (_: SshTransportException.HostKeyRejected) {
+                                rejection = SendOutcome.Rejected("host key rejected")
+                                return@launch
+                            }
                         var terminalRejection: SendOutcome? = null
-                        exchange(open, prompt) { message ->
+                        exchange(transport, prompt) { message ->
                             check(!terminalEvent)
                             when (message.string("kind")) {
                                 "accepted" -> {
@@ -181,13 +189,16 @@ class PiSessionClient internal constructor(
                             }
                         }
                         rejection = terminalRejection
-                        if (rejection == SendOutcome.Stale) refreshed = refreshAttachment(session)
+                        if (rejection == SendOutcome.Stale) {
+                            try {
+                                refreshed = refreshAttachment(session)
+                            } catch (untrusted: HostTrustFailure) {
+                                trustFailure = untrusted
+                            }
+                        }
                     } catch (e: CancellationException) {
                         receipt = null
                         throw e
-                    } catch (_: HostKeyRejectedBeforeWrite) {
-                        receipt = null
-                        rejection = SendOutcome.Rejected("host key rejected")
                     } catch (_: Exception) {
                         receipt = null
                         rejection = null
@@ -197,7 +208,12 @@ class PiSessionClient internal constructor(
                                 worker = null
                                 val rejected = rejection
                                 val settled = receipt
+                                val untrusted = trustFailure
                                 when {
+                                    untrusted != null -> {
+                                        runState.value = null
+                                        result.completeExceptionally(untrusted)
+                                    }
                                     rejected != null -> {
                                         refreshed?.let {
                                             predecessor = null
@@ -224,22 +240,40 @@ class PiSessionClient internal constructor(
     }
 
     override suspend fun reconnect() {
-        scope
-            .async {
-                lock.withLock {
-                    val current = runState.value as? ChatRun.Interrupted ?: return@withLock
-                    val pending = checkNotNull(submission)
-                    if (worker != null) return@withLock
-                    val receipt = withTimeoutOrNull(STATUS_TIMEOUT_MILLIS) { pending.recoverSettlement(current) } ?: return@withLock
-                    settle(current.session, current.request, pending, receipt)
-                }
-            }.await()
+        val trustFailure =
+            scope
+                .async {
+                    lock.withLock {
+                        val current = runState.value as? ChatRun.Interrupted ?: return@withLock null
+                        val pending = checkNotNull(submission)
+                        if (worker != null) return@withLock null
+                        val receipt =
+                            try {
+                                withTimeoutOrNull(STATUS_TIMEOUT_MILLIS) { pending.recoverSettlement(current) }
+                            } catch (untrusted: HostTrustFailure) {
+                                return@withLock untrusted
+                            } ?: return@withLock null
+                        settle(current.session, current.request, pending, receipt)
+                        null
+                    }
+                }.await()
+        if (trustFailure != null) throw trustFailure
     }
 
-    private suspend fun Submission.recoverSettlement(run: ChatRun): Settlement? =
-        try {
+    private suspend fun Submission.recoverSettlement(run: ChatRun): Settlement? {
+        val transport =
+            try {
+                open()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (untrusted: HostTrustFailure) {
+                throw untrusted
+            } catch (_: Exception) {
+                return null
+            }
+        return try {
             var recovered: Settlement? = null
-            exchange(open, encode("status")) { record ->
+            exchange(transport, encode("status")) { record ->
                 check(recovered == null)
                 requireMatch(record)
                 recovered = record.verifiedSettlement(run)
@@ -250,6 +284,7 @@ class PiSessionClient internal constructor(
         } catch (_: Exception) {
             null
         }
+    }
 
     private suspend fun refreshAttachment(session: LiveSession): PiAttachment? =
         try {
@@ -258,6 +293,8 @@ class PiSessionClient internal constructor(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (untrusted: HostTrustFailure) {
+            throw untrusted
         } catch (_: Exception) {
             null
         }
@@ -290,7 +327,7 @@ internal suspend fun discoverPiAttachment(
     open: suspend () -> ByteStreamTransport,
 ): PiAttachment {
     var discovered: PiAttachment? = null
-    exchange(open, """{"op":"identity"}""".plus("\n").encodeToByteArray()) { record ->
+    exchange(open(), """{"op":"identity"}""".plus("\n").encodeToByteArray()) { record ->
         check(discovered == null && record.string("kind") == "identity")
         val fields = record["identity"] as? JsonObject ?: error("missing identity")
         val pid = (fields["pid"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
@@ -312,16 +349,10 @@ internal suspend fun discoverPiAttachment(
 }
 
 private suspend fun exchange(
-    open: suspend () -> ByteStreamTransport,
+    transport: ByteStreamTransport,
     bytes: ByteArray,
     receive: suspend (JsonObject) -> Unit,
 ) {
-    val transport =
-        try {
-            open()
-        } catch (e: SshTransportException.HostKeyRejected) {
-            throw HostKeyRejectedBeforeWrite(e)
-        }
     try {
         var offset = 0
         while (offset < bytes.size) {
