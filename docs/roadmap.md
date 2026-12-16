@@ -1,10 +1,10 @@
 # Kelpi roadmap
 
-The next milestone is a hands-on, one-host Android prototype. A developer can open an existing Pi session, send prompts in chat, and switch to the same terminal. The prototype uses a disposable test host and is not a release. The [product and host direction](direction.md) still defines the first release. The [requirements](requirements.md) describe the longer-term product.
+The [one-host baseline](#3-after-the-prototype-first-release) is in the ordinary Android launcher. The next product milestone is [built-in Core coverage](#4-built-in-core-coverage): switch between live Pi chats and manage the underlying Core terminals. Defer retrieval of past Pi conversations. See the [product direction](direction.md) and [requirements](requirements.md) for the scope.
 
-## 1. Complete the prototype
+## 1. Completed prototype
 
-S05 already proves the core flow in an automated, loopback-only Android fixture. It has no launcher entry and supports one structured run per Pi. Keep the [S05 replay](evidence/s05/README.md) as a regression check. The remaining work is to make the flow usable by a person in a separate development build.
+[S06](https://github.com/yDog-1/kelpi/pull/38) added the separate development launcher. [S07](https://github.com/yDog-1/kelpi/pull/41#issuecomment-7752447598) passed the operator walkthrough below on a private Android emulator. Keep the [S05 replay](evidence/s05/README.md) as a regression check.
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ Use the pinned SDK and renderer. Provision the disposable test credential outsid
 
 ## Run the work in parallel
 
-- Start a packet once its prerequisites pass. Prioritize S06 and S07. Work below the prototype milestone does not block it.
+- Start a packet once its prerequisites pass. Finish the one-host release notes separately from the Core operation inventory. Prioritize built-in Core work over the later Pi history features.
 - Use one PR and one worktree per packet. Branch from main after prerequisites merge. Competing probes use separate scratch directories and synthetic sessions on hosts the developer controls.
 - A packet owns the area named in its row and its tests. Use a separate directory under `docs/evidence/` for each packet's evidence. Keep changes to shared build files or app wiring in integration PRs. If two packets need the same wiring, land it in one PR before the other uses it. Route a shared contract change through its owner before changing consumers.
 - Check behavior in tests and run the real interface named in the acceptance check. A fake is useful for parallel UI work, but does not pass a live integration checkpoint. For performance-sensitive work, record the baseline, workload, metric, and fail threshold before comparing implementations. Keep a rerunnable probe and its results with the packet.
@@ -69,12 +69,23 @@ Keep the release focused on one foreground host. The production credential path 
 | R01 | S07, K03, D01 | First-release verification | On supported Android devices and host setups, verify the one-host flow, strict host-key checks, secure key storage, two-client coexistence, terminal fallback, reconnect without replay, and explicit disconnect. |
 | R02 | R01 | Release scope and compatibility notes | Publish tested versions, host setup steps, and known limitations. Verify any optional feature before advertising it. Do not describe untested behavior as supported. |
 
-## 4. Later features
+## 4. Built-in Core coverage
 
-The first release does not depend on these packets. Add them when their own acceptance checks pass. Keep unsupported Pi actions in the terminal. Do not promise continuous screen-off connectivity or delivery of missed notifications based on foreground evidence.
+Keep one foreground host for this milestone. Use the supported Core version as the reference for the operation list. Classify each operation as available in Kelpi, planned, or blocked by a Core API or SDK gap. A Pi conversation archive is outside this milestone.
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
+| HC01 | R01 | Core operation inventory | Record the supported Core's built-in operations and the API and SDK calls available for each. Mark existing Android coverage and record API and SDK gaps. Keep Herdr App layout separate from Core operations. |
+| HC02 | HC01 | Live chat switching | On one host, switch between two different live Pi processes that support structured chat. Send one prompt to each and verify that responses and unsent drafts stay with the selected sessions. Open a terminal without structured chat and verify that it offers terminal access without a composer. |
+| HC03 | HC01 | Terminal lifecycle | From the ordinary app, start a program in a new terminal with `terminal.run`. End it with `terminal.kill` and remove the finished record separately with `terminal.rm`. A second Core client observes each change. Verify that detaching or disconnecting Kelpi does not end the program or remove its record. |
+
+## 5. Later features
+
+The one-host release and the Core coverage milestone do not depend on these packets. Defer Pi conversation retrieval, search, and resume UI until after Core coverage. Keep unsupported Pi actions in the terminal. Foreground evidence does not establish screen-off connectivity or delivery of missed notifications.
+
+| ID | Needs | Owned area | Acceptance check |
+| --- | --- | --- | --- |
+| L01 | HC01 | Herdr App layout interoperability probe | Determine how Herdr App stores spaces, tabs, and panes, and whether Kelpi can share a layout without overwriting changes made by another client. Do not assume Core exposes layout operations. |
 | P06 | P05 | Pi dialog feasibility probe | In the original interactive process, open one selection, input, and confirmation dialog. Show whether a structured client can answer or cancel each once while terminal operation remains available. Record unsupported operations and the upstream interface needed. |
 | C01 | P06, S01 | Pi dialog mapping | Represent selection, input, confirmation, cancellation, and a dialog resolved by another client. Keep unsupported dialog actions out of chat until the probe finds a working path. |
 | C02 | C01 | Compose dialog view | Complete or cancel each standard dialog from chat on Android. A dialog answered in the terminal is dismissed without submitting a second reply. |
@@ -105,4 +116,4 @@ See the [initial feasibility findings](evidence/initial-feasibility.md) for earl
 - [H01: retained Pi history](evidence/h01/README.md) verified reads of live and ended fixtures and resumed the ended fixture in a new process.
 - [N01: Pi status and reconnect](evidence/n01/README.md) verified local status transitions and showed that a fresh snapshot does not replay missed transitions.
 
-P05 used a disposable Pi session with the extension loaded at startup. S05 exercised that setup through the Android fixture. The hand-run prototype check in S07 is still open.
+P05 used a disposable Pi session with the extension loaded at startup. S05 exercised that setup through the Android fixture. The [S07 walkthrough](evidence/s07/README.md) exercised it from the separate launcher.

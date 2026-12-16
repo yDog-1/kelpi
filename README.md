@@ -15,16 +15,11 @@ access to the underlying terminal.
 Built with Kotlin and Jetpack Compose, Kelpi connects to
 herdr-core over SSH using herdr-kt.
 
-## Planned Features
+## Product priorities
 
-- Chat-based interaction with AI coding agents
-- Integrated terminal with seamless view switching
-- Session and workspace management
-- Native Android notifications
-- Native IME support
-- SSH connectivity, with an optional host control service if needed
+The one-host baseline connects over SSH and provides structured chat for one configured Pi terminal. To open existing Core terminals, use a build with the optional terminal renderer enabled.
 
-See the [product and host direction](docs/direction.md) for the first release scope and the criteria for adding a host service.
+The [next milestone](docs/roadmap.md#4-built-in-core-coverage) prioritizes switching between live Pi chats and exposing built-in herdr-core terminal operations. Herdr App layout interoperability and past Pi conversations are separate work. See the [product direction](docs/direction.md) for the scope and criteria for adding a host service.
 
 ## Technology Stack
 
