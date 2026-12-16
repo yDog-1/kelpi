@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 2 || $# -gt 3 || $2 != --accept-android-sdk-license || ( $# == 3 && $3 != --allow-gradle-downloads ) ]]; then
-    echo 'Usage: scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-license [--allow-gradle-downloads]' >&2
+if [[ $# -lt 2 || $2 != --accept-android-sdk-license ]]; then
+    echo 'Usage: scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-license [--allow-gradle-downloads] [--release]' >&2
     exit 2
 fi
+shifted_args=("${@:3}")
+variant=debug
+downloads=false
+for arg in "${shifted_args[@]}"; do
+    case "$arg" in
+        --release) variant=release ;;
+        --allow-gradle-downloads) downloads=true ;;
+        *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
 : "${ANDROID_HOME:?Set ANDROID_HOME to an existing licensed Android SDK}"
 : "${JDK21:?Set JDK21 to an installed JDK 21}"
 source_repo=$(cd "$1" && pwd)
@@ -13,6 +23,7 @@ fail() { printf '%s\n' "$*" >&2; exit 2; }
 check_hash() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status || fail "Checksum mismatch: $2"; }
 
 out="$root/.terminal-renderer"
+[[ $variant == debug ]] || out="$root/.terminal-renderer-release"
 [[ ! -e "$out" && ! -L "$out" ]] || fail "Move $out aside before republishing. Gradle verifies the existing publication."
 [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]] || fail 'The renderer bootstrap expects an x86-64 Linux host.'
 export JAVA_HOME="$JDK21" PATH="$JDK21/bin:$PATH" ANDROID_SDK_ROOT="$ANDROID_HOME"
@@ -24,7 +35,7 @@ aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
 [[ -x "$ANDROID_HOME/cmake/$cmake/bin/cmake" ]] || fail "Install CMake $cmake first."
 
 args=(--no-daemon -Dorg.gradle.java.installations.auto-download=false -Pandroid.builder.sdkDownload=false "-Pandroid.aapt2FromMavenOverride=$aapt2")
-if [[ $# == 2 ]]; then
+if [[ $downloads == false ]]; then
     # --offline governs dependency resolution, not the wrapper's distribution download.
     distribution="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/gradle-$gradle-bin/$gradle_cache"
     [[ -f "$distribution/gradle-$gradle-bin.zip.ok" && -x "$distribution/gradle-$gradle/bin/gradle" ]] ||
@@ -54,9 +65,14 @@ printf 'ConnectBot termlib, Copyright 2025 Kenny Root.\nUpstream %s with local o
 check_hash "$modifications_sha" "$notices/CONNECTBOT-MODIFICATIONS.txt"
 
 printf 'Building ConnectBot %s (patched tree %s) with installed NDK %s and CMake %s.\n' "$engine" "$patched" "$ndk" "$cmake"
-(cd "$src" && ./gradlew "${args[@]}" :lib:assembleDebug)
-cp "$src/lib/build/outputs/aar/lib-debug.aar" "$stage/termlib.aar"
+if [[ $variant == release ]]; then task=assembleRelease; else task=assembleDebug; fi
+(cd "$src" && ./gradlew "${args[@]}" ":lib:$task")
+cp "$src/lib/build/outputs/aar/lib-$variant.aar" "$stage/termlib.aar"
 read -r aar_sha _ < <(sha256sum "$stage/termlib.aar")
-printf '%s\n%s\n%s\n' "$engine" "$patched" "$aar_sha" > "$stage/.kelpi-terminal-pin"
+if [[ $variant == release ]]; then
+    printf '%s\n%s\n%s\n%s\n' "$engine" "$patched" "$variant" "$aar_sha" > "$stage/.kelpi-terminal-pin"
+else
+    printf '%s\n%s\n%s\n' "$engine" "$patched" "$aar_sha" > "$stage/.kelpi-terminal-pin"
+fi
 mv -T "$stage" "$out"
 printf 'Published %s/termlib.aar SHA-256 %s\n' "$out" "$aar_sha"

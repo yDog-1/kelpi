@@ -40,4 +40,5 @@ google-services.json
 .herdr-maven/
 /.herdr-publish.*
 /.terminal-renderer/
+/.terminal-renderer-release/
 /.terminal-publish.*

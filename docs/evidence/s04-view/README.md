@@ -20,6 +20,21 @@ scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-lic
 
 The bootstrap is offline by default. On a cold Gradle cache, add `--allow-gradle-downloads` to allow the upstream wrapper and Gradle to fetch dependency files. The script builds in an isolated clone, checks the patch hash and both resulting Git trees, verifies the original ConnectBot Apache and libvterm MIT license hashes, and publishes the AAR and notices to `.terminal-renderer/`. Gradle checks the AAR hash and the notices before configuring the `terminal` variant. If publication is invalid or obsolete, move the directory aside and re-run the script. Do not commit the AAR or APK.
 
+## Opt in to production packaging
+
+The normal debug and release builds do not include the renderer by default. To prepare a separate release publication, run the bootstrap command above with `--release`. It builds the upstream `lib:assembleRelease` variant into `.terminal-renderer-release/`, leaving the fixture publication in `.terminal-renderer/` untouched. Its receipt records the upstream commit, patched tree, variant, and resulting AAR SHA-256. Native debug metadata can differ between builds even when the source and toolchain pins match. Keep the receipt for the exact AAR you package. The original license files and modification notice are checked against the same pins as the fixture publication.
+
+Build with `-PkelpiProductionTerminal=true` to add the terminal pane, the release AAR, and their notices to the ordinary debug and release variants. This does not add a launcher or connect the pane to the app. The S04 verifier and S05/S06 development activities remain confined to their own variants. Until K03 adopts the pane, leave the option off for ordinary builds.
+
+The production option uses `app/gradle-production-terminal.lockfile` with strict dependency locking. Ordinary builds still use `app/gradle.lockfile`. When changing shared app dependencies, update both lockfiles and build both modes. To update the production lock, run:
+
+```sh
+./gradlew -PkelpiProductionTerminal=true :app:dependencies :app:assembleDebug \
+  :app:assembleRelease :app:testDebugUnitTest --write-locks
+```
+
+To update the fixture configurations in that lockfile too, bootstrap the fixture AAR. Add the fixture flags and their assemble and test tasks to the same command. Do not skip release lint.
+
 ## Build and replay the app
 
 Use JDK 17. Publish the pinned herdr-kt Android artifact before building if `.herdr-maven/` is not present. This is the normal Kelpi SDK bootstrap and may fetch Gradle dependencies. The following app command assumes the Kelpi Gradle wrapper distribution and dependencies are already cached; for a cold cache, explicitly allow downloads by running it without `--offline`.

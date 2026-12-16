@@ -96,8 +96,21 @@ val terminalBuilds =
         if (providers.gradleProperty("kelpiS06").orNull == "true") add("s06")
     }
 
-if (terminalBuilds.isNotEmpty()) {
-    val local = rootProject.file(".terminal-renderer")
+val productionTerminal = providers.gradleProperty("kelpiProductionTerminal").orNull == "true"
+if (productionTerminal) {
+    dependencyLocking {
+        lockFile = file("gradle-production-terminal.lockfile")
+        lockMode = LockMode.STRICT
+    }
+}
+
+for ((localName, types) in listOf(
+    ".terminal-renderer" to terminalBuilds,
+    ".terminal-renderer-release" to if (productionTerminal) listOf("debug", "release") else emptyList(),
+)) {
+    if (types.isEmpty()) continue
+    val production = localName == ".terminal-renderer-release"
+    val local = rootProject.file(localName)
     val renderer = local.resolve("termlib.aar")
     val pins =
         Properties().apply {
@@ -113,26 +126,35 @@ if (terminalBuilds.isNotEmpty()) {
         }
     val digest = sha256(renderer)
     val pin = local.resolve(".kelpi-terminal-pin").takeIf { it.isFile }?.readLines()
+    val expectedPin =
+        listOfNotNull(
+            pins.getProperty("engine"),
+            pins.getProperty("patched"),
+            if (production) "release" else null,
+            digest,
+        )
     val notices = local.resolve("assets/notices")
     check(
-        digest != null && pin == listOf(pins.getProperty("engine"), pins.getProperty("patched"), digest) &&
+        digest != null && pin == expectedPin &&
             sha256(notices.resolve("CONNECTBOT-APACHE-2.0.txt")) == pins.getProperty("apache_sha") &&
             sha256(notices.resolve("LIBVTERM-MIT.txt")) == pins.getProperty("mit_sha") &&
             sha256(notices.resolve("CONNECTBOT-MODIFICATIONS.txt")) == pins.getProperty("modifications_sha"),
     ) {
         "Missing or invalid terminal renderer. Run scripts/bootstrap-terminal-renderer.sh; see docs/evidence/s04-view."
     }
-    for (type in terminalBuilds) {
+    for (type in types) {
         android {
-            buildTypes.create(type) {
-                initWith(buildTypes.getByName("debug"))
-                applicationIdSuffix =
-                    when (type) {
-                        "terminal" -> ".s04view"
-                        "s05" -> ".s05"
-                        else -> ".s06"
-                    }
-                matchingFallbacks += "debug"
+            if (!production) {
+                buildTypes.create(type) {
+                    initWith(buildTypes.getByName("debug"))
+                    applicationIdSuffix =
+                        when (type) {
+                            "terminal" -> ".s04view"
+                            "s05" -> ".s05"
+                            else -> ".s06"
+                        }
+                    matchingFallbacks += "debug"
+                }
             }
             sourceSets.getByName(type) {
                 assets.directories.add(local.resolve("assets").absolutePath)
@@ -140,7 +162,7 @@ if (terminalBuilds.isNotEmpty()) {
                     kotlin.directories.add("src/s04Verifier/kotlin")
                     manifest.srcFile("src/s04Verifier/AndroidManifest.xml")
                 } else {
-                    kotlin.directories.add("src/development/kotlin")
+                    if (!production) kotlin.directories.add("src/development/kotlin")
                     kotlin.directories.add("src/terminal/java")
                     assets.directories.add("src/terminal/assets")
                 }
