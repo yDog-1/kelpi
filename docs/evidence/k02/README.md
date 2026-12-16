@@ -14,7 +14,7 @@ At herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`, `SshCredentials.K
 
 The [storage failure probe](storage-failures.md) records the Android emulator checks, their limits, and commands to rerun them without the SDK. The [encrypted KeyFiles probe](encrypted/README.md) records a separate API 36 handshake with the pinned SDK. It does not test this store or production credential provisioning.
 
-An independent emulator probe using unpublished herdr-kt commit `90bac349` reported `K02_SAVE_PASS`, `K02_TRUSTED_PASS`, `K02_CHANGED_PASS`, and `K02_LOG_AND_APP_DATA_SCAN_PASS` after force-stopping the probe between phases. This is not evidence for the pinned SDK, a physical device, or backup and restore. The probe was run from a disposable workspace and is not part of this candidate.
+The [saved connection boundary probe](saved-connection/README.md) builds an unpublished herdr-kt commit and reopens a stored profile after force-stop. It checks trusted and rotated host keys on a private API 36 emulator. This is not evidence for the production-pinned SDK, a physical device, or backup and restore.
 
 The profile directory is under `Context.noBackupFilesDir`, Android's location excluded from automatic backup. A [synthetic API 36 backup run](backup/README.md) reported a positive restore and absent no-backup controls, but its guard and cleanup have unresolved verification limits. Do not treat it as conclusive backup exclusion evidence. The app manifest configures neither `fullBackupContent` nor `dataExtractionRules`, and does not override `allowBackup`. Check the final merged manifest and SDK integration when adopting this store; do not infer that unrelated app data is excluded.
 
