@@ -2,9 +2,19 @@
 
 This isolated debug APK compiles the actual `HostProfileStore` source. Its synthetic package `jp.ydog.kelpi.k02backup` enables Android backup; it does not change Kelpi's app or backup settings. `seed` writes a positive `filesDir` canary, a negative `noBackupFilesDir` canary, and a synthetic profile through the store. `verify` requires the positive canary to have returned and both negative controls to be absent. A missing positive is a failure, not proof of exclusion. The fixture makes no claim about restoring Keystore keys or the production app.
 
-## Offline build
+## Focused R01/K02 ordinary APK storage verification
 
-From the repository root, with the local JDK and validated SDK available:
+This run boundary applies only to storage verification of the current ordinary Kelpi APK on API 26 and API 36. It does not change R01 operator checklist items 1–5 or any key storage, log, backup, or positive restore requirements.
+
+Obtain an explicit, exclusive, disposable lease before any emulator or ADB work. Use a private network namespace with only loopback and no routes beyond loopback. Keep out all processes other than those required for the leased run. Use a dedicated private ADB server with exactly one leased emulator. Do not use shared ADB, ADB forward or reverse, a cloud account, a physical device, or production secrets. Use only disposable SSH inputs that no real host trusts, and discard them after the run.
+
+Verify the private ADB server listener and the leased emulator's ADB transport and console separately. Match the transport and console to the selected serial and the exact QEMU process pinned at launch. Allow any additional TCP `LISTEN` socket only if its actual bind address is loopback and you can prove the exact leased QEMU process holds the socket exclusively. Check IPv4 and IPv6. Reject wildcard or non-loopback binds and any socket with missing or ambiguous ownership. Do not allow an extra listener by port number or pin its ephemeral port.
+
+The fixture commands below and the existing `guard.sh` do not implement this focused runner or verify the full lease boundary above. The recorded API 36 results do not establish current ordinary APK storage behavior on either API.
+
+## Offline build for the API 36 fixture
+
+Build the synthetic fixture, not the ordinary APK. From the repository root, with the local JDK and validated SDK available:
 
 ```sh
 export JAVA_HOME=/nix/store/3wjagmg92qd8i4sn8qqgv74781iwgag7-openjdk-17.0.21.1+2
@@ -16,11 +26,11 @@ sha256sum docs/evidence/k02/backup/build/outputs/apk/debug/kelpi-k02-backup-debu
 
 The staged APK is in the ignored build directory, not versioned. Inspect the APK's package and merged manifest before use. The guarded run below used the APK with SHA-256 `fa769d008a028fd808a891248f7965b62a7df4d54d34018940eb1334da4d8d44`. A rebuild can produce a different digest.
 
-## Private lease required before any device work
+## Private lease for the API 36 fixture commands
 
 Do not boot an emulator or run ADB until the operator expressly grants a private lease. Use only a disposable API 36 emulator, a dedicated private ADB server, and a network namespace containing only loopback. Do not add a cloud account or use a production or physical device. Start the leased emulator and its private ADB server in that namespace. Identify their actual process IDs from the launch, not unrelated processes. Keep other processes out of the namespace throughout the run.
 
-Run the same fixture runner inside that namespace after the emulator is ready:
+Run the fixture runner inside that namespace after the emulator is ready. Use these commands only with the synthetic fixture APK:
 
 ```sh
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
