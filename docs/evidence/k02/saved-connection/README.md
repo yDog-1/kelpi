@@ -1,6 +1,6 @@
 # Saved connection boundary probe
 
-For the production `SavedHostSsh` and shipping SDK pin, use the [app-source overlay](production/README.md). The original probe below uses an unpublished SDK commit.
+The [app-source overlay](production/README.md) records the saved-host behavior before the Maven Central migration. The original probe below uses an unpublished SDK commit.
 
 This is evidence code, not app wiring. `SavedHostSsh` loads one authenticated `HostProfileStore` snapshot per open. It configures the saved endpoint and pin with `UnknownHostKeyPolicy.REJECT` and supplies fresh private-key bytes to the SDK. The SDK clears the callback array. `HostProfile` and the SSH implementation can retain other copies, so this is not a guarantee that every memory copy is wiped. The caller must establish trust before saving a profile.
 
