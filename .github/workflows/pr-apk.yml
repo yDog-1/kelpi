@@ -22,7 +22,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: sdkmanager 'platforms;android-36'
       - run: ./gradlew :app:assembleDebug
       - uses: actions/upload-artifact@v7.0.2
         with:
