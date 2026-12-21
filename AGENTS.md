@@ -1,6 +1,6 @@
 # Kelpi development
 
-Kelpi is a native Android client for herdr-core. The starter app previews a draft message locally. It does not connect to herdr-core yet.
+Kelpi is a native Android client for herdr-core. The ordinary launcher sets up a saved SSH host and connects to Core for structured chat. Terminal view requires the optional production renderer.
 
 Read the [product requirements](docs/requirements.md) before changing product behavior. Use the [roadmap](docs/roadmap.md) to find the next milestone and its completion criteria.
 
@@ -40,10 +40,10 @@ The sandboxed Nix check runs the Nix formatting hook only. Run the Gradle checks
 [Dependabot](.github/dependabot.yml) checks GitHub Actions, Gradle dependencies and the wrapper, and Nix flake inputs weekly.
 
 - When Dependabot updates a locked action, it updates [`.github/workflows/actions.lock`](.github/workflows/actions.lock) in the same pull request. When you add or edit a workflow yourself, run `gh actions-lock` and commit the workflow and lockfile together. CI runs `gh actions-lock --verify`.
-- For Gradle updates, review the lockfile diff. The hosted updater cannot publish the pinned SDK, and it does not handle `buildscript-gradle.lockfile` or `app/gradle-production-terminal.lockfile`. Publish the SDK locally and refresh the affected Gradle configurations with `--write-locks`. Follow the [production renderer instructions](docs/evidence/s04-view/README.md#opt-in-to-production-packaging) when shared app dependencies change. Run the Gradle checks above before merging.
+- For Gradle updates, review the lockfile diff. The hosted updater does not handle `buildscript-gradle.lockfile` or `app/gradle-production-terminal.lockfile`. Refresh the affected Gradle configurations with `--write-locks`. Follow the [production renderer instructions](docs/evidence/s04-view/README.md#opt-in-to-production-packaging) when shared app dependencies change. Run the Gradle checks above before merging.
 - For `flake.lock` updates, run `nix flake check --all-systems --no-build`. Dependabot advances the inputs on their configured refs. Change refs in `flake.nix` yourself when switching branches or tags.
 
-Update the locally published herdr-kt SDK and the pinned terminal renderer separately. Dependabot does not manage those pins.
+Dependabot can propose updates to the published herdr-kt dependency. Update the pinned terminal renderer separately.
 
 ## Open decisions
 
