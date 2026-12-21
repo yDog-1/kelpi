@@ -4,9 +4,8 @@ Use only a disposable test host and a private Android emulator. The S05 build ca
 
 ## Build the opt-in APK
 
-1. Publish the worktree's pinned herdr-kt SDK as described in [AGENTS.md](../../../AGENTS.md).
-2. Publish the pinned renderer and notices as described in [S04's renderer instructions](../s04-view/README.md#build-the-renderer-once).
-3. Build with JDK 17 and the Android SDK. An NDK is not required after the renderer is published.
+1. Publish the pinned renderer and notices as described in [S04's renderer instructions](../s04-view/README.md#build-the-renderer-once).
+2. Build with JDK 17 and Android SDK 36. An NDK is not required after the renderer is published.
 
 ```sh
 ./gradlew -PkelpiS05=true :app:assembleS05

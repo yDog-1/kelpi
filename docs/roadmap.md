@@ -20,7 +20,7 @@ The prototype is complete when another developer can follow the [S06 setup](evid
 
 Record the APK, the tested Android and host versions, the setup and cleanup steps, and the limits of the run.
 
-Use the pinned SDK and renderer. Provision the disposable test credential outside the app UI. Keep it out of the repository and APK, and remove it during cleanup. Do not use real keys. SDK publication proceeds separately and does not gate the prototype. Production credential storage and a persistent host service are outside this milestone.
+Use the pinned SDK and renderer. Provision the disposable test credential outside the app UI. Keep it out of the repository and APK, and remove it during cleanup. Do not use real keys. Production credential storage and a persistent host service are outside this milestone.
 
 ## Run the work in parallel
 
@@ -58,7 +58,7 @@ S05 produces a development build with one host and test credentials. The [Androi
 
 ## 3. After the prototype: first release
 
-Keep the release focused on one foreground host. The production credential path and upgrade to a published SDK do not block S06 or S07. The [credential store and backup tests](evidence/k02/README.md) do not replace live SSH integration. The [draft store test](evidence/d01/README.md) does not replace wiring the app to the store.
+Keep the release focused on one foreground host. The production credential path does not block S06 or S07. The [credential store and backup tests](evidence/k02/README.md) do not replace live SSH integration. The [draft store test](evidence/d01/README.md) does not replace wiring the app to the store.
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |

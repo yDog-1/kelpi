@@ -2,11 +2,11 @@ package jp.ydog.kelpi.hoststorage
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
-import jp.ydog.herdr.kt.transport.ssh.SshExecConfig
-import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.herdr.kt.transport.ssh.UnknownHostKeyPolicy
+import jp.ydog.herdr.kt.transport.ssh.resolved.SshCredentialProvider
+import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshExec
 import jp.ydog.kelpi.keys.SshKey
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
@@ -18,6 +18,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -56,7 +57,7 @@ class SavedHostSshTest {
                 SavedHostSsh(root.root.toPath(), { loaded ->
                     assertEquals(id, loaded)
                     profile()
-                }, localResolver()) { config, _, _ ->
+                }, localResolver()) { config, _, _, _ ->
                     commands += config.remoteCommand
                     TestTransport()
                 }
@@ -92,7 +93,7 @@ class SavedHostSshTest {
                     assertEquals(id, loaded)
                     check(++reads == 1)
                     profile()
-                }, resolver) { config, resolved, _ ->
+                }, resolver) { config, resolved, _, _ ->
                     assertEquals(addresses, resolved)
                     assertEquals("Saved-HOST.invalid", config.host)
                     assertEquals(2222, config.port)
@@ -103,7 +104,6 @@ class SavedHostSshTest {
                     assertEquals(listOf(SshHostKey.fromBlob(hostKey)), keys.keys("Saved-HOST.invalid", 2222))
                     assertTrue(keys.keys("Saved-HOST.invalid", 22).isEmpty())
                     assertTrue(keys.keys(checkNotNull(loopback.hostAddress), 2222).isEmpty())
-                    assertTrue(config.credentials is SshCredentials.ScopedKeyFiles)
                     transport
                 }
 
@@ -113,45 +113,18 @@ class SavedHostSshTest {
         }
 
     @Test
-    fun `credentials retained by a closed transport cannot stage the authenticated snapshot again`() =
-        runBlocking {
-            val directory = root.root.toPath()
-            val snapshot = profile()
-            var reads = 0
-            val ssh =
-                SavedHostSsh(directory, {
-                    check(++reads == 1)
-                    snapshot
-                }, localResolver()) { config, _, _ ->
-                    val credentials = config.credentials as SshCredentials.ScopedKeyFiles
-                    credentials.useKeyFiles { key ->
-                        val secret = checkNotNull(key.passphrase).invoke()
-                        assertCredentialsSpent(credentials)
-                        assertEquals(clientKey.authorizedKey.split(' ')[1], loadWithPinnedJsch(key.privateKeyPaths.single(), secret))
-                    }
-                    TestTransport(config)
-                }
-
-            val transport = ssh.open(UUID.randomUUID(), command) as TestTransport
-            transport.close()
-            assertTrue(transport.closed)
-            assertCredentialsSpent(checkNotNull(transport.config).credentials as SshCredentials.ScopedKeyFiles)
-            assertDirectoryEmpty(directory)
-        }
-
-    @Test
     fun `a failed open revokes unused credentials retained by the connector`() =
         runBlocking {
             val directory = root.root.toPath()
-            lateinit var credentials: SshCredentials.ScopedKeyFiles
+            lateinit var provider: SshCredentialProvider
             val ssh =
-                SavedHostSsh(directory, { profile() }, localResolver()) { config, _, _ ->
-                    credentials = config.credentials as SshCredentials.ScopedKeyFiles
+                SavedHostSsh(directory, { profile() }, localResolver()) { _, _, _, credentials ->
+                    provider = credentials
                     error(MARKER)
                 }
 
             assertFailure(SavedHostOpenException.Reason.CONNECTION_FAILED) { ssh.open(UUID.randomUUID(), command) }
-            assertCredentialsSpent(credentials)
+            assertCredentialsSpent(provider)
             assertDirectoryEmpty(directory)
         }
 
@@ -172,7 +145,8 @@ class SavedHostSshTest {
                 val pem = clientKey.privateKeyPem()
                 val result =
                     runCatching {
-                        EncryptedSshKey.withKeyFiles(directory, { pem }, {}) { credentials ->
+                        EncryptedSshKey.acquire(directory, { pem }, {}).use { key ->
+                            val credentials = key.credentials
                             val file = credentials.privateKeyPaths.single()
                             val secret = checkNotNull(credentials.passphrase).invoke()
                             assertArrayEquals(ByteArray(pem.size), pem)
@@ -207,7 +181,8 @@ class SavedHostSshTest {
         lateinit var secret: ByteArray
         val failure =
             runCatching {
-                EncryptedSshKey.withKeyFiles(root.root.toPath(), clientKey::privateKeyPem, {}) { credentials ->
+                EncryptedSshKey.acquire(root.root.toPath(), clientKey::privateKeyPem, {}).use { key ->
+                    val credentials = key.credentials
                     val file = credentials.privateKeyPaths.single()
                     secret = checkNotNull(credentials.passphrase).invoke()
                     Files.delete(file)
@@ -235,7 +210,7 @@ class SavedHostSshTest {
                 )
             val resolver = HostResolver { throw AssertionError("Must not resolve") }
             for ((profile, reason) in cases) {
-                val ssh = SavedHostSsh(directory, { profile }, resolver) { _, _, _ -> throw AssertionError("Must not connect") }
+                val ssh = SavedHostSsh(directory, { profile }, resolver) { _, _, _, _ -> throw AssertionError("Must not connect") }
                 assertFailure(reason) { ssh.open(UUID.randomUUID(), command) }
             }
             val unreadable = SavedHostSsh(directory, { error(MARKER) }, resolver)
@@ -260,7 +235,7 @@ class SavedHostSshTest {
         runBlocking {
             for (reason in SshTransportException.HostKeyRejected.Reason.entries) {
                 val ssh =
-                    SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { _, _, _ ->
+                    SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { _, _, _, _ ->
                         throw SshTransportException.HostKeyRejected(MARKER, 2222, MARKER, reason, IllegalStateException(MARKER))
                     }
                 val savedReason =
@@ -290,7 +265,7 @@ class SavedHostSshTest {
             val directory = root.root.toPath().resolve("keys")
             val failedLookup = HostResolver { error(MARKER) }
             val failed =
-                SavedHostSsh(directory, { profile() }, failedLookup) { _, _, _ -> throw AssertionError("Must not connect") }
+                SavedHostSsh(directory, { profile() }, failedLookup) { _, _, _, _ -> throw AssertionError("Must not connect") }
             assertFailure(SavedHostOpenException.Reason.CONNECTION_FAILED) { failed.open(UUID.randomUUID(), command) }
 
             val release = CountDownLatch(1)
@@ -301,7 +276,7 @@ class SavedHostSshTest {
                 }
             try {
                 val timed =
-                    SavedHostSsh(directory, { profile() }, stalledLookup, timeoutMillis = 250) { _, _, _ ->
+                    SavedHostSsh(directory, { profile() }, stalledLookup, timeoutMillis = 250) { _, _, _, _ ->
                         throw AssertionError("Must not connect")
                     }
                 withTimeout(5_000) {
@@ -314,7 +289,7 @@ class SavedHostSshTest {
         }
 
     @Test
-    fun `the SDK receives the DNS deadline and times out a stalled handshake after releasing the key`() =
+    fun `DNS consumes part of the SDK budget and a stalled handshake releases the key`() =
         runBlocking {
             val directory = root.root.toPath()
             ServerSocket(0, 1, loopback).use { server ->
@@ -325,10 +300,11 @@ class SavedHostSshTest {
                         listOf(loopback)
                     }
                 val timeout = 3_000
+                val load = { _: UUID -> profile(port = server.localPort) }
                 val ssh =
-                    SavedHostSsh(directory, { profile(port = server.localPort) }, resolver, timeout) { config, addresses, deadline ->
-                        assertTrue(deadline.remainingMillis() <= timeout - 200)
-                        SshExecTransport.openResolved(config, addresses, deadline)
+                    SavedHostSsh(directory, load, resolver, timeout) { config, addresses, remaining, provider ->
+                        assertTrue(remaining.millis <= timeout - 200)
+                        openResolvedSshExec(config, addresses, remaining, provider)
                     }
                 val open = async { assertFailure(SavedHostOpenException.Reason.OPEN_TIMEOUT) { ssh.open(UUID.randomUUID(), command) } }
                 async(Dispatchers.IO) {
@@ -343,24 +319,35 @@ class SavedHostSshTest {
     @Test
     fun `caller cancellation completes without joining the stalled acquisition`() =
         runBlocking {
-            val ready = CompletableDeferred<SshCredentials.ScopedKeyFiles>()
-            val release = CompletableDeferred<Unit>()
+            val directory = root.root.toPath()
+            val ready = CompletableDeferred<Path>()
+            val release = CountDownLatch(1)
             val outcome = CompletableDeferred<Throwable?>()
+            lateinit var retainedProvider: SshCredentialProvider
             val ssh =
-                SavedHostSsh(root.root.toPath(), { profile() }, localResolver()) { config, _, _ ->
-                    ready.complete(config.credentials as SshCredentials.ScopedKeyFiles)
-                    release.await()
-                    error(MARKER)
+                SavedHostSsh(directory, { profile() }, localResolver()) { config, addresses, remaining, provider ->
+                    retainedProvider = provider
+                    openResolvedSshExec(config, addresses, remaining) {
+                        val lease = provider.acquire()
+                        ready.complete((lease.credentials as SshCredentials.KeyFiles).privateKeyPaths.single())
+                        release.await(10, TimeUnit.SECONDS)
+                        lease
+                    }
                 }
             val open = async { outcome.complete(runCatching { ssh.open(UUID.randomUUID(), command) }.exceptionOrNull()) }
             try {
-                val credentials = withTimeout(5_000) { ready.await() }
+                val file = withTimeout(5_000) { ready.await() }
                 withTimeout(1_000) { open.cancelAndJoin() }
                 assertTrue(withTimeout(1_000) { outcome.await() } is CancellationException)
-                assertCredentialsSpent(credentials)
-                assertDirectoryEmpty(root.root.toPath())
+                assertCredentialsSpent(retainedProvider)
+                assertTrue(Files.exists(file))
+                release.countDown()
+                withTimeout(5_000) {
+                    while (Files.exists(file)) delay(10)
+                }
+                assertDirectoryEmpty(directory)
             } finally {
-                release.complete(Unit)
+                release.countDown()
                 open.cancel()
             }
         }
@@ -402,7 +389,7 @@ class SavedHostSshTest {
                 SavedHostSsh(root.root.toPath(), {
                     check(releaseProfile.await(10, TimeUnit.SECONDS))
                     profile()
-                }, resolver) { _, _, _ ->
+                }, resolver) { _, _, _, _ ->
                     throw AssertionError("Must not connect")
                 }
             val open = async(dispatcher, start = CoroutineStart.UNDISPATCHED) { ssh.open(UUID.randomUUID(), command) }
@@ -434,20 +421,9 @@ class SavedHostSshTest {
         assertFalse(failure.toString().contains(MARKER))
     }
 
-    private fun assertCredentialsSpent(credentials: SshCredentials.ScopedKeyFiles) {
-        val failure =
-            runCatching {
-                credentials.useKeyFiles { throw AssertionError("Retained credentials reopened the snapshot") }
-            }.exceptionOrNull()
+    private fun assertCredentialsSpent(provider: SshCredentialProvider) {
+        val failure = runCatching { provider.acquire() }.exceptionOrNull()
         assertTrue("Expected spent credentials, got $failure", failure is IllegalStateException)
-    }
-
-    private fun SshCredentials.ScopedKeyFiles.useKeyFiles(load: (SshCredentials.KeyFiles) -> Unit) {
-        val field = javaClass.getDeclaredField("use").apply { isAccessible = true }
-
-        @Suppress("UNCHECKED_CAST")
-        val use = field.get(this) as (() -> Unit, (SshCredentials.KeyFiles) -> Unit) -> Unit
-        use({}, load)
     }
 
     private fun assertDirectoryEmpty(directory: Path) {
@@ -482,9 +458,7 @@ class SavedHostSshTest {
         }
     }
 
-    private class TestTransport(
-        val config: SshExecConfig? = null,
-    ) : ByteStreamTransport {
+    private class TestTransport : ByteStreamTransport {
         var closed = false
 
         override suspend fun read(

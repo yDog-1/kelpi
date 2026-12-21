@@ -5,12 +5,15 @@ import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.InMemorySshHostKeyStore
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
 import jp.ydog.herdr.kt.transport.ssh.SshExecConfig
-import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
-import jp.ydog.herdr.kt.transport.ssh.SshOpenDeadline
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.herdr.kt.transport.ssh.UnknownHostKeyPolicy
+import jp.ydog.herdr.kt.transport.ssh.resolved.SshCredentialLease
+import jp.ydog.herdr.kt.transport.ssh.resolved.SshCredentialProvider
+import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeout
+import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeoutException
+import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshExec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -22,8 +25,9 @@ import java.io.IOException
 import java.net.InetAddress
 import java.nio.file.Path
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 internal class SavedHostOpenException(
     val reason: Reason,
@@ -45,8 +49,8 @@ internal class SavedHostSsh(
     private val load: (UUID) -> HostProfile?,
     private val resolver: HostResolver = hostResolver,
     private val timeoutMillis: Int = SshExecConfig.DEFAULT_CONNECT_TIMEOUT_MILLIS,
-    private val connect: suspend (SshExecConfig, List<InetAddress>, SshOpenDeadline) -> ByteStreamTransport =
-        SshExecTransport.Companion::openResolved,
+    private val connect: suspend (SshExecConfig, List<InetAddress>, SshOpenTimeout, SshCredentialProvider) -> ByteStreamTransport =
+        ::openResolvedSshExec,
 ) {
     constructor(context: Context) : this(
         context.noBackupFilesDir.toPath().resolve("saved-ssh-keys-v1"),
@@ -63,7 +67,6 @@ internal class SavedHostSsh(
     ): ByteStreamTransport {
         val command = remoteCommand.toList()
         require(command.isNotEmpty() && command.all { it.isNotEmpty() && '\u0000' !in it }) { "Invalid SSH command" }
-        val credentialFailed = AtomicBoolean()
         val snapshot = AtomicReference<HostProfile?>()
         return try {
             val config =
@@ -76,12 +79,12 @@ internal class SavedHostSsh(
                         user = target.user,
                         port = target.port,
                         hostKeys = target.hostKeys,
-                        credentials = scopedCredentials(stagingDirectory, snapshot, credentialFailed),
+                        credentials = SshCredentials.Password { error("Saved SSH requires a credential provider") },
                         remoteCommand = command,
                         connectTimeoutMillis = timeoutMillis,
                     )
                 }
-            connectResolved(config, credentialFailed)
+            connectResolved(config, snapshot)
         } finally {
             snapshot.set(null)
         }
@@ -89,23 +92,45 @@ internal class SavedHostSsh(
 
     private suspend fun connectResolved(
         config: SshExecConfig,
-        credentialFailed: AtomicBoolean,
+        snapshot: AtomicReference<HostProfile?>,
     ): ByteStreamTransport {
-        val deadline = SshOpenDeadline(timeoutMillis)
+        val deadline = TimeSource.Monotonic.markNow() + timeoutMillis.milliseconds
+        val context = currentCoroutineContext()
+
+        fun checkOpen() {
+            context.ensureActive()
+            if (deadline.hasPassedNow()) throw SavedHostOpenException(SavedHostOpenException.Reason.OPEN_TIMEOUT)
+        }
+
+        fun remainingMillis(): Long {
+            checkOpen()
+            return (-deadline.elapsedNow()).inWholeMilliseconds.coerceAtLeast(1)
+        }
+
+        val provider = SshCredentialProvider { acquireCredentials(stagingDirectory, snapshot, ::checkOpen) }
         return try {
-            val addresses = resolver.resolve(config.host, deadline.remainingMillis())
-            deadline.checkActive()
-            connect(config, addresses, deadline)
+            val addresses = resolver.resolve(config.host, remainingMillis())
+            val transport = connect(config, addresses, SshOpenTimeout(remainingMillis().toInt()), provider)
+            // The SDK starts its relative budget on entry. Do not hand off after our DNS-inclusive deadline.
+            try {
+                checkOpen()
+                transport
+            } catch (failure: Exception) {
+                runCatching { transport.close() }
+                throw failure
+            }
+        } catch (failure: SavedHostOpenException) {
+            throw failure
         } catch (_: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
+            context.ensureActive()
             throw SavedHostOpenException(SavedHostOpenException.Reason.OPEN_TIMEOUT)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            currentCoroutineContext().ensureActive()
+            checkOpen()
             val reason =
                 when (failure) {
-                    is SshTransportException.OpenTimeout -> {
+                    is SshOpenTimeoutException -> {
                         SavedHostOpenException.Reason.OPEN_TIMEOUT
                     }
 
@@ -116,12 +141,17 @@ internal class SavedHostSsh(
                         }
                     }
 
-                    else -> {
-                        when {
-                            credentialFailed.get() -> SavedHostOpenException.Reason.CREDENTIAL_UNAVAILABLE
-                            failure is SshTransportException.AuthenticationFailed -> SavedHostOpenException.Reason.AUTHENTICATION_FAILED
-                            else -> SavedHostOpenException.Reason.CONNECTION_FAILED
+                    is SshTransportException.AuthenticationFailed -> {
+                        // The resolved SDK redacts local credential failures; server authentication failures retain a cause.
+                        if (failure.cause == null) {
+                            SavedHostOpenException.Reason.CREDENTIAL_UNAVAILABLE
+                        } else {
+                            SavedHostOpenException.Reason.AUTHENTICATION_FAILED
                         }
+                    }
+
+                    else -> {
+                        SavedHostOpenException.Reason.CONNECTION_FAILED
                     }
                 }
             throw SavedHostOpenException(reason)
@@ -138,21 +168,21 @@ internal class SavedHostSsh(
         } ?: throw SavedHostOpenException(SavedHostOpenException.Reason.PROFILE_MISSING)
 }
 
-private fun scopedCredentials(
+private fun acquireCredentials(
     directory: Path,
     snapshot: AtomicReference<HostProfile?>,
-    credentialFailed: AtomicBoolean,
-): SshCredentials.ScopedKeyFiles =
-    SshCredentials.ScopedKeyFiles { checkActive, load ->
-        val profile = checkNotNull(snapshot.getAndSet(null))
-        try {
-            EncryptedSshKey.withKeyFiles(directory, profile::privateKey, checkActive, load)
-        } catch (failure: Exception) {
-            // The SDK also reports local key-loading failures as authentication failures.
-            if (failure !is CancellationException && failure !is SshTransportException.OpenTimeout) credentialFailed.set(true)
-            throw failure
-        }
+    checkOpen: () -> Unit,
+): SshCredentialLease {
+    val profile = checkNotNull(snapshot.getAndSet(null))
+    val key = EncryptedSshKey.acquire(directory, profile::privateKey, checkOpen)
+    try {
+        checkOpen()
+        return SshCredentialLease(key.credentials, key::close)
+    } catch (failure: Throwable) {
+        key.close()
+        throw failure
     }
+}
 
 private class SavedTarget(
     val host: String,

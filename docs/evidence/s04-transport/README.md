@@ -1,10 +1,10 @@
 # S04 terminal transport probe
 
-This JVM probe compiles the repository's `TerminalAttachment.kt` and `Session.kt` with the pinned published herdr-kt SDK. It calls `TerminalAttachmentOwner`, not the SDK stream directly. Core runs a synthetic shell in private local state. No Pi process or Android device is involved.
+This historical JVM probe compiles the repository's `TerminalAttachment.kt` and `Session.kt` with the locally published herdr-kt snapshot. It calls `TerminalAttachmentOwner`, not the SDK stream directly. Core runs a synthetic shell in private local state. No Pi process or Android device is involved.
 
 ## Run
 
-Install JDK 17, Python 3, and herdr-core 0.1.23. Publish the pinned SDK with `scripts/publish-herdr-kt.sh` as described in `AGENTS.md`. Gradle needs cached dependencies or network access.
+Install JDK 17, Python 3, and herdr-core 0.1.23. Run `scripts/publish-herdr-kt.sh /path/to/herdr-kt` with a checkout containing the commit pinned by the publisher. Gradle needs cached dependencies or network access.
 
 ```sh
 JAVA_HOME=/path/to/jdk-17 bash docs/evidence/s04-transport/run.sh

@@ -38,7 +38,7 @@ The updated runner passed after a test unlock and in three consecutive replays w
 
 ## Replay on a disposable AVD
 
-From the repository root, [publish the pinned SDK](../../../AGENTS.md#set-up-and-run) and build the fixture APK with `./gradlew -PkelpiFixture=true :app:assembleFixture`. The APK is `app/build/outputs/apk/fixture/app-fixture.apk`, with package `jp.ydog.kelpi.fixture`. Use a fresh Android 16 API 36 AVD with a unique name and no existing Kelpi data. Pick unused ports for the ADB server, the emulator console, and the emulator ADB transport. The example assumes `adb` and `emulator` from the Android SDK are on `PATH`.
+From the repository root, build the fixture APK with `./gradlew -PkelpiFixture=true :app:assembleFixture`. The APK is `app/build/outputs/apk/fixture/app-fixture.apk`, with package `jp.ydog.kelpi.fixture`. Use a fresh Android 16 API 36 AVD with a unique name and no existing Kelpi data. Pick unused ports for the ADB server, the emulator console, and the emulator ADB transport. The example assumes `adb` and `emulator` from the Android SDK are on `PATH`.
 
 ```bash
 export D01_AVD=d01-replay-example  # Replace with your disposable AVD name.
