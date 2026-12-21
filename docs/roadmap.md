@@ -105,6 +105,7 @@ The one-host release and the Core coverage milestone do not depend on these pack
 
 See the [initial feasibility findings](evidence/initial-feasibility.md) for earlier observations and open checks.
 
+- [HC01: Core operation source inventory](evidence/hc01/README.md) records the schema, SDK calls, Android coverage, and open lifecycle checks. R01 remains pending.
 - [P01: interactive Pi fixture](evidence/p01/README.md) records same-session observation by a second local Core client.
 - [P02: first-flow operation inventory](evidence/p02/inventory.md) distinguishes documented operations from those that still need a live probe or stay in the terminal.
 - [P03: native Pi access](evidence/p03/README.md) found no documented structured access to the original interactive process and demonstrated fresh RPC as a separate process.
