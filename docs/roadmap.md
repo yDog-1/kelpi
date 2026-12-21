@@ -68,6 +68,7 @@ Keep the release focused on one foreground host. The production credential path 
 | D01 | S01 | Settings and draft storage | App settings and unsent drafts survive process death and restart. Drafts remain associated with the correct host and session. Chat history and tool results stay memory-only by default. |
 | R01 | S07, K03, D01 | First-release verification | On supported Android devices and host setups, verify the one-host flow, strict host-key checks, secure key storage, two-client coexistence, terminal fallback, reconnect without replay, and explicit disconnect. |
 | R02 | R01 | Release scope and compatibility notes | Publish tested versions, host setup steps, and known limitations. Verify any optional feature before advertising it. Do not describe untested behavior as supported. |
+| R03 | R02 | Official APK distribution | Publish a release-signed APK built from the approved version tag as a GitHub Release asset. Download that asset and verify its release signature and installation on a supported Android device. |
 
 ## 4. Built-in Core coverage
 

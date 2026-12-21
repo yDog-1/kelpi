@@ -6,6 +6,22 @@ interface and integrated terminal.
 > [!IMPORTANT]
 > Kelpi is in early development and is not yet ready for use.
 
+## APK downloads
+
+Official signed APKs will be available on [GitHub Releases](https://github.com/yDog-1/kelpi/releases) for approved version tags. There is no official APK yet.
+
+### Test a pull request
+
+The **PR debug APK** workflow builds an ordinary debug APK from the merge candidate when a pull request is opened, reopened, or updated with new commits. The build excludes the optional terminal renderer and test fixture. It does not use the production signing key.
+
+Install previews only from pull requests you trust. Use a disposable emulator or test device with no data you need to keep. Hosted runners can use different debug keys across runs. Preview APKs share Kelpi's app ID and cannot update an installation signed with a different key, including another preview.
+
+1. Sign in to GitHub. Open the **Checks** tab on the pull request and find the successful **PR debug APK** run for the current revision.
+2. In the workflow run summary, under **Artifacts**, download `kelpi-pr-N-debug`, where `N` is the pull request number. The ZIP is retained for 14 days.
+3. Extract the APK from the ZIP and install it on the test device or emulator.
+
+If the run is missing, check for merge conflicts. For a pull request from a fork, a maintainer may need to approve the run.
+
 ## Overview
 
 Kelpi brings your remote AI coding agents to Android,
