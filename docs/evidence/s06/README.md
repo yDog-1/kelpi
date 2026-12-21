@@ -4,7 +4,7 @@ Use a private emulator and a disposable SSH host. Do not provision a personal ke
 
 ## Build and install
 
-1. Publish [the pinned herdr-kt SDK](../../../AGENTS.md#set-up-and-run) and [the pinned terminal renderer](../s04-view/README.md#build-the-renderer-once).
+1. Publish [the pinned terminal renderer](../s04-view/README.md#build-the-renderer-once).
 2. Build with JDK 17 and Android SDK 36. The renderer publication is the only step that needs an NDK.
 
 	```sh

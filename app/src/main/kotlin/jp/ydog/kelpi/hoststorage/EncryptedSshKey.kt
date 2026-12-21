@@ -27,6 +27,9 @@ internal class EncryptedSshKey private constructor(
 ) : AutoCloseable {
     private var secret: ByteArray? = secret
 
+    val credentials: SshCredentials.KeyFiles
+        get() = SshCredentials.KeyFiles(listOf(path), ::passphrase)
+
     private fun passphrase(): ByteArray {
         checkActive()
         return checkNotNull(secret)
@@ -44,25 +47,19 @@ internal class EncryptedSshKey private constructor(
         private val sweptDirectories = mutableSetOf<Path>()
         private val artifactName = Regex("key-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pem")
 
-        fun withKeyFiles(
+        fun acquire(
             directory: Path,
             privatePem: () -> ByteArray,
             checkActive: () -> Unit,
-            load: (SshCredentials.KeyFiles) -> Unit,
-        ) {
+        ): EncryptedSshKey {
             checkActive()
             prepare(directory)
             checkActive()
             val pem = privatePem()
-            val key =
-                try {
-                    stage(directory, pem, checkActive)
-                } finally {
-                    pem.fill(0)
-                }
-            key.use {
-                checkActive()
-                load(SshCredentials.KeyFiles(listOf(it.path), it::passphrase))
+            return try {
+                stage(directory, pem, checkActive)
+            } finally {
+                pem.fill(0)
             }
         }
 

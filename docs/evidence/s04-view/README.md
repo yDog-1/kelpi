@@ -37,13 +37,12 @@ To update the fixture configurations in that lockfile too, bootstrap the fixture
 
 ## Build and replay the app
 
-Use JDK 17. Publish the pinned herdr-kt Android artifact before building if `.herdr-maven/` is not present. This is the normal Kelpi SDK bootstrap and may fetch Gradle dependencies. The following app command assumes the Kelpi Gradle wrapper distribution and dependencies are already cached; for a cold cache, explicitly allow downloads by running it without `--offline`.
+Use JDK 17 and Android SDK 36. The first build downloads herdr-kt from Maven Central. Once Gradle caches the dependencies, you can add `--offline`.
 
 ```sh
 export JAVA_HOME=/absolute/path/to/jdk-17
 export ANDROID_HOME=/absolute/path/to/sdk-with-platform-36
-scripts/publish-herdr-kt.sh /path/to/herdr-kt
-./gradlew --offline -Pandroid.builder.sdkDownload=false \
+./gradlew -Pandroid.builder.sdkDownload=false \
   -Pandroid.aapt2FromMavenOverride="$ANDROID_HOME/build-tools/36.0.0/aapt2" \
   -PkelpiTerminal=true :app:testTerminalUnitTest :app:assembleTerminal
 ```

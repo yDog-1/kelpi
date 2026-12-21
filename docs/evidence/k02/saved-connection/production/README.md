@@ -1,6 +1,6 @@
 # Check saved SSH against the pinned app dependencies
 
-Build the debug overlay from the app worktree whose `HEAD` you want to test. The build creates a temporary detached worktree at that commit. It copies the pinned `.herdr-maven` publication and runs the committed publisher's `--check` against the actual `HEAD`. Gradle also runs the app's Android AAR and Bouncy Castle checksum checks. The overlay adds instrumentation only to the temporary worktree. It uses the disposable application ID `jp.ydog.kelpi.k02` and disables backup. It does not change the input worktree or add any hooks to the ordinary app APK.
+This recipe reproduces the saved SSH evidence from before the Maven Central migration. Use an app worktree at the commit named in the result you want to reproduce. The build creates a temporary detached worktree at that commit. It copies the pinned `.herdr-maven` publication and runs the committed publisher's `--check` against the actual `HEAD`. Gradle also runs the app's Android AAR and Bouncy Castle checksum checks. The overlay adds instrumentation only to the temporary worktree. It uses the disposable application ID `jp.ydog.kelpi.k02` and disables backup. It does not change the input worktree or add any hooks to the ordinary app APK.
 
 ## Prepare the production overlay
 
@@ -29,7 +29,7 @@ docs/evidence/k02/saved-connection/production/build.sh \
   /path/to/app-worktree /path/to/pinned/.herdr-maven "$K02_ROOT/out"
 ```
 
-Use the trusted pinned publication described in the repository setup. If the downloaded AAPT2 cannot execute, set `AAPT2_OVERRIDE` to the SDK build-tools `aapt2`. Do not change the app's target API 36 to run the API 26 image.
+Use the trusted pinned publication described in the app worktree's `AGENTS.md`. If the downloaded AAPT2 cannot execute, set `AAPT2_OVERRIDE` to the SDK build-tools `aapt2`. Do not change the app's target API 36 to run the API 26 image.
 
 ## Create fresh AVDs
 

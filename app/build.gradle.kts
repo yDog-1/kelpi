@@ -49,6 +49,8 @@ ktlint {
 
 val ktlintCli by configurations.creating
 
+val herdrKtGroup = "jp.ydog.herdr-kt"
+val herdrKtVersion = "0.1.1"
 val savedSshCryptoVersion = "1.87"
 // JAR SHA-256 values from https://repo.maven.apache.org/maven2/org/bouncycastle/.
 val savedSshCryptoDigests =
@@ -60,7 +62,7 @@ val savedSshCryptoDigests =
 
 dependencies {
     ktlintCli("com.pinterest.ktlint:ktlint-cli:1.8.0")
-    implementation("jp.ydog.herdr-kt:herdr-kt:0.1.0-SNAPSHOT")
+    implementation("$herdrKtGroup:herdr-kt:$herdrKtVersion")
     implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
@@ -112,22 +114,6 @@ val verifySavedSshCrypto =
         }
     }
 tasks.named("preBuild") { dependsOn(verifySavedSshCrypto) }
-
-tasks.register("verifyAndroidArtifact") {
-    doLast {
-        val artifacts =
-            configurations
-                .getByName("debugRuntimeClasspath")
-                .incoming.artifacts.artifacts
-        check(
-            artifacts.any {
-                val id = it.id.componentIdentifier
-                id is org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
-                    id.group == "jp.ydog.herdr-kt" && id.module == "herdr-kt-android" && it.file.extension == "aar"
-            },
-        ) { "herdr-kt Android AAR was not resolved" }
-    }
-}
 
 if (providers.gradleProperty("kelpiFixture").orNull == "true") {
     val incompatible =
@@ -259,6 +245,27 @@ for ((localName, types) in listOf(
             add("${type}Implementation", "androidx.compose.ui:ui-tooling-preview")
             add("${type}Implementation", "com.google.android.material:material:1.14.0")
             add("${type}Implementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+        }
+    }
+}
+
+val herdrKtClasspaths = android.buildTypes.names.flatMap { listOf("${it}CompileClasspath", "${it}RuntimeClasspath") }
+tasks.register("verifyAndroidArtifact") {
+    doLast {
+        val expected = "$herdrKtGroup:herdr-kt-android:$herdrKtVersion"
+        for (classpath in herdrKtClasspaths) {
+            val artifacts =
+                configurations
+                    .getByName(classpath)
+                    .incoming
+                    .artifactView {
+                        componentFilter { it is ModuleComponentIdentifier && it.group == herdrKtGroup }
+                    }.artifacts.artifacts
+            val artifact = artifacts.singleOrNull()
+            check(artifact != null && artifact.id.componentIdentifier.displayName == expected && artifact.file.extension == "aar") {
+                "$classpath: expected only $expected as an AAR, found ${artifacts.map { it.id }}"
+            }
+            logger.lifecycle("$classpath: $expected (${artifact.variant.displayName}, ${artifact.file.name})")
         }
     }
 }

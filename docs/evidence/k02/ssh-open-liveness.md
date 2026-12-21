@@ -1,6 +1,6 @@
 # Saved-host SSH open liveness
 
-Kelpi carries [`0001-bound-ssh-open.patch`](../../../gradle/herdr-kt/0001-bound-ssh-open.patch) against herdr-kt `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`. The patch leaves existing `open(config)` calls on the legacy path. The saved-host path dials resolved addresses without changing the configured pin endpoint.
+The snapshot tested in this record carries [`0001-bound-ssh-open.patch`](../../../gradle/herdr-kt/0001-bound-ssh-open.patch) against herdr-kt `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`. The patch leaves existing `open(config)` calls on the legacy path. The saved-host path dials resolved addresses without changing the configured pin endpoint.
 
 ## Run the loopback checks
 

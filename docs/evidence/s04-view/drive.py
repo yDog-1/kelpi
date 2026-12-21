@@ -26,8 +26,8 @@ def verify_artifact(apk):
         "CONNECTBOT-APACHE-2.0.txt": publication,
         "CONNECTBOT-MODIFICATIONS.txt": publication,
         "LIBVTERM-MIT.txt": publication,
-        "HERDR-KT-LICENSE.txt": ROOT / "app/src/terminal",
-        "HERDR-KT-NOTICE.txt": ROOT / "app/src/terminal",
+        "HERDR-KT-LICENSE.txt": ROOT / "app/src/main",
+        "HERDR-KT-NOTICE.txt": ROOT / "app/src/main",
     }
     with ZipFile(apk) as app, ZipFile(publication / "termlib.aar") as renderer:
         for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
