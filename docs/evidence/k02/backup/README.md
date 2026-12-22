@@ -4,7 +4,7 @@ This isolated debug APK compiles the actual `HostProfileStore` source. Its synth
 
 ## Focused R01/K02 ordinary APK storage verification
 
-This run boundary applies only to storage verification of the current ordinary Kelpi APK on API 26 and API 36. It does not change R01 operator checklist items 1–5 or any key storage, log, backup, or positive restore requirements.
+This run boundary applies only to storage verification of the current ordinary Kelpi APK on API 26 and API 36. It does not change R01 operator checklist items 1–5 or any key storage, log, backup, or positive restore requirements. Follow the [manual test isolation guide](../../test-isolation.md) when preparing the environment.
 
 Obtain an explicit, exclusive, disposable lease before any emulator or ADB work. Use a private network namespace with only loopback and no routes beyond loopback. Keep out all processes other than those required for the leased run. Use a dedicated private ADB server with exactly one leased emulator. Do not use shared ADB, a cloud account, a physical device, or production secrets. Do not configure port mappings, including ADB forward, ADB reverse, or QEMU `hostfwd`. Use only disposable SSH inputs that no real host trusts, and discard them after the run.
 
