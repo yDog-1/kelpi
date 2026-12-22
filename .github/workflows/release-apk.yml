@@ -1,0 +1,207 @@
+name: Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      commit:
+        description: Full commit SHA on main
+        required: true
+        type: string
+      publish:
+        description: Sign and publish the release
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: release-apk-${{ inputs.tag }}-${{ inputs.publish }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'yDog-1/kelpi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+      tag-object: ${{ steps.source.outputs.tag-object }}
+    steps:
+      - name: Validate inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source and tag
+        id: source
+        env:
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ inputs.commit }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA"
+          refs=$(git ls-remote --tags https://github.com/yDog-1/kelpi.git "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          if [[ -n "$refs" ]]; then
+            tag_object=$(awk -v ref="refs/tags/$TAG" '$2 == ref {print $1}' <<< "$refs")
+            [[ "$tag_object" =~ ^[0-9a-f]{40}$ ]]
+            [[ $(awk -v ref="refs/tags/$TAG^{}" '$2 == ref {print $1}' <<< "$refs") == "$COMMIT" ]]
+            echo "tag-object=$tag_object" >> "$GITHUB_OUTPUT"
+          else
+            [[ "$PUBLISH" == false ]]
+          fi
+          git checkout --detach "$COMMIT"
+      - name: Build pinned release renderer
+        run: |
+          set -euo pipefail
+          source gradle/terminal-renderer.properties
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "ndk;$ndk" "cmake;$cmake"
+          git clone --no-checkout https://github.com/connectbot/termlib.git "$RUNNER_TEMP/termlib"
+          export JDK21="${JAVA_HOME_21_X64:?}"
+          scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build and check release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          ./gradlew -PkelpiProductionTerminal=true :app:verifyAndroidArtifact :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          source gradle/terminal-renderer.properties
+          jq -n --arg apache "$apache_sha" --arg mit "$mit_sha" --arg changes "$modifications_sha" '{
+            abis: ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+            notices: {"CONNECTBOT-APACHE-2.0.txt": $apache, "LIBVTERM-MIT.txt": $mit, "CONNECTBOT-MODIFICATIONS.txt": $changes}
+          }' > "$RUNNER_TEMP/renderer.json"
+          python3 -B docs/evidence/r01/check-apk.py --aapt2 "$tools/aapt2" --release --renderer "$RUNNER_TEMP/renderer.json" "$apk"
+          version=$("$tools/aapt2" dump badging "$apk" | awk 'NR == 1')
+          [[ "$version" == *"versionName='${TAG#v}'"* ]]
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo 'Release APK must be unsigned' >&2
+            exit 1
+          fi
+      - name: Record APK digest
+        id: digest
+        run: echo "sha256=$(sha256sum app/build/outputs/apk/release/app-release-unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7.0.2
+        id: upload
+        with:
+          name: unsigned-apk-${{ github.run_attempt }}
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: inputs.publish
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: incoming
+      - name: Sign and verify
+        id: sign
+        env:
+          EXPECTED_DIGEST: ${{ needs.build.outputs.sha256 }}
+          EXPECTED_SIGNER: ${{ vars.ANDROID_SIGNER_SHA256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ && "$EXPECTED_SIGNER" =~ ^[0-9a-f]{64}$ ]]
+          : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}"
+          echo "$EXPECTED_DIGEST  incoming/app-release-unsigned.apk" | sha256sum -c -
+          umask 077
+          keydir=$(mktemp -d "$RUNNER_TEMP/kelpi-key.XXXXXXXX")
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keydir/keystore"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -P 16 -f 4 incoming/app-release-unsigned.apk "$keydir/aligned.apk"
+          mkdir signed
+          "$tools/apksigner" sign --ks "$keydir/keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out signed/kelpi.apk "$keydir/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs signed/kelpi.apk > "$keydir/verification"
+          [[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$keydir/verification") -eq 1 ]]
+          signer=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}' "$keydir/verification")
+          [[ "$signer" == "$EXPECTED_SIGNER" ]]
+          echo "sha256=$(sha256sum signed/kelpi.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "signer=$signer" >> "$GITHUB_OUTPUT"
+      - name: Stage and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ steps.sign.outputs.sha256 }}
+          SIGNER: ${{ steps.sign.outputs.signer }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
+        run: |
+          set -euo pipefail
+          repo=yDog-1/kelpi
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$SIGNER" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  signed/kelpi.apk" | sha256sum -c -
+          check_tag() {
+            local refs
+            refs=$(git ls-remote --tags https://github.com/yDog-1/kelpi.git "refs/tags/$TAG" "refs/tags/$TAG^{}")
+            [[ "$TAG_OBJECT" =~ ^[0-9a-f]{40}$ ]]
+            [[ $(awk -v ref="refs/tags/$TAG" '$2 == ref {print $1}' <<< "$refs") == "$TAG_OBJECT" ]]
+            [[ $(awk -v ref="refs/tags/$TAG^{}" '$2 == ref {print $1}' <<< "$refs") == "$COMMIT" ]]
+          }
+          check_tag
+          gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fx -- "$TAG" "$RUNNER_TEMP/releases"; then
+            echo 'Release or draft already exists' >&2
+            exit 1
+          fi
+          asset="kelpi-$TAG.apk"
+          printf -v notes "APK SHA-256: \`%s\`\n\nAndroid signer SHA-256: \`%s\`\n\n[Compatibility notes](https://github.com/yDog-1/kelpi/blob/%s/docs/compatibility.md)\n" "$DIGEST" "$SIGNER" "$COMMIT"
+          check_tag
+          release_id=$(gh api --method POST "repos/$repo/releases" \
+            -f tag_name="$TAG" -f name="$TAG" -f body="$notes" \
+            -F draft=true -F prerelease=true --jq 'select(.draft and .prerelease) | .id')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          echo "Created draft release $release_id for $TAG"
+          check_tag
+          asset_id=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl --config - --fail-with-body --silent --show-error \
+              --header 'Content-Type: application/vnd.android.package-archive' \
+              --data-binary @signed/kelpi.apk "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$asset" |
+            jq -er --arg asset "$asset" 'select(.name == $asset and .state == "uploaded") | .id')
+          [[ "$asset_id" =~ ^[0-9]+$ ]]
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset_id" > "$RUNNER_TEMP/draft.apk"
+          echo "$DIGEST  $RUNNER_TEMP/draft.apk" | sha256sum -c -
+          draft_asset_id=$(gh api "repos/$repo/releases/$release_id" --jq 'select(.draft and .prerelease) | .assets[].id')
+          [[ "$draft_asset_id" == "$asset_id" ]]
+          check_tag
+          published_id=$(gh api --method PATCH "repos/$repo/releases/$release_id" -F draft=false \
+            --jq 'select((.draft | not) and .prerelease) | .id')
+          [[ "$published_id" == "$release_id" ]]
+          echo "Published release $release_id for $TAG"
+          check_tag
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors \
+            --output "$RUNNER_TEMP/published.apk" "https://github.com/$repo/releases/download/$TAG/$asset"
+          echo "$DIGEST  $RUNNER_TEMP/published.apk" | sha256sum -c -

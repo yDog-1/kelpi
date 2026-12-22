@@ -35,6 +35,10 @@ On `aarch64-linux` without a working Android toolchain, use `SKIP=gradle git com
 
 The sandboxed Nix check runs the Nix formatting hook only. Run the Gradle checks in the development shell so Gradle can download dependencies.
 
+## Release
+
+See the [APK distribution guide](docs/releasing.md) for release authorization, signing, and verification.
+
 ## Update dependencies
 
 [Dependabot](.github/dependabot.yml) checks GitHub Actions, Gradle dependencies and the wrapper, and Nix flake inputs weekly.
