@@ -6,11 +6,43 @@ This isolated debug APK compiles the actual `HostProfileStore` source. Its synth
 
 This run boundary applies only to storage verification of the current ordinary Kelpi APK on API 26 and API 36. It does not change R01 operator checklist items 1–5 or any key storage, log, backup, or positive restore requirements. Follow the [manual test isolation guide](../../test-isolation.md) when preparing the environment.
 
-Obtain an explicit, exclusive, disposable lease before any emulator or ADB work. Use a private network namespace with only loopback and no routes beyond loopback. Keep out all processes other than those required for the leased run. Use a dedicated private ADB server with exactly one leased emulator. Do not use shared ADB, a cloud account, a physical device, or production secrets. Do not configure port mappings, including ADB forward, ADB reverse, or QEMU `hostfwd`. Use only disposable SSH inputs that no real host trusts, and discard them after the run.
+### Setup
 
-Verify the private ADB server listener and the leased emulator's ADB transport and console separately. Match the transport and console to the selected serial and the exact QEMU process pinned at launch. Allow any additional TCP `LISTEN` socket only if its actual bind address is loopback and you can prove the exact leased QEMU process holds the socket exclusively. Check IPv4 and IPv6. Reject wildcard or non-loopback binds and any socket with missing or ambiguous ownership. Do not allow an extra listener by port number or pin its ephemeral port.
+Use a trusted test host with no concurrent actors that can alter the test. Create a clean, disposable named AVD for each run. Record the AVD name, API, ABI, and exact system image. Reserve it for exclusive test use. Do not manipulate other attached devices. Record how the emulator was launched and how its serial identifies that AVD. Target that serial explicitly for every device operation. Stop if device provenance or targeting is ambiguous.
 
-The fixture commands below and the existing `guard.sh` do not implement this focused runner or verify the full lease boundary above. The recorded API 36 results do not establish current ordinary APK storage behavior on either API.
+Keep host control ports, including ADB and Appium, on loopback. Before the test, check the selected device for unrelated ADB forwards and reverses. Stop if any are present. Normal ADB and Appium connections for the test are allowed. Do not use an account, cloud transport, host SSH service, real secrets, or any other external service. Use synthetic inputs that no real host trusts. Do not make an SSH connection. Before the product check, turn off guest mobile data and Wi-Fi, or demonstrate an equivalent block on guest external connectivity. Confirm the block remains effective throughout the check.
+
+On stock API 26, use Android Settings to turn on **Airplane mode**. Before continuing, verify that Wi-Fi is off, cellular data is disconnected, and the guest has no active network.
+
+Use Appium and UiAutomator2 for GUI actions and assertions when available. Appium may start the named AVD or attach to the identified emulator. Use explicitly targeted ADB for installation, backup controls, force-stop, and scoped inspection. If Appium cannot perform a step, use the emulator UI and targeted ADB under the same controls. Collect the same evidence. Do not create an app test automation suite.
+
+### Check
+
+Run separately on API 26 and API 36 with the exact ordinary APK intended for the check, not a fixture or test-only launcher. Record its commit, SHA-256, package, version, and launcher. Record the fixture APK SHA-256 and the versions of the emulator, Android SDK tools, ADB, Appium, and UiAutomator2 used. Inspect the APK and manifest as described in the [ordinary APK check](../../r01/APK-CHECK.md). Through the normal UI, save a synthetic host and credential, then force-stop and reopen the app. Generate the key in the app or import it through the guest's private file picker. Never pass private key bytes in Appium requests or allow the tooling to log them. Do not collect raw UI captures or export raw app files or device logs. Confirm the saved profile survives the cold reopen. Scan scoped app storage for the synthetic credential and key material. Record only the check results.
+
+Start the scoped log observation before the credential is first generated or staged. Keep it running through the final ordinary restore and absence checks. Verify both boundaries with unique non-secret markers and check that the collector stayed connected, read complete records, and reported no gaps, suppression, truncation, or timeout. Check the captured records for test key markers without retaining or exporting raw logs. If either boundary is missing or collection is incomplete, record the log result as **not verified**, even when no marker matched. Report storage and backup observations separately. An incomplete log result does not pass the full K02 check.
+
+If you use targeted ADB to drive the stock API 26 file picker, switch drivers before staging the test key. End any Appium session and verify its forward is gone. In the picker drawer, select **Downloads**. Require one enabled, visible row with the exact filename of the staged test key. Tap it once and confirm the ordinary app displays the expected key label before saving. Stop if the row is absent or ambiguous.
+
+Use the Android SDK `default;x86_64` images for API 26 (revision 1) and API 36 (revision 2). Record the actual image's SDK package, revision, `system.img` SHA-256, and guest fingerprint. Select LocalTransport with `bmgr transport`. Check that `bmgr list transports` marks it as active. Use `android/com.android.internal.backup.LocalTransport` on API 26 and `com.android.localtransport/.LocalTransport` on API 36. Do not use a cloud transport.
+
+Use the synthetic backup fixture as an independent control. Select the emulator serial explicitly. Generate one random 32-character lowercase hex nonce and use it for all three fixture phases. In the command below, replace `PHASE` with `seed`, `fresh`, or `verify`.
+
+```sh
+adb -s "$serial" shell am instrument -w -r -e phase PHASE -e nonce "$nonce" \
+    jp.ydog.kelpi.k02backup/.BackupFixture
+```
+
+1. Enable Backup Manager with `bmgr enable true`. Verify `bmgr enabled` reports it enabled. Install the fixture and require `SEED_PASS` from the `seed` phase. Run `bmgr backupnow jp.ydog.kelpi.k02backup` and confirm success. Record the single `Local disk image` restore set from `bmgr list sets`.
+2. Disable auto-restore. Confirm `dumpsys backup` reports it disabled before reinstalling either package. Uninstall and reinstall the fixture. Require `FRESH_PASS` from the `fresh` phase before restoring the fixture with `bmgr restore TOKEN jp.ydog.kelpi.k02backup`.
+3. Require a successful one-package restore and `RESTORE_PASS` from the `verify` phase. The fixture verifies that the positive `filesDir` canary returns and that the `noBackupFilesDir` canary and stored profile stay absent. Require a successful instrumentation result for each phase. A failed or missing positive control cannot prove exclusion.
+4. For the ordinary APK, confirm that Backup Manager refuses the package's backup request. Verify auto-restore is still off. Uninstall the ordinary app without keeping its data and reinstall the exact APK. Confirm the saved profile and credential are absent in the app and in the scoped storage check. Explicitly restore the ordinary package from the same LocalTransport restore set that passed the fixture control. Require a successful restore of zero packages. Repeat the app and storage checks to confirm the profile and credential are still absent.
+
+### Cleanup and evidence
+
+Keep a reproducible sanitized transcript with the tools and versions, artifact hashes, device provenance, expected boundary, commands or UI actions, expected and observed results, and pass or fail for each step. Record setup, product checks, failures, unverified steps, and cleanup separately. Retain only sanitized verdicts, not raw captures, app files, device logs, or secret material. Remove only resources owned by the run, including the Appium session and its forward, staged inputs, installed test packages, and emulator. Verify cleanup and discard the guest and inputs. Do not reuse a failed guest.
+
+The guarded fixture commands and results below are historical. The custom `guard.sh` is not required for this procedure and does not prove that this procedure's controls were met. The recorded API 36 results do not establish current ordinary APK storage behavior on either API.
 
 ## Offline build for the API 36 fixture
 
@@ -26,9 +58,9 @@ sha256sum docs/evidence/k02/backup/build/outputs/apk/debug/kelpi-k02-backup-debu
 
 The staged APK is in the ignored build directory, not versioned. Inspect the APK's package and merged manifest before use. The guarded run below used the APK with SHA-256 `fa769d008a028fd808a891248f7965b62a7df4d54d34018940eb1334da4d8d44`. A rebuild can produce a different digest.
 
-## Private lease for the API 36 fixture commands
+## Historical private lease for the API 36 fixture commands
 
-Do not boot an emulator or run ADB until the operator expressly grants a private lease. Use only a disposable API 36 emulator, a dedicated private ADB server, and a network namespace containing only loopback. Do not add a cloud account or use a production or physical device. Start the leased emulator and its private ADB server in that namespace. Identify their actual process IDs from the launch, not unrelated processes. Keep other processes out of the namespace throughout the run.
+The following describes the historical guarded runner, not a requirement for the current procedure. If rerunning that runner, do not boot an emulator or run ADB until the operator expressly grants a private lease. Use only a disposable API 36 emulator, a dedicated private ADB server, and a network namespace containing only loopback. Do not add a cloud account or use a production or physical device. Start the leased emulator and its private ADB server in that namespace. Identify their actual process IDs from the launch, not unrelated processes. Keep other processes out of the namespace throughout the run.
 
 Run the fixture runner inside that namespace after the emulator is ready. Use these commands only with the synthetic fixture APK:
 
