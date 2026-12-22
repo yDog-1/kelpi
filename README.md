@@ -33,7 +33,7 @@ herdr-core over SSH using herdr-kt.
 
 ## Product priorities
 
-The one-host baseline connects over SSH and provides structured chat for one configured Pi terminal. To open existing Core terminals, use a build with the optional terminal renderer enabled.
+The one-host baseline connects over SSH and provides structured chat for one configured Pi terminal. To open existing Core terminals, use a build with the optional terminal renderer enabled. See the [compatibility notes](docs/compatibility.md) for tested configurations, host setup, and limits.
 
 The [next milestone](docs/roadmap.md#4-built-in-core-coverage) prioritizes switching between live Pi chats and exposing built-in herdr-core terminal operations. Herdr App layout interoperability and past Pi conversations are separate work. See the [product direction](docs/direction.md) for the scope and criteria for adding a host service.
 

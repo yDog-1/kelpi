@@ -1,0 +1,27 @@
+# Kelpi 0.1.0 compatibility
+
+These notes cover the one-host prototype. The Android results apply to an ordinary debug APK built with the [optional terminal renderer](evidence/s04-view/README.md#opt-in-to-production-packaging) enabled using `-PkelpiProductionTerminal=true`. The tested APK has SHA-256 `47143dfe9f401ac87a16e4ff090360e2d60fd59290bbbee364e5c6825b35e9a6`. These results do not verify a signed release.
+
+## Foreground walkthrough
+
+The same debug APK, built from `aa0fe2b`, passed the foreground walkthrough on Android 8.0 (API 26) and Android 16 (API 36) x86_64 emulators with a second Core client attached. The walkthrough covered SSH with an imported key, wrong host-key rejection, streaming, terminal fallback, a confirmation dialog in the terminal, lost-acknowledgement recovery, separate drafts, and explicit disconnect without ending the original session.
+
+The Android walkthrough used a disposable Linux x86_64 host with herdr-core 0.1.23, Pi 1.10.0, OpenSSH, and a synthetic model. The API 26 run did not retain exact host OS, OpenSSH, or Python versions. The separate [host relay check](evidence/r01/README.md) passed on x86_64 NixOS with the same Core and Pi versions, OpenSSH 10.6p2, and Python 3.14.10. That check did not exercise Android or a real model provider.
+
+Follow the [host setup guide](../host/README.md#set-up-a-host) to prepare a dedicated account, install the SSH relay, and authorize a public key. Verify the SSH host public key through a trusted channel before connecting. Start Pi with the Kelpi bridge already loaded to use structured chat. Other live Core terminals remain available without a chat composer. Use the terminal for standard dialogs and custom extension interfaces.
+
+If Kelpi cannot confirm a sent prompt, it reports an unknown outcome. Use **Reconnect** to check the original run without sending the prompt again.
+
+## Credential storage and backup
+
+A separate API 36 x86_64 run with the same debug APK verified that an app-generated RSA key authenticated to an SSH fixture. Kelpi reused the key after a force-stop and reopen of the saved host. That run did not use Core or establish whether plaintext keys appeared in storage or logs.
+
+On the stock Android 16 x86_64 emulator (SDK image `system-images;android-36;default;x86_64`, revision 2), the same debug APK saved an imported test credential and reopened the same profile after two force-stops. Scoped app storage and a complete log observation found no test key markers. The LocalTransport fixture restored only its expected test file. Android refused backup of the ordinary app. An explicit restore from the same set restored zero packages, and the profile was absent before and after restore. See the [K02 storage procedure](evidence/k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification).
+
+On stock Android 8.0 (API 26, x86_64 SDK image revision 1), the LocalTransport control restored only the expected test file. The ordinary app imported a test key. This storage check has not yet verified saving and reopening the same record or excluding it from backup and restore. Android suppressed log lines during observation, so the absence of private keys in API 26 logs remains unverified.
+
+## Limits
+
+The emulator results do not establish cloud backup, physical-device behavior, or manufacturer-specific device transfer. An unsigned release APK was inspected for renderer packaging and backup configuration, but inspection does not establish runtime behavior. No release-signed APK has been verified by download and installation.
+
+The walkthrough does not establish screen-off connectivity, automatic recovery after a full network outage, missed notification delivery, conversation history or resume, simultaneous hosts, or switching among multiple live structured chats. Starting, killing, and removing Core terminals from Kelpi remain [roadmap work](roadmap.md#4-built-in-core-coverage). Password authentication is not supported.
