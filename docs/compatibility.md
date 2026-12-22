@@ -18,7 +18,7 @@ A separate API 36 x86_64 run with the same debug APK verified that an app-genera
 
 On the stock Android 16 x86_64 emulator (SDK image `system-images;android-36;default;x86_64`, revision 2), the same debug APK saved an imported test credential and reopened the same profile after two force-stops. Scoped app storage and a complete log observation found no test key markers. The LocalTransport fixture restored only its expected test file. Android refused backup of the ordinary app. An explicit restore from the same set restored zero packages, and the profile was absent before and after restore. See the [K02 storage procedure](evidence/k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification).
 
-On stock Android 8.0 (API 26, x86_64 SDK image revision 1), the LocalTransport control restored only the expected test file. The ordinary app imported a test key. This storage check has not yet verified saving and reopening the same record or excluding it from backup and restore. Android suppressed log lines during observation, so the absence of private keys in API 26 logs remains unverified.
+On stock Android 8.0 (API 26, x86_64 SDK image revision 1), the LocalTransport control restored only the expected test file. The same ordinary debug APK saved an imported test key and reopened the same profile after two force-stops. Scoped app storage checks found no test key markers. The backup command reported that backup was not allowed for Kelpi, but the test did not accept the command's overall result or attempt the explicit restore. Backup and restore exclusion remains unverified on API 26. Android suppressed log lines in earlier observations, so the absence of private keys in API 26 logs also remains unverified.
 
 ## Limits
 
