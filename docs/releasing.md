@@ -1,22 +1,18 @@
 # Distribute a release APK
 
-Use the **Release APK** workflow to build and distribute a signed GitHub prerelease. See the [compatibility notes](compatibility.md) for tested configurations and limitations.
+Push an annotated `vMAJOR.MINOR.PATCH` tag to start the **Release APK** workflow. It builds and publishes a signed GitHub prerelease when the tagged commit is in the canonical repository's `main` history. See the [compatibility notes](compatibility.md) for tested configurations and limitations.
 
 ## Prepare the release
 
 1. Review the [Android SDK license](https://developer.android.com/studio/terms). The owner must approve its use on the hosted build runner before the workflow installs or uses the SDK.
-2. Approve a commit on the canonical repository's `main` branch. Record its full SHA and approve the exact version tag, `vMAJOR.MINOR.PATCH`.
-3. Check that the app's version name and version code match the intended release and upgrade path. Review the compatibility notes and release scope for that commit.
-4. Obtain the owner's explicit authorization to push the tag. Create an annotated tag at the approved commit, then push it to the canonical repository. Do not move or replace an existing tag.
-5. Obtain the owner's separate authorization to publish the release. Tag authorization does not authorize publication.
-
-A dry run does not require the tag to exist and does not push a tag. Publication requires the existing annotated tag to resolve to the approved commit. The approved commit must be on canonical `main`.
+2. Select a commit on canonical `main` that already contains the release workflow. Record its full SHA and the exact version tag. Check that the app's version name matches the tag and that the version code permits upgrades.
+3. Review the compatibility notes and scope for that commit. For an unsigned rehearsal, follow the [production renderer build instructions](evidence/s04-view/README.md#opt-in-to-production-packaging) and run `./gradlew -PkelpiProductionTerminal=true :app:assembleRelease :app:lintRelease`. Do not push a tag for a rehearsal.
 
 ## Configure signing
 
-In GitHub, configure the `release` environment to allow deployments from `main` only. A manual dispatch evaluates the selected workflow branch, not the tag supplied as input. Require a reviewer where GitHub supports it. Never bypass an environment gate.
+Before adding secrets, configure the `release` environment to allow selected **tags**, not branches. Add a tag rule for `v*`. The workflow checks the exact version format and `main` ancestry. Require an environment reviewer where GitHub supports it. Before approving, confirm that the run's tag and commit match the approved release.
 
-Protect release tags from updates and deletions with a repository tag ruleset. The workflow checks the tag before and after publication, but those checks do not prevent another writer from moving it between checks. Repository setting changes need separate authorization.
+Use a repository tag ruleset to restrict creating release tags to authorized releasers and to prevent moving or deleting them. The tagged commit supplies the workflow code, so do not rely on its ancestry check alone to protect the signing secrets. Repository setting changes need separate authorization.
 
 Keep the original password-protected keystore and its passwords in the password manager. Confirm you can recover both if you lose access to the signing machine. Before the first release, recover a copy and compare its certificate SHA-256 fingerprint with the expected signer. The CI copy is not a backup.
 
@@ -31,17 +27,11 @@ Set the public environment variable `ANDROID_SIGNER_SHA256` to the approved sign
 
 Base64 is not encryption. Do not put the keystore, passwords, or base64 data in chat, command-line arguments, or Git. Scripts that handle secrets must pass them through the receiving tool's supported secret boundary, such as a protected file or environment variable, rather than command-line arguments. Do not print secrets in logs.
 
-## Run the release workflow
+## Start the release
 
-Run `release-apk.yml` manually with the workflow branch set to canonical `main`. Supply these inputs:
+A tag push starts the release. Obtain explicit authorization to push the exact tag and publish the APK before pushing. Create an annotated tag at the approved commit, then push only that tag to the canonical repository. Do not move or replace an existing tag.
 
-- `tag`: the exact approved `vMAJOR.MINOR.PATCH` tag.
-- `commit`: the full approved main commit SHA.
-- `publish`: a boolean that defaults to `false`.
-
-Run with `publish=false` first. The dry run builds an unsigned APK with the production terminal renderer. It does not use signing secrets or push a tag. Inspect the workflow result before requesting publication.
-
-After the owner authorizes publication, run the workflow with the same approved tag and commit and `publish=true`. The protected release job signs the APK, verifies its signer, and attaches `kelpi-${tag}.apk` to a draft prerelease. It does not upload the signed APK as an Actions artifact. The release notes include the APK SHA-256 digest and signer fingerprint. The job downloads and checks the asset before and after publication. Do not edit the tag, release, or assets while the run is in progress.
+The workflow builds the tagged commit. The protected release job signs the APK, verifies its signer, and attaches `kelpi-${tag}.apk` to a draft prerelease. It does not upload the signed APK as an Actions artifact. The release notes include the APK SHA-256 digest and signer fingerprint. The job downloads and checks the asset before and after publication. Do not edit the tag, release, or assets while the run is in progress.
 
 The workflow stops if a release or draft for the tag already exists. If the run fails, check whether the draft is still private or the prerelease is already live. If it is live, independently download and verify the asset. Do not rerun to replace it. Obtain the owner's authorization before publishing a remaining draft or issuing a corrective release.
 

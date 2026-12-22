@@ -1,31 +1,19 @@
 name: Release APK
 
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag (vMAJOR.MINOR.PATCH)
-        required: true
-        type: string
-      commit:
-        description: Full commit SHA on main
-        required: true
-        type: string
-      publish:
-        description: Sign and publish the release
-        required: true
-        default: false
-        type: boolean
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions: {}
 
 concurrency:
-  group: release-apk-${{ inputs.tag }}-${{ inputs.publish }}
+  group: release-apk-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.repository == 'yDog-1/kelpi' && github.ref == 'refs/heads/main'
+    if: github.repository == 'yDog-1/kelpi' && github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -34,15 +22,9 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.digest.outputs.sha256 }}
       tag-object: ${{ steps.source.outputs.tag-object }}
+      tag: ${{ steps.source.outputs.tag }}
+      commit: ${{ steps.source.outputs.commit }}
     steps:
-      - name: Validate inputs
-        env:
-          TAG: ${{ inputs.tag }}
-          COMMIT: ${{ inputs.commit }}
-        run: |
-          set -euo pipefail
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -51,22 +33,32 @@ jobs:
       - name: Validate source and tag
         id: source
         env:
-          TAG: ${{ inputs.tag }}
-          COMMIT: ${{ inputs.commit }}
-          PUBLISH: ${{ inputs.publish }}
+          EVENT_AFTER: ${{ github.event.after }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA"
-          refs=$(git ls-remote --tags https://github.com/yDog-1/kelpi.git "refs/tags/$TAG" "refs/tags/$TAG^{}")
-          if [[ -n "$refs" ]]; then
-            tag_object=$(awk -v ref="refs/tags/$TAG" '$2 == ref {print $1}' <<< "$refs")
-            [[ "$tag_object" =~ ^[0-9a-f]{40}$ ]]
-            [[ $(awk -v ref="refs/tags/$TAG^{}" '$2 == ref {print $1}' <<< "$refs") == "$COMMIT" ]]
-            echo "tag-object=$tag_object" >> "$GITHUB_OUTPUT"
-          else
-            [[ "$PUBLISH" == false ]]
-          fi
-          git checkout --detach "$COMMIT"
+          [[ "$GITHUB_REF" == refs/tags/* ]]
+          tag=${GITHUB_REF#refs/tags/}
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$EVENT_BEFORE" == 0000000000000000000000000000000000000000 ]]
+          [[ "$EVENT_AFTER" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          url=https://github.com/yDog-1/kelpi.git
+          git fetch --no-tags "$url" "+refs/heads/main:refs/remotes/canonical/main" "+refs/tags/$tag:refs/kelpi/release-tag"
+          tag_object=$(git rev-parse refs/kelpi/release-tag)
+          [[ $(git cat-file -t "$tag_object") == tag ]]
+          commit=$(git rev-parse "$tag_object^{commit}")
+          refs=$(git ls-remote --tags "$url" "refs/tags/$tag" "refs/tags/$tag^{}")
+          [[ $(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$refs") == "$tag_object" ]]
+          [[ $(awk -v ref="refs/tags/$tag^{}" '$2 == ref {print $1}' <<< "$refs") == "$commit" ]]
+          [[ "$EVENT_AFTER" == "$tag_object" || "$EVENT_AFTER" == "$commit" ]]
+          [[ "$GITHUB_SHA" == "$tag_object" || "$GITHUB_SHA" == "$commit" ]]
+          git merge-base --is-ancestor "$commit" refs/remotes/canonical/main
+          git checkout --detach "$commit"
+          {
+            echo "tag=$tag"
+            echo "commit=$commit"
+            echo "tag-object=$tag_object"
+          } >> "$GITHUB_OUTPUT"
       - name: Build pinned release renderer
         run: |
           set -euo pipefail
@@ -81,7 +73,7 @@ jobs:
           java-version: '17'
       - name: Build and check release
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ steps.source.outputs.tag }}
         run: |
           set -euo pipefail
           ./gradlew -PkelpiProductionTerminal=true :app:verifyAndroidArtifact :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
@@ -112,7 +104,6 @@ jobs:
 
   release:
     needs: build
-    if: inputs.publish
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -154,8 +145,8 @@ jobs:
       - name: Stage and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          COMMIT: ${{ inputs.commit }}
+          TAG: ${{ needs.build.outputs.tag }}
+          COMMIT: ${{ needs.build.outputs.commit }}
           DIGEST: ${{ steps.sign.outputs.sha256 }}
           SIGNER: ${{ steps.sign.outputs.signer }}
           TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
