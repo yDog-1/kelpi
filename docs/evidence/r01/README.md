@@ -2,7 +2,7 @@
 
 This check covers the [host relay](../../../host/README.md), not the full Android release gate. It runs the installed helper as an OpenSSH forced command with a real Core and Pi, an in-process bridge, and a synthetic model. It does not use an Android device, an existing Core instance, or a real key or model provider.
 
-For a longer operator session, see [Run the persistent R01 host fixture](persistent-host.md).
+For a longer operator session, see [Run the persistent R01 host fixture](persistent-host.md). For Core access over ordinary SSH, see [Verify Core without the relay](relay-free-core.md).
 
 ## Run
 
