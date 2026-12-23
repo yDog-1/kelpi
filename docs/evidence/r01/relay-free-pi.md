@@ -28,3 +28,26 @@ The base revision `63713ea` rejected a send to Pi B after Pi A disappeared with 
 `PiSocketTrustTest` runs the remote path verifier against real Unix sockets and filesystem entries. It checks that an ownership mismatch or a symlink prevents a StreamLocal open. A separate Linux namespace run also confirmed rejection of a directory with a real foreign UID. The local bridge test verifies that the extension and verifier follow the same account record even when `HOME` differs.
 
 In a virtual minute with Core polling every five seconds, an unchanged missing socket received one SSH probe, with another at the 60-second expiry. The expiry probe found the newly available extension. A reachable binding refreshes after 15 seconds unless its Core candidate changes sooner. Send and recovery bypass both caches.
+
+### Follow-up on API 36
+
+The renderer APK built from `f4df8b2` had SHA-256 `1ac19c34b8da6ed644511a905a551e08dd318a4f69764e0476b818521fbe6390`. A saved-host connection on the isolated Android emulator sent a prompt and displayed its response with bridge SHA-256 `5b5b2993b53281ccd81578dcdb89aa4dce9ec6ff49250d393b9e6a86a5fed709`.
+
+The same bridge was tested with the earlier follow-up APK (`416f614714dd693f5f62cd5e047b1a408bb4e7da627bf9af2fb9f59b06aab8ec`):
+
+- After the first response fragment from Pi A, the test stopped only A's SSH stream. Android showed **Response interrupted** and Core stayed connected. Once A was unavailable, Android sent a new prompt to Pi B and displayed its completed response. The model log and A's Pi session file each recorded A's held prompt once.
+- A new Pi process and session replaced A in the same Core terminal. Android offered a new send without showing A's old **Reconnect** action. The model received the new prompt once and Pi recorded its response. The test did not verify that response in Android.
+- With `HOME` set to a different path, the extension bound under the registered account home. Changing `.kelpi-pi` from `0700` to `0755` disabled chat. Android could still reconnect to Core and display new shell output in the renderer.
+
+The final APK run did not repeat these three cases or the idle sample below. The replacement run did not exercise reuse of the same PID.
+
+### Idle SSH connections
+
+The private OpenSSH listener served four live `/bin/sh` terminals with no Pi processes or sockets. No other SSH client used the listener during either sample. Each 75-second window began about 92 seconds after Android displayed the connected terminal list. The existing Core connection started before the window and is not counted as a new connection.
+
+| Renderer APK SHA-256 prefix | New authenticated SSH connections | SSH exec sessions | Failed Unix forwards |
+| --- | ---: | ---: | ---: |
+| `f7731054` (base) | 31 | 0 | 31 |
+| `416f6147` (follow-up before the final admission change) | 4 | 4 | 0 |
+
+The four exec sessions match the expected private-path probes. The server did not log their exit status or any subsequent Unix forward from that build. These are connection counts for one idle scenario per build, not latency, battery consumption, or active-chat measurements.
