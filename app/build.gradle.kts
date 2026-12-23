@@ -65,7 +65,7 @@ dependencies {
     implementation("$herdrKtGroup:herdr-kt:$herdrKtVersion")
     implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.foundation:foundation")
