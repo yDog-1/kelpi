@@ -64,7 +64,7 @@ class SavedHostSshTest {
             val open = savedHostOpener(ssh)
             open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.CORE).close()
             open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.BRIDGE).close()
-            assertEquals(listOf(listOf("kelpi-s05-core"), listOf("kelpi-s05-pi")), commands)
+            assertEquals(listOf(listOf("hc", "connect"), listOf("kelpi-s05-pi")), commands)
         }
 
     @Test

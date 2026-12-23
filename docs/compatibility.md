@@ -8,7 +8,7 @@ The same debug APK, built from `aa0fe2b`, passed the foreground walkthrough on A
 
 The Android walkthrough used a disposable Linux x86_64 host with herdr-core 0.1.23, Pi 1.10.0, OpenSSH, and a synthetic model. The API 26 run did not retain exact host OS, OpenSSH, or Python versions. The separate [host relay check](evidence/r01/README.md) passed on x86_64 NixOS with the same Core and Pi versions, OpenSSH 10.6p2, and Python 3.14.10. That check did not exercise Android or a real model provider.
 
-Follow the [host setup guide](../host/README.md#set-up-a-host) to prepare a dedicated account, install the SSH relay, and authorize a public key. Verify the SSH host public key through a trusted channel before connecting. Start Pi with the Kelpi bridge already loaded to use structured chat. Other live Core terminals remain available without a chat composer. Use the terminal for standard dialogs and custom extension interfaces.
+Follow the [host setup guide at v0.1.0](https://github.com/yDog-1/kelpi/blob/v0.1.0/host/README.md#set-up-a-host) to prepare a dedicated account, install the SSH relay, and authorize a public key. Verify the SSH host public key through a trusted channel before connecting. Start Pi with the Kelpi bridge already loaded to use structured chat. Other live Core terminals remain available without a chat composer. Use the terminal for standard dialogs and custom extension interfaces.
 
 If Kelpi cannot confirm a sent prompt, it reports an unknown outcome. Use **Reconnect** to check the original run without sending the prompt again.
 

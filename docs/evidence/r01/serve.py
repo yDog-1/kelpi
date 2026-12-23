@@ -111,7 +111,7 @@ def bridge(root, process):
 def dispatch(root):
     require_private_root(root)
     original = os.environ.get("SSH_ORIGINAL_COMMAND")
-    core = original in (host.CORE_COMMAND, f"'{host.CORE_COMMAND}'")
+    core = original in (host.CORE_COMMAND, f"'{host.CORE_COMMAND}'", "hc connect", "'hc' 'connect'")
     pi = original in (host.PI_COMMAND, f"'{host.PI_COMMAND}'")
     args = [sys.executable, "-I", str(root / "kelpi-relay"), str(root / "relay.json")]
     if not (core or pi):

@@ -40,12 +40,7 @@ internal class ForegroundConnection(
     private val drafts: () -> DraftController,
     private val open: suspend (UUID, Command) -> ByteStreamTransport,
 ) {
-    enum class Command(
-        val executable: String,
-    ) {
-        CORE("kelpi-s05-core"),
-        BRIDGE("kelpi-s05-pi"),
-    }
+    enum class Command { CORE, BRIDGE }
 
     sealed interface Phase {
         data object Disconnected : Phase
