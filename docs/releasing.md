@@ -37,11 +37,11 @@ The workflow stops if a release or draft for the tag already exists. If the run 
 
 ## Verify the downloaded APK
 
-Download `kelpi-${tag}.apk` and the recorded digest and signer fingerprint from the GitHub Release. Compare the recorded fingerprint with the independently trusted `ANDROID_SIGNER_SHA256`, not only with another value from the release. On a machine with Android SDK Build Tools and Platform Tools installed:
+Download `kelpi-${tag}.apk` and the recorded digest and signer fingerprint from the GitHub Release. Compare the recorded fingerprint with the independently trusted `ANDROID_SIGNER_SHA256`, not only with another value from the release. On a machine with Android SDK Build Tools and Platform Tools installed, set `tag` to the exact release tag, such as `tag=v0.2.0`. Run the following commands from the directory containing the downloaded APK:
 
-1. Run `sha256sum kelpi-${tag}.apk` and compare the result with the recorded release digest.
-2. Run `apksigner verify --verbose --print-certs kelpi-${tag}.apk`. Confirm verification succeeds and the signer certificate SHA-256 fingerprint matches the trusted fingerprint, ignoring colons and letter case in the displayed output.
-3. Start a dedicated, clean API 36 x86_64 Android Virtual Device. Run `adb -s "$SERIAL" install kelpi-${tag}.apk` for the assigned emulator and confirm installation succeeds. Do not uninstall an existing copy to resolve a signature mismatch.
+1. Run `sha256sum "kelpi-${tag}.apk"` and compare the result with the recorded release digest.
+2. Run `apksigner verify --verbose --print-certs "kelpi-${tag}.apk"`. Confirm verification succeeds and the signer certificate SHA-256 fingerprint matches the trusted fingerprint, ignoring colons and letter case in the displayed output.
+3. Start a dedicated, clean API 36 x86_64 Android Virtual Device. Set `SERIAL` to its serial from `adb devices`. Run `adb -s "$SERIAL" install "kelpi-${tag}.apk"` and confirm installation succeeds. Do not uninstall an existing copy to resolve a signature mismatch.
 4. Open **Kelpi** from the ordinary launcher and confirm the SSH setup screen appears. Use `adb -s "$SERIAL" shell dumpsys package jp.ydog.kelpi` to verify the installed package, version name, and version code.
 
 API 36 installation does not establish API 26 behavior. Test API 26 separately when claiming support for the signed release. See the [R03 verification record](evidence/r03/README.md) for the signed v0.1.0 asset and the [compatibility notes](compatibility.md) for the earlier debug APK results.

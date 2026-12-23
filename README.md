@@ -22,6 +22,8 @@ Install previews only from pull requests you trust. Use a disposable emulator or
 
 If the run is missing, check for merge conflicts. For a pull request from a fork, a maintainer may need to approve the run.
 
+For an optional local source build, follow the [development setup](AGENTS.md#set-up-and-run). The standard debug build does not include the terminal renderer.
+
 ## Overview
 
 Kelpi brings your remote AI coding agents to Android,
@@ -35,7 +37,7 @@ herdr-core over SSH using herdr-kt.
 
 The one-host baseline connects to Core over SSH with `hc connect`. Structured Pi chat uses a host extension and SSH Unix socket forwarding. Use a build with the optional terminal renderer to open existing Core terminals. See the [host setup guide](host/README.md).
 
-The [next milestone](docs/roadmap.md#4-built-in-core-coverage) prioritizes switching between live Pi chats and exposing built-in herdr-core terminal operations. Herdr App layout interoperability and past Pi conversations are separate work. See the [product direction](docs/direction.md) for the scope and criteria for adding a host service.
+Kelpi implements switching between live Pi chats. The [next milestone](docs/roadmap.md#4-built-in-core-coverage) includes live acceptance of switching, response and draft isolation, and terminal fallback. It also covers built-in herdr-core terminal operations. Herdr App layout interoperability and past Pi conversations are separate work. See the [product direction](docs/direction.md) for the scope and criteria for adding a host service.
 
 ## Technology Stack
 

@@ -2,15 +2,15 @@
 
 ## Kelpi 0.2.0
 
-Kelpi uses `hc connect` over SSH to list and attach to existing Core terminals without the Python relay. Structured chat requires SSH Unix socket forwarding and the Kelpi Pi extension from this version. Without an eligible Pi socket, Core and the terminal renderer remain available. See the [host setup and migration guide](../host/README.md).
+Kelpi uses `hc connect` over SSH to list and attach to existing Core terminals without the Python relay. Structured chat requires SSH Unix socket forwarding and the Kelpi Pi extension from this version. Without an eligible Pi socket, Core remains available. Terminal access requires a renderer-enabled build; standard debug and PR preview builds exclude the renderer. See the [host setup and migration guide](../host/README.md).
 
 If you used a key restricted to the v0.1.0 relay's forced command, provision a separate dedicated SSH key with the permissions required by the new setup. Do not remove the restrictions from the old key to make it work with v0.2.0.
 
-The [Core and Pi verification records](evidence/r01/README.md) cover renderer-enabled debug APKs on an Android 16 (API 36) x86_64 emulator with a disposable OpenSSH host, Core 0.1.23, and Pi 1.10.0. They do not establish signed APK behavior, in-place upgrades, API 26 behavior, or physical-device compatibility for v0.2.0.
+The [relay-free Core](evidence/r01/relay-free-core.md) and [Pi chat](evidence/r01/relay-free-pi.md) verification records cover the renderer-enabled debug APKs identified in those records. The tests used an Android 16 (API 36) x86_64 emulator, a disposable OpenSSH host, Core 0.1.23, and Pi 1.10.0. They do not establish signed APK behavior, in-place upgrades, API 26 behavior, or physical-device compatibility for v0.2.0.
 
 ## Kelpi 0.1.0 (historical)
 
-These notes cover the one-host prototype. The Android results apply to an ordinary debug APK built with the [optional terminal renderer](evidence/s04-view/README.md#opt-in-to-production-packaging) enabled using `-PkelpiProductionTerminal=true`. The tested APK has SHA-256 `47143dfe9f401ac87a16e4ff090360e2d60fd59290bbbee364e5c6825b35e9a6`. These results do not verify a signed release.
+These historical notes cover the one-host prototype and its relay-based debug build, not the current relay-free builds. The Android results apply to an ordinary debug APK built with the [optional terminal renderer](evidence/s04-view/README.md#opt-in-to-production-packaging) enabled using `-PkelpiProductionTerminal=true`. The tested APK has SHA-256 `47143dfe9f401ac87a16e4ff090360e2d60fd59290bbbee364e5c6825b35e9a6`. These results do not verify a signed release.
 
 ### Foreground walkthrough
 
