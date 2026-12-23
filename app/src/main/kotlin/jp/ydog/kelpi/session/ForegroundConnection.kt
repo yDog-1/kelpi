@@ -43,7 +43,9 @@ internal class ForegroundConnection(
     sealed interface Command {
         data object CORE : Command
 
-        data object UserId : Command
+        data class VerifyPiSocketPath(
+            val pid: Int,
+        ) : Command
 
         data class PiSocket(
             val path: String,
@@ -279,9 +281,9 @@ internal class ForegroundConnection(
                 return client.send(session, request, text)
             }
 
-            override suspend fun reconnect() {
+            override suspend fun reconnect(session: LiveSession) {
                 checkReady()
-                client.reconnect()
+                client.reconnect(session)
             }
         }
 

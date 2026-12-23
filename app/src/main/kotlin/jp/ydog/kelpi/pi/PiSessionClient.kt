@@ -10,6 +10,7 @@ import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
+import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
@@ -101,8 +102,13 @@ class PiSessionClient internal constructor(
     private val lock = Mutex()
     private val sessionState = MutableStateFlow(listOf(SessionOption(expected.terminal, expected)))
     override val sessions = sessionState.asStateFlow()
-    private val runState = MutableStateFlow<ChatRun?>(null)
-    override val currentRun = runState.asStateFlow()
+    private val runState = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
+    override val runs = runState.asStateFlow()
+    private var currentRun: ChatRun?
+        get() = runState.value[expected.key]
+        set(run) {
+            runState.value = if (run == null) emptyMap() else mapOf(expected.key to run)
+        }
     private var worker: Job? = null
     private var submission: Submission? = null
     private var cursor = expected
@@ -120,7 +126,8 @@ class PiSessionClient internal constructor(
         val result = CompletableDeferred<SendOutcome>()
         lock.withLock {
             if (session != cursor) return SendOutcome.Stale
-            if (worker?.isCompleted == false || (runState.value != null && runState.value !is ChatRun.Settled)) {
+            val run = currentRun
+            if (worker?.isCompleted == false || (run != null && run !is ChatRun.Settled)) {
                 return SendOutcome.Rejected("run in progress or unconfirmed")
             }
             val pending = Submission(request)
@@ -134,7 +141,7 @@ class PiSessionClient internal constructor(
                 }
             if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
             submission = pending
-            runState.value = null
+            currentRun = null
             worker =
                 scope.launch {
                     var receipt: Settlement? = null
@@ -160,24 +167,24 @@ class PiSessionClient internal constructor(
                                 "accepted" -> {
                                     pending.requireMatch(message)
                                     check(!result.isCompleted)
-                                    runState.value = ChatRun.Receiving(session, request, ChatText(""))
+                                    currentRun = ChatRun.Receiving(session, request, ChatText(""))
                                     result.complete(SendOutcome.Accepted)
                                 }
 
                                 "delta" -> {
                                     pending.requireMatch(message)
                                     check(result.isCompleted && result.await() == SendOutcome.Accepted)
-                                    val previous = (runState.value as? ChatRun.Receiving ?: error("run not receiving")).text.value
+                                    val previous = (currentRun as? ChatRun.Receiving ?: error("run not receiving")).text.value
                                     val combined = previous + message.string("text")
                                     check(combined.length <= MAX_TEXT)
-                                    runState.value = ChatRun.Receiving(session, request, ChatText(combined))
+                                    currentRun = ChatRun.Receiving(session, request, ChatText(combined))
                                 }
 
                                 "settled" -> {
                                     pending.requireMatch(message)
                                     check(result.isCompleted && result.await() == SendOutcome.Accepted)
-                                    check(runState.value is ChatRun.Receiving)
-                                    receipt = message.verifiedSettlement(checkNotNull(runState.value))
+                                    val receiving = currentRun as? ChatRun.Receiving ?: error("run not receiving")
+                                    receipt = message.verifiedSettlement(receiving)
                                     terminalEvent = true
                                 }
 
@@ -221,7 +228,7 @@ class PiSessionClient internal constructor(
                                 val untrusted = trustFailure
                                 when {
                                     untrusted != null -> {
-                                        runState.value = null
+                                        currentRun = null
                                         result.completeExceptionally(untrusted)
                                     }
 
@@ -231,7 +238,7 @@ class PiSessionClient internal constructor(
                                             attachPermit = it.permit
                                             publishCursor(it.session)
                                         }
-                                        runState.value = null
+                                        currentRun = null
                                         result.complete(rejected)
                                     }
 
@@ -240,8 +247,7 @@ class PiSessionClient internal constructor(
                                     }
 
                                     else -> {
-                                        val current = runState.value
-                                        runState.value = ChatRun.Interrupted(session, request, current?.text ?: ChatText(""))
+                                        currentRun = ChatRun.Interrupted(session, request, currentRun?.text ?: ChatText(""))
                                         result.complete(SendOutcome.Unknown)
                                     }
                                 }
@@ -254,12 +260,13 @@ class PiSessionClient internal constructor(
         return result.await()
     }
 
-    override suspend fun reconnect() {
+    override suspend fun reconnect(session: LiveSession) {
+        if (session.key != expected.key) return
         val trustFailure =
             scope
                 .async {
                     lock.withLock {
-                        val current = runState.value as? ChatRun.Interrupted ?: return@withLock null
+                        val current = currentRun as? ChatRun.Interrupted ?: return@withLock null
                         val pending = checkNotNull(submission)
                         if (worker != null) return@withLock null
                         val receipt =
@@ -322,7 +329,7 @@ class PiSessionClient internal constructor(
     ) {
         predecessor = pending.token
         attachPermit = null
-        runState.value = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
+        currentRun = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
         publishCursor(session.copy(leaf = receipt.leaf))
     }
 
@@ -349,7 +356,7 @@ internal suspend fun discoverPiAttachment(
         check(discovered == null && record.string("kind") == "identity")
         val production = record["bridge"] == JsonPrimitive("kelpi-streamlocal-v1") && record["version"] == JsonPrimitive(PROTOCOL_VERSION)
         check(!requireProductionIdentity || production) { "not a Kelpi StreamLocal bridge" }
-        if (production && "terminal" in record) {
+        if (production) {
             check(record.string("terminal") == terminal.id.value) { "bridge belongs to a different Core terminal" }
         }
         val fields = record["identity"] as? JsonObject ?: error("missing identity")

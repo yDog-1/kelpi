@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer } from "node:net";
+import { userInfo } from "node:os";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import bridge from "./kelpi-bridge.ts";
 
 const uid = process.geteuid();
-const dir = `/tmp/kelpi-pi-${uid}`;
+const dir = `${userInfo().homedir}/.kelpi-pi`;
 const socketPath = (pid) => `${dir}/${pid}.sock`;
 const hello = { op: "identity", version: 4 };
 const extension = fileURLToPath(new URL("./kelpi-bridge.ts", import.meta.url));
@@ -88,6 +89,30 @@ test("private endpoint rejects filesystem conflicts and retains a live listener"
     assert.deepEqual(await exchange(path, hello), [{ original: true }]);
   } finally {
     await new Promise((resolve) => existing.close(resolve));
+  }
+});
+
+test("uses the same account record as the SSH verifier rather than HOME", async () => {
+  const root = mkdtempSync(`${userInfo().homedir}/.kp-`);
+  const path = `${root}/.kelpi-pi/${process.pid}.sock`;
+  const { PATH, HOME, KELPI_TEST_ACCOUNT_HOME } = process.env;
+  writeFileSync(`${root}/getent`,
+    '#!/bin/sh\n[ "$1" = passwd ] || exit 1\nprintf "test:x:%s:0::%s:/bin/sh\\n" "$2" "$KELPI_TEST_ACCOUNT_HOME"\n',
+    { mode: 0o700 });
+  process.env.PATH = `${root}:${PATH}`;
+  process.env.HOME = "/not-the-registered-home";
+  process.env.KELPI_TEST_ACCOUNT_HOME = root;
+  const pi = fakePi();
+  try {
+    await pi.emit("session_start");
+    assert(lstatSync(path).isSocket());
+  } finally {
+    await pi.emit("session_shutdown");
+    for (const [key, value] of Object.entries({ PATH, HOME, KELPI_TEST_ACCOUNT_HOME })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

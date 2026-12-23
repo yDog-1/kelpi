@@ -30,15 +30,19 @@ internal class DynamicCoreSessions private constructor(
     private val scope: CoroutineScope,
     private val openSocket: suspend (Int) -> ByteStreamTransport,
     initial: List<TerminalTarget>,
+    private val nowMillis: () -> Long,
 ) : SessionClient {
-    private val lock = Mutex()
-    override val sessions = MutableStateFlow(initial.map { SessionOption(it, null, ChatUnavailableReason.CHECKING) })
-    override val currentRun = MutableStateFlow<ChatRun?>(null)
-    private var bindings = emptyMap<TerminalTarget, Binding>()
-
-    @Volatile private var active: PiSessionClient? = null
-    private var runCollector: Job? = null
+    private val stateLock = Mutex()
+    private val targetLocks = mutableMapOf<TerminalTarget, Mutex>()
     private val probeLimit = Semaphore(4)
+    override val sessions = MutableStateFlow(initial.map { SessionOption(it, null, ChatUnavailableReason.CHECKING) })
+    override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
+    private var bindings = emptyMap<TerminalTarget, Binding>()
+    private val clients = mutableMapOf<ChatSessionKey, PiSessionClient>()
+    private val collectors = mutableMapOf<ChatSessionKey, Job>()
+    private val negativeUntil = linkedMapOf<Int, Long>()
+    private var positive = emptyMap<TerminalTarget, PositiveDiscovery>()
+    private var generation = 0L
 
     private data class Binding(
         val attachment: PiAttachment,
@@ -51,25 +55,30 @@ internal class DynamicCoreSessions private constructor(
         val pids: Set<Int>,
         val reason: ChatUnavailableReason?,
         val terminalPid: Int? = null,
+        val verified: Boolean = true,
     )
 
-    private sealed interface ProbeAttempt {
+    private sealed interface Attempt {
         data class Attached(
             val attachment: PiAttachment,
-        ) : ProbeAttempt
+        ) : Attempt
 
-        data object Unavailable : ProbeAttempt
+        data object Unavailable : Attempt
 
-        data object Invalid : ProbeAttempt
+        data object Invalid : Attempt
 
-        data object TimedOut : ProbeAttempt
+        data object TimedOut : Attempt
     }
 
-    private data class Probe(
+    private data class Discovery(
         val candidate: Candidates,
-        val attachments: List<PiAttachment>,
-        val timedOut: Boolean,
-        val invalid: Boolean,
+        val attachment: PiAttachment?,
+        val reason: ChatUnavailableReason?,
+    )
+
+    private data class PositiveDiscovery(
+        val discovery: Discovery,
+        val verifiedAt: Long,
     )
 
     companion object {
@@ -77,17 +86,24 @@ internal class DynamicCoreSessions private constructor(
             core: HerdrSession,
             scope: CoroutineScope,
             openSocket: suspend (Int) -> ByteStreamTransport,
+        ): DynamicCoreSessions = create(core, scope, { System.nanoTime() / 1_000_000 }, openSocket)
+
+        suspend fun create(
+            core: HerdrSession,
+            scope: CoroutineScope,
+            nowMillis: () -> Long,
+            openSocket: suspend (Int) -> ByteStreamTransport,
         ): DynamicCoreSessions {
             val targets = listTargets(core)
-            return DynamicCoreSessions(core, scope, openSocket, targets).also { client ->
+            return DynamicCoreSessions(core, scope, openSocket, targets, nowMillis).also { client ->
                 scope.launch {
                     while (true) {
                         try {
-                            client.lock.withLock { client.refresh() }
+                            client.refresh()
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
-                            client.lock.withLock { client.clearBindings() }
+                            // A failed background sample must not erase a healthy binding.
                         }
                         delay(5_000)
                     }
@@ -104,206 +120,345 @@ internal class DynamicCoreSessions private constructor(
                 .distinct()
     }
 
-    private suspend fun refresh() =
+    private suspend fun sample(): List<Candidates> =
         coroutineScope {
-            val targets = listTargets(core)
-            sessions.value =
-                targets.map { target ->
-                    sessions.value.firstOrNull { it.terminal == target }
-                        ?: SessionOption(target, null, ChatUnavailableReason.CHECKING)
-                }
-            val candidates = targets.map { target -> async { candidates(target) } }.awaitAll()
-            val shared =
-                candidates
-                    .flatMap { c -> c.pids.map { it to c.target } }
-                    .groupBy({ it.first }, { it.second })
-                    .filterValues { it.distinct().size > 1 }
-                    .keys
-            val probes =
-                candidates
-                    .map { candidate ->
+            listTargets(core).map { target -> async { candidates(target) } }.awaitAll()
+        }
+
+    private suspend fun discover(
+        candidate: Candidates,
+        all: List<Candidates>,
+        backgroundVersion: Long? = null,
+    ): Discovery =
+        coroutineScope {
+            val background = backgroundVersion != null
+            val shared = candidate.pids.any { pid -> all.any { it.target != candidate.target && pid in it.pids } }
+            if (shared) return@coroutineScope Discovery(candidate, null, ChatUnavailableReason.AMBIGUOUS)
+            val attempts =
+                candidate.pids
+                    .map { pid ->
                         async {
-                            val attempts =
-                                candidate.pids
-                                    .filterNot { it in shared }
-                                    .map { pid ->
-                                        async {
-                                            var opened = false
-                                            try {
-                                                probeLimit.withPermit {
-                                                    withTimeoutOrNull(5_000) {
-                                                        val attachment =
-                                                            discoverPiAttachment(
-                                                                candidate.target,
-                                                                requireProductionIdentity = true,
-                                                                open = { openSocket(pid).also { opened = true } },
-                                                            )
-                                                        if (attachment.session.process.pid == pid) {
-                                                            ProbeAttempt.Attached(attachment)
-                                                        } else {
-                                                            ProbeAttempt.Invalid
-                                                        }
-                                                    } ?: ProbeAttempt.TimedOut
+                            if (background && stateLock.withLock { (negativeUntil[pid] ?: 0L) > nowMillis() }) {
+                                return@async Attempt.Unavailable
+                            }
+                            var opened = false
+                            val attempt =
+                                try {
+                                    val probe: suspend () -> Attempt = {
+                                        withTimeoutOrNull(5_000) {
+                                            val attachment =
+                                                discoverPiAttachment(candidate.target, requireProductionIdentity = true) {
+                                                    openSocket(pid).also { opened = true }
                                                 }
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (failure: HostTrustFailure) {
-                                                throw failure
-                                            } catch (_: Exception) {
-                                                if (opened) ProbeAttempt.Invalid else ProbeAttempt.Unavailable
-                                            }
-                                        }
-                                    }.awaitAll()
-                            Probe(
-                                candidate,
-                                attempts.filterIsInstance<ProbeAttempt.Attached>().map { it.attachment },
-                                ProbeAttempt.TimedOut in attempts,
-                                ProbeAttempt.Invalid in attempts,
-                            )
+                                            if (attachment.session.process.pid == pid) Attempt.Attached(attachment) else Attempt.Invalid
+                                        } ?: Attempt.TimedOut
+                                    }
+                                    if (background) probeLimit.withPermit { probe() } else probe()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: HostTrustFailure) {
+                                    throw failure
+                                } catch (_: Exception) {
+                                    if (opened) Attempt.Invalid else Attempt.Unavailable
+                                }
+                            if (background) {
+                                stateLock.withLock {
+                                    if (backgroundVersion != generation) return@withLock
+                                    if (attempt == Attempt.Unavailable) {
+                                        negativeUntil.remove(pid)
+                                        while (negativeUntil.size >= 256) negativeUntil.remove(negativeUntil.keys.first())
+                                        negativeUntil[pid] = nowMillis() + 60_000
+                                    } else if (attempt is Attempt.Attached) {
+                                        negativeUntil.remove(pid)
+                                    }
+                                }
+                            }
+                            attempt
                         }
                     }.awaitAll()
+            val attachments = attempts.filterIsInstance<Attempt.Attached>().map { it.attachment }
+            val reason =
+                when {
+                    attempts.any { it == Attempt.TimedOut } || attachments.size > 1 -> ChatUnavailableReason.AMBIGUOUS
+                    Attempt.Invalid in attempts -> ChatUnavailableReason.INVALID_BINDING
+                    attachments.size == 1 -> null
+                    else -> candidate.reason ?: ChatUnavailableReason.EXTENSION_OR_FORWARDING
+                }
+            Discovery(candidate, if (reason == null) attachments.single() else null, reason)
+        }
+
+    internal suspend fun refresh() {
+        try {
+            refreshSample()
+        } catch (failure: HostTrustFailure) {
+            stateLock.withLock { positive = emptyMap() }
+            throw failure
+        }
+    }
+
+    private suspend fun refreshSample() {
+        val version = stateLock.withLock { ++generation }
+        val candidates = sample()
+        val cached =
+            stateLock.withLock {
+                if (version != generation) return
+                val byTarget = candidates.associateBy { it.target }
+                positive = positive.filter { (target, entry) -> byTarget[target] == entry.discovery.candidate }
+                val now = nowMillis()
+                positive.filter { (target, entry) ->
+                    val age = now - entry.verifiedAt
+                    val candidate = entry.discovery.candidate
+                    val shared = candidate.pids.any { pid -> candidates.any { it.target != target && pid in it.pids } }
+                    val current =
+                        bindings[target]
+                            ?.client
+                            ?.sessions
+                            ?.value
+                            ?.singleOrNull()
+                            ?.chat
+                    age in 0 until 15_000 && !shared && !hasPendingRun(current) && current == entry.discovery.attachment?.session
+                }
+            }
+        val verifiedAt = nowMillis()
+        val discoveries =
+            coroutineScope {
+                candidates
+                    .map { candidate ->
+                        async { cached[candidate.target]?.discovery ?: discover(candidate, candidates, backgroundVersion = version) }
+                    }.awaitAll()
+            }
+        stateLock.withLock {
+            if (version != generation) return
+            if (cached.any { (target, entry) ->
+                    val current =
+                        bindings[target]
+                            ?.client
+                            ?.sessions
+                            ?.value
+                            ?.singleOrNull()
+                            ?.chat
+                    hasPendingRun(current) || current != entry.discovery.attachment?.session
+                }
+            ) {
+                positive = positive - cached.keys
+                return
+            }
+            positive =
+                discoveries
+                    .mapNotNull { discovery ->
+                        if (discovery.attachment == null || hasPendingRun(discovery.attachment.session)) {
+                            null
+                        } else {
+                            discovery.candidate.target to (cached[discovery.candidate.target] ?: PositiveDiscovery(discovery, verifiedAt))
+                        }
+                    }.toMap()
             val next = mutableMapOf<TerminalTarget, Binding>()
             val options =
-                probes.map { probe ->
-                    val candidate = probe.candidate
-                    val attachment = probe.attachments.singleOrNull()
-                    val ambiguous = candidate.pids.any { it in shared } || probe.attachments.size > 1 || probe.timedOut
-                    if (!ambiguous && !probe.invalid && attachment != null) {
-                        val previous = bindings[candidate.target]
-                        val current =
-                            previous
-                                ?.client
-                                ?.sessions
-                                ?.value
-                                ?.singleOrNull()
-                                ?.chat
-                        val requireForeground = attachment.session.process.pid != candidate.terminalPid
-                        val binding =
-                            if (previous != null && current == attachment.session && previous.requireForeground == requireForeground) {
-                                previous.copy(attachment = attachment)
-                            } else {
-                                Binding(
-                                    attachment,
-                                    PiSessionClient(attachment, scope, requireForeground = requireForeground) {
-                                        openSocket(attachment.session.process.pid)
-                                    },
-                                    requireForeground,
-                                )
-                            }
-                        next[candidate.target] = binding
-                        SessionOption(candidate.target, attachment.session)
+                discoveries.map { discovery ->
+                    val attachment = discovery.attachment
+                    if (attachment == null) {
+                        SessionOption(discovery.candidate.target, null, discovery.reason)
                     } else {
-                        SessionOption(
-                            candidate.target,
-                            null,
-                            when {
-                                ambiguous -> ChatUnavailableReason.AMBIGUOUS
-                                probe.invalid -> ChatUnavailableReason.INVALID_BINDING
-                                candidate.reason != null -> candidate.reason
-                                else -> ChatUnavailableReason.EXTENSION_OR_FORWARDING
-                            },
-                        )
+                        val binding = bindingFor(discovery)
+                        next[discovery.candidate.target] = binding
+                        SessionOption(discovery.candidate.target, attachment.session)
                     }
                 }
             bindings = next
             sessions.value = options
+            val abandoned =
+                clients
+                    .filter { (key, client) ->
+                        runs.value[key] is ChatRun.Settled && next[key.terminal]?.client !== client
+                    }.keys
+                    .toList()
+            abandoned.forEach { key ->
+                clients.remove(key)
+                collectors.remove(key)?.cancel()
+            }
+            val obsolete =
+                runs.value
+                    .filter { (key, run) ->
+                        val replacement = next[key.terminal]?.attachment?.session?.key
+                        run is ChatRun.Settled && replacement != null && replacement != key
+                    }.keys
+            runs.value = runs.value - obsolete
         }
+    }
+
+    private fun hasPendingRun(session: LiveSession?): Boolean =
+        session != null && session.key in clients && runs.value[session.key] !is ChatRun.Settled
+
+    // Called with stateLock held. A client with an interrupted run must survive replacement discovery.
+    private fun bindingFor(discovery: Discovery): Binding {
+        val attachment = checkNotNull(discovery.attachment)
+        val foreground = attachment.session.process.pid != discovery.candidate.terminalPid
+        val previous = bindings[discovery.candidate.target]
+        val current =
+            previous
+                ?.client
+                ?.sessions
+                ?.value
+                ?.singleOrNull()
+                ?.chat
+        val client =
+            if (previous != null && current == attachment.session && previous.requireForeground == foreground) {
+                previous.client
+            } else {
+                PiSessionClient(attachment, scope, requireForeground = foreground) { openSocket(attachment.session.process.pid) }
+            }
+        return Binding(attachment, client, foreground)
+    }
 
     private suspend fun candidates(target: TerminalTarget): Candidates {
-        if ('/' in target.id.value) {
-            return Candidates(target, emptySet(), ChatUnavailableReason.REMOTE_MACHINE)
-        }
+        if ('/' in target.id.value) return Candidates(target, emptySet(), ChatUnavailableReason.REMOTE_MACHINE)
         val record =
             try {
                 withTimeoutOrNull(5_000) { TerminalGetRpc.get(core, target.id.value) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (failure: HostTrustFailure) {
+                throw failure
             } catch (_: Exception) {
                 null
             }
-        if (record == null || record.state != "live" || record.address != target.id.value) {
-            return Candidates(target, emptySet(), ChatUnavailableReason.INVALID_BINDING)
+        if (record == null || record.address != target.id.value) {
+            return Candidates(target, emptySet(), ChatUnavailableReason.INVALID_BINDING, verified = false)
         }
+        if (record.state != "live") return Candidates(target, emptySet(), ChatUnavailableReason.INVALID_BINDING)
         val pid = (record.pid as? OptionalNullable.Value)?.value?.takeIf { it <= Int.MAX_VALUE.toUInt() }?.toInt()
         val foreground = (record.foreground as? OptionalNullable.Value)?.value?.pid
         val pids = setOfNotNull(pid?.takeIf { it > 0 }, foreground?.takeIf { it > 0 })
         return Candidates(target, pids, if (pids.isEmpty()) ChatUnavailableReason.INVALID_BINDING else null, pid)
     }
 
+    private suspend fun selected(target: TerminalTarget): Discovery? {
+        val all = sample()
+        val candidate = all.firstOrNull { it.target == target } ?: return null
+        return when {
+            !candidate.verified -> Discovery(candidate, null, ChatUnavailableReason.INVALID_BINDING)
+            all.any { !it.verified } -> Discovery(candidate, null, ChatUnavailableReason.AMBIGUOUS)
+            else -> discover(candidate, all)
+        }
+    }
+
+    // Invalidate any background result started before this action verified the socket candidates.
+    private fun discardCachedProbes(candidate: Candidates) {
+        generation++
+        positive = positive - candidate.target
+        negativeUntil.keys.removeAll(candidate.pids)
+    }
+
+    private suspend fun targetLock(target: TerminalTarget): Mutex =
+        stateLock.withLock {
+            targetLocks.getOrPut(target) { Mutex() }
+        }
+
     override suspend fun send(
         session: LiveSession,
         request: RequestId,
         text: String,
-    ): SendOutcome {
-        var acquired = false
-        try {
-            if (withTimeoutOrNull(10_000) {
-                    lock.lock()
-                    acquired = true
-                    true
-                } != true
-            ) {
-                return SendOutcome.Rejected("session discovery is busy; try again")
+    ): SendOutcome =
+        targetLock(session.terminal).withLock {
+            stateLock.withLock {
+                generation++
+                positive = positive - session.terminal
             }
-            if (currentRun.value is ChatRun.Interrupted || currentRun.value is ChatRun.Receiving) {
-                return SendOutcome.Rejected("run in progress or unconfirmed")
+            if (runs.value[session.key]?.let { it !is ChatRun.Settled } == true) {
+                return@withLock SendOutcome.Rejected("run in progress or unconfirmed")
             }
-            try {
-                if (withTimeoutOrNull(10_000) {
-                        refresh()
-                        true
-                    } != true
-                ) {
-                    clearBindings()
-                    return SendOutcome.Rejected("session discovery timed out; try again")
+            val discovery =
+                try {
+                    withTimeoutOrNull(10_000) { selected(session.terminal) }
+                } catch (failure: HostTrustFailure) {
+                    throw failure
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: return@withLock SendOutcome.Stale
+            val selectedBinding =
+                stateLock.withLock {
+                    discardCachedProbes(discovery.candidate)
+                    val binding = discovery.attachment?.let { bindingFor(discovery) }
+                    bindings = bindings - session.terminal + listOfNotNull(binding?.let { session.terminal to it })
+                    val replacement = discovery.attachment?.session?.key
+                    if (replacement != null) {
+                        val obsolete =
+                            runs.value
+                                .filter { (key, run) ->
+                                    key.terminal == session.terminal && key != replacement && run is ChatRun.Settled
+                                }.keys
+                        obsolete.forEach { key ->
+                            clients.remove(key)
+                            collectors.remove(key)?.cancel()
+                        }
+                        runs.value = runs.value - obsolete
+                    }
+                    val option = SessionOption(session.terminal, discovery.attachment?.session, discovery.reason)
+                    sessions.value =
+                        if (sessions.value.any { it.terminal == session.terminal }) {
+                            sessions.value.map { if (it.terminal == session.terminal) option else it }
+                        } else {
+                            sessions.value + option
+                        }
+                    binding
                 }
-            } catch (failure: HostTrustFailure) {
-                clearBindings()
-                throw failure
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                clearBindings()
-                return SendOutcome.Stale
-            }
-            val binding = bindings[session.terminal] ?: return SendOutcome.Stale
-            if (binding.attachment.session != session) return SendOutcome.Stale
-            active = binding.client
-            runCollector?.cancel()
-            runCollector =
-                scope.launch {
-                    binding.client.currentRun.collect { run ->
-                        if (active === binding.client) currentRun.value = run
+            if (discovery.attachment?.session != session || selectedBinding == null) return@withLock SendOutcome.Stale
+            val binding =
+                stateLock.withLock {
+                    selectedBinding.also { binding ->
+                        clients[session.key] = binding.client
+                        runs.value = runs.value - session.key
+                        collectors.remove(session.key)?.cancel()
+                        collectors[session.key] =
+                            scope.launch {
+                                binding.client.runs.collect {
+                                    stateLock.withLock {
+                                        if (clients[session.key] === binding.client) {
+                                            runs.value = runs.value - session.key + binding.client.runs.value
+                                        }
+                                    }
+                                }
+                            }
                     }
                 }
             val result = binding.client.send(session, request, text)
-            currentRun.value = binding.client.currentRun.value
-            return result
-        } finally {
-            if (acquired) lock.unlock()
-        }
-    }
-
-    private fun clearBindings() {
-        bindings = emptyMap()
-        sessions.value = sessions.value.map { SessionOption(it.terminal, null, ChatUnavailableReason.CHECKING) }
-    }
-
-    override suspend fun reconnect() {
-        var acquired = false
-        try {
-            if (withTimeoutOrNull(10_000) {
-                    lock.lock()
-                    acquired = true
-                    true
-                } != true
-            ) {
-                return
+            stateLock.withLock {
+                if (clients[session.key] === binding.client) {
+                    runs.value = runs.value - session.key + binding.client.runs.value
+                    if (binding.client.runs.value[session.key] == null) {
+                        clients.remove(session.key)
+                        collectors.remove(session.key)?.cancel()
+                    }
+                }
             }
-            active?.reconnect()
-            currentRun.value = active?.currentRun?.value
-        } finally {
-            if (acquired) lock.unlock()
+            result
         }
-    }
+
+    override suspend fun reconnect(session: LiveSession) =
+        targetLock(session.terminal).withLock {
+            stateLock.withLock {
+                generation++
+                positive = positive - session.terminal
+            }
+            val client = stateLock.withLock { clients[session.key] } ?: return@withLock
+            if (runs.value[session.key] !is ChatRun.Interrupted) return@withLock
+            val discovery =
+                try {
+                    withTimeoutOrNull(10_000) { selected(session.terminal) }
+                } catch (failure: HostTrustFailure) {
+                    throw failure
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: return@withLock
+            stateLock.withLock { discardCachedProbes(discovery.candidate) }
+            if (discovery.attachment?.session?.key != session.key) return@withLock
+            client.reconnect(session)
+            stateLock.withLock {
+                if (clients[session.key] === client) runs.value = runs.value - session.key + client.runs.value
+            }
+        }
 }

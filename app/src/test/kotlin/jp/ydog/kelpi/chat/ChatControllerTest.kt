@@ -5,6 +5,7 @@ import jp.ydog.kelpi.persistence.DraftPersistence
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
+import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
@@ -136,8 +137,9 @@ class ChatControllerTest {
     fun settledResultsAndDraftsStayWithTheirLiveSessions() =
         scenario {
             client.onSend = { prompt ->
-                client.currentRun.value =
-                    ChatRun.Settled(prompt.session, prompt.request, ChatText("answer ${prompt.text}"), TextCompleteness.Complete)
+                client.publish(
+                    ChatRun.Settled(prompt.session, prompt.request, ChatText("answer ${prompt.text}"), TextCompleteness.Complete),
+                )
                 SendOutcome.Accepted
             }
             selectAndEdit(first, "A")
@@ -153,6 +155,72 @@ class ChatControllerTest {
             assertEquals("draft A", restored.draft?.text)
             assertFalse(restored.canSend)
             assertEquals(listOf("A", "B"), client.prompts.map { it.text })
+        }
+
+    @Test
+    fun replacementDoesNotInheritDisappearedSessionsResultAfterAnotherSessionSends() =
+        scenario {
+            client.onSend = { prompt ->
+                client.publish(
+                    ChatRun.Settled(prompt.session, prompt.request, ChatText("answer ${prompt.text}"), TextCompleteness.Complete),
+                )
+                SendOutcome.Accepted
+            }
+            selectAndEdit(first, "A")
+            chat.send(first)
+            chat.await { it.phase == Phase.Settled("answer A", TextCompleteness.Complete) }
+
+            client.sessions.value = listOf(SessionOption(other.terminal, other))
+            selectAndEdit(other, "B")
+            chat.send(other)
+            chat.await { it.phase == Phase.Settled("answer B", TextCompleteness.Complete) }
+
+            val replacement = first.copy(process = PiProcess(3, "1"))
+            client.sessions.value = listOf(SessionOption(replacement.terminal, replacement), SessionOption(other.terminal, other))
+            chat.select(replacement.terminal.id)
+            val selected = chat.await { it.option?.chat == replacement && it.draft != null }
+            assertEquals(Phase.Idle, selected.phase)
+            assertTrue(chat.editDraft(replacement, "replacement"))
+            assertTrue(chat.await { it.draft?.text == "replacement" }.canSend)
+            assertEquals(listOf("A", "B"), client.prompts.map { it.text })
+        }
+
+    @Test
+    fun reconnectsStayWithTheirSessionsWhenSelectionChanges() =
+        scenario {
+            client.interruptSend()
+            selectAndEdit(first, "A")
+            chat.send(first)
+            chat.await { it.phase == Phase.Unknown && it.canReconnect }
+            selectAndEdit(other, "B")
+            chat.send(other)
+            chat.await { it.phase == Phase.Unknown && it.canReconnect }
+            val firstReceipt = CompletableDeferred<Unit>()
+            val otherReceipt = CompletableDeferred<Unit>()
+            client.onReconnect = { session ->
+                if (session == first) firstReceipt.await() else otherReceipt.await()
+                val prompt = client.prompts.single { it.session == session }
+                client.publish(ChatRun.Settled(session, prompt.request, ChatText("recovered ${prompt.text}"), TextCompleteness.Complete))
+            }
+            chat.select(first.terminal.id)
+            chat.await { it.option?.chat == first && it.canReconnect }
+            chat.reconnect(first)
+            chat.reconnect(first)
+            chat.await { it.reconnecting }
+            chat.select(other.terminal.id)
+            chat.await { it.option?.chat == other && it.canReconnect }
+            chat.reconnect(other)
+            chat.await { it.reconnecting }
+            otherReceipt.complete(Unit)
+            val recoveredOther = chat.await { it.phase == Phase.Settled("recovered B", TextCompleteness.Complete) && !it.reconnecting }
+            assertEquals("", recoveredOther.draft?.text)
+            chat.select(first.terminal.id)
+            chat.await { it.option?.chat == first && it.reconnecting }
+            firstReceipt.complete(Unit)
+            val recoveredFirst = chat.await { it.phase == Phase.Settled("recovered A", TextCompleteness.Complete) && !it.reconnecting }
+            assertEquals("", recoveredFirst.draft?.text)
+            assertEquals(client.prompts.map { it.request }.toSet(), client.statusChecks.toSet())
+            assertEquals(2, client.statusChecks.size)
         }
 
     @Test
@@ -185,14 +253,13 @@ class ChatControllerTest {
             assertEquals("prompt", interrupted.draft?.text)
             assertTrue(client.statusChecks.isEmpty())
             selectAndEdit(other, "different prompt")
-            assertFalse(chat.await { it.draft?.text == "different prompt" }.canSend)
-            chat.send(other)
+            chat.await { it.draft?.text == "different prompt" }
             chat.select(first.terminal.id)
             val receipt = CompletableDeferred<Unit>()
             client.onReconnect = {
                 receipt.await()
                 val prompt = client.prompts.single()
-                client.currentRun.value = ChatRun.Settled(prompt.session, prompt.request, ChatText("response"), TextCompleteness.Complete)
+                client.publish(ChatRun.Settled(prompt.session, prompt.request, ChatText("response"), TextCompleteness.Complete))
             }
             chat.reconnect(first)
             chat.reconnect(first)
@@ -279,7 +346,7 @@ class ChatControllerTest {
             selectAndEdit(first, "prompt")
             val next = first.copy(leaf = BranchLeafId("next"))
             client.onSend = { prompt ->
-                client.currentRun.value = ChatRun.Settled(first, prompt.request, ChatText("response"), TextCompleteness.Complete)
+                client.publish(ChatRun.Settled(first, prompt.request, ChatText("response"), TextCompleteness.Complete))
                 client.sessions.value = listOf(SessionOption(first.terminal, next))
                 SendOutcome.Accepted
             }
@@ -287,7 +354,7 @@ class ChatControllerTest {
             val previous = chat.await { it.phase is Phase.Settled }
             selectAndEdit(next, "follow up")
             client.onSend = {
-                client.currentRun.value = null
+                client.removeRun(first)
                 rejectTrust(HostTrustFailure.Reason.CHANGED)
             }
             chat.send(next)
@@ -323,8 +390,7 @@ class ChatControllerTest {
             chat.editDraft(first, "new edit")
             chat.editDraft(first, "prompt")
             client.onReconnect = {
-                client.currentRun.value =
-                    ChatRun.Settled(original.session, original.request, ChatText("recovered"), TextCompleteness.Complete)
+                client.publish(ChatRun.Settled(original.session, original.request, ChatText("recovered"), TextCompleteness.Complete))
                 client.sessions.value = listOf(SessionOption(first.terminal, first.copy(leaf = BranchLeafId("next"))))
             }
             chat.reconnect(first)
@@ -341,7 +407,7 @@ class ChatControllerTest {
             chat.send(first)
             chat.await { it.canReconnect }
             client.onReconnect = {
-                client.currentRun.value = ChatRun.Settled(first, RequestId("wrong"), ChatText("other response"), TextCompleteness.Complete)
+                client.publish(ChatRun.Settled(first, RequestId("wrong"), ChatText("other response"), TextCompleteness.Complete))
             }
             chat.reconnect(first)
             chat.await { !it.reconnecting && !it.canReconnect }
@@ -401,17 +467,25 @@ class ChatControllerTest {
         )
 
         override val sessions = MutableStateFlow(sessions.map { SessionOption(it.terminal, it) })
-        override val currentRun = MutableStateFlow<ChatRun?>(null)
+        override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
         val prompts = mutableListOf<Prompt>()
         val statusChecks = mutableListOf<RequestId>()
         val started = CompletableDeferred<Unit>()
         var sendCalls = 0
         var onSend: suspend (Prompt) -> SendOutcome = { SendOutcome.Accepted }
-        var onReconnect: suspend () -> Unit = {}
+        var onReconnect: suspend (LiveSession) -> Unit = {}
+
+        fun publish(run: ChatRun) {
+            runs.value = runs.value + (run.session.key to run)
+        }
+
+        fun removeRun(session: LiveSession) {
+            runs.value = runs.value - session.key
+        }
 
         fun interruptSend() {
             onSend = { prompt ->
-                currentRun.value = ChatRun.Interrupted(prompt.session, prompt.request, ChatText(""))
+                publish(ChatRun.Interrupted(prompt.session, prompt.request, ChatText("")))
                 SendOutcome.Unknown
             }
         }
@@ -427,9 +501,9 @@ class ChatControllerTest {
             return onSend(prompt).also { prompts.add(prompt) }
         }
 
-        override suspend fun reconnect() {
-            statusChecks.add(checkNotNull(currentRun.value).request)
-            onReconnect()
+        override suspend fun reconnect(session: LiveSession) {
+            statusChecks.add(checkNotNull(runs.value[session.key]).request)
+            onReconnect(session)
         }
     }
 }

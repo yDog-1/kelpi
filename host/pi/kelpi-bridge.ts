@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
@@ -51,22 +52,40 @@ function isForegroundGroupLeader(): boolean {
 }
 
 function runtimeSocketPath(uid: number, pid: number): string {
-  // SSH exec and the Pi terminal need not have the same XDG_RUNTIME_DIR.
-  const tmp = lstatSync("/tmp");
-  if (!tmp.isDirectory() || tmp.uid !== 0 || ((tmp.mode & 0o022) && !(tmp.mode & 0o1000))) {
-    throw new Error("Unsafe /tmp directory for Kelpi Pi bridge");
+  // Use the account database, not the Pi process environment. The SSH verifier uses the same layout.
+  const record = execFileSync("getent", ["passwd", String(uid)], { timeout: 5_000, maxBuffer: 8_192 });
+  const [, , accountUid, , , home] = new TextDecoder("utf-8", { fatal: true }).decode(record).split(":");
+  const parts = home?.slice(1).split("/");
+  if (accountUid !== String(uid) || home === undefined || parts === undefined || !home.startsWith("/") ||
+      /[\x00-\x1f\x7f]/.test(home) || parts.some((part) => part === "" || part === "." || part === "..")) {
+    throw new Error("Expected an absolute account home for Kelpi Pi bridge");
   }
-  const dir = `/tmp/kelpi-pi-${uid}`;
+  const dir = `${home}/.kelpi-pi`;
+  const path = `${dir}/${pid}.sock`;
+  if (Buffer.byteLength(path) > 107) throw new Error("Kelpi Pi bridge socket path is too long");
+
+  // Check from the root down so another account cannot replace a checked entry before the bind.
+  let ancestor = "";
+  let info = lstatSync("/");
+  if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022) !== 0) throw new Error("Unsafe root directory");
+  for (const part of parts) {
+    ancestor += `/${part}`;
+    info = lstatSync(ancestor);
+    if (!info.isDirectory() || (info.uid !== 0 && info.uid !== uid) || (info.mode & 0o022) !== 0) {
+      throw new Error(`Unsafe ancestor for Kelpi Pi bridge: ${ancestor}`);
+    }
+  }
+  if (info.uid !== uid) throw new Error(`Expected an owned home for Kelpi Pi bridge: ${home}`);
   try {
     mkdirSync(dir, { mode: 0o700 });
   } catch (error) {
     if (!hasCode(error, "EEXIST")) throw error;
   }
-  const info = lstatSync(dir);
+  info = lstatSync(dir);
   if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o7777) !== 0o700) {
     throw new Error(`Expected an owned mode-0700 runtime directory: ${dir}`);
   }
-  return `${dir}/${pid}.sock`;
+  return path;
 }
 
 async function clearStaleSocket(path: string, uid: number) {

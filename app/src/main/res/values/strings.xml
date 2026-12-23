@@ -12,9 +12,9 @@
     <string name="chat_terminal_only">Chat is unavailable for this session. Use the terminal.</string>
     <string name="chat_unavailable">Chat is unavailable for this session. Terminal access is unavailable in this build.</string>
     <string name="chat_checking_bridge">Checking for the Pi chat extension…</string>
-    <string name="chat_bridge_unreachable">Cannot reach the Pi chat extension. Check that Pi loaded it and that SSH allows Unix socket forwarding.</string>
+    <string name="chat_bridge_unreachable">Cannot reach the Pi chat extension. Check that Pi loaded it, its socket directory is private, and SSH allows Unix socket forwarding.</string>
     <string name="chat_binding_invalid">Cannot verify a Pi process for this terminal.</string>
-    <string name="chat_binding_ambiguous">More than one terminal or Pi process matches. Chat is disabled to avoid sending to the wrong session.</string>
+    <string name="chat_binding_ambiguous">Cannot verify a unique Pi process for this terminal. Chat is disabled to avoid sending to the wrong session.</string>
     <string name="chat_remote_machine">This terminal is on a different Core machine. Connect to that machine directly to chat.</string>
     <string name="chat_idle">Ready to send</string>
     <string name="chat_sending">Sending…</string>

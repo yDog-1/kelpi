@@ -19,4 +19,12 @@ The renderer-enabled debug APK from the code in `8e6a958` had SHA-256 `f77310545
 - A separate Core client continued using the same shell and PID after Kelpi disconnected. Kelpi reconnected and listed the sessions again.
 - After Android displayed the first response fragment, the test stopped the disposable SSH session carrying only that Pi stream. Core stayed connected. **Reconnect** recovered the completed response. The model request log and the Pi session file each contained the prompt once.
 
-The tested APK used the correct host pin. An earlier build rejected a wrong pin before authentication. That APK had SHA-256 `ca566f2123d25593738ca33f36c19413175318c94b8ea7784f79524f91cb0ad2`. The final APK's wrong-pin case, physical Android hardware, actual PID reuse, Pi restart or session replacement in Android, and a lost acknowledgment were not exercised in this run.
+The tested APK used the correct host pin. An earlier build rejected a wrong pin before authentication. That APK had SHA-256 `ca566f2123d25593738ca33f36c19413175318c94b8ea7784f79524f91cb0ad2`. This run did not cover a wrong pin on the tested APK, physical Android hardware, actual PID reuse, Pi restart or session replacement in Android, or a lost acknowledgment.
+
+## Review follow-up
+
+The base revision `63713ea` rejected a send to Pi B after Pi A disappeared with an interrupted run. With a separate candidate's socket stalled, that revision also failed to send to a healthy Pi within the test deadline. `DynamicCoreSessionsTest` now checks that B can send in both cases, and that a process reusing A's PID cannot inherit A's pending request.
+
+`PiSocketTrustTest` runs the remote path verifier against real Unix sockets and filesystem entries. It checks that an ownership mismatch or a symlink prevents a StreamLocal open. A separate Linux namespace run also confirmed rejection of a directory with a real foreign UID. The local bridge test verifies that the extension and verifier follow the same account record even when `HOME` differs.
+
+In a virtual minute with Core polling every five seconds, an unchanged missing socket received one SSH probe, with another at the 60-second expiry. The expiry probe found the newly available extension. A reachable binding refreshes after 15 seconds unless its Core candidate changes sooner. Send and recovery bypass both caches.

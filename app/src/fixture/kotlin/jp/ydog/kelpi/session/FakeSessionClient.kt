@@ -9,8 +9,8 @@ class FakeSessionClient(
 ) : SessionClient {
     private val mutableSessions = MutableStateFlow(options)
     override val sessions: StateFlow<List<SessionOption>> = mutableSessions.asStateFlow()
-    private val mutableRun = MutableStateFlow<ChatRun?>(null)
-    override val currentRun: StateFlow<ChatRun?> = mutableRun.asStateFlow()
+    private val mutableRuns = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
+    override val runs = mutableRuns.asStateFlow()
     private val sent = mutableSetOf<RequestId>()
 
     internal data class Submission(
@@ -40,14 +40,14 @@ class FakeSessionClient(
         return result
     }
 
-    override suspend fun reconnect() = Unit
+    override suspend fun reconnect(session: LiveSession) = Unit
 
     fun updateSessions(options: List<SessionOption>) {
         mutableSessions.value = options
     }
 
     fun updateRun(run: ChatRun) {
-        mutableRun.value = run
+        mutableRuns.value += run.session.key to run
         if (run is ChatRun.Settled) {
             val cursor = run.session.copy(leaf = BranchLeafId("fixture-settled:${run.request.value}"))
             mutableSessions.value = mutableSessions.value.map { if (it.chat == run.session) it.copy(chat = cursor) else it }

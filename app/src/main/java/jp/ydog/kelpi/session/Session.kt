@@ -37,6 +37,14 @@ data class LiveSession(
     val process: PiProcess,
     val session: PiSessionId,
     val leaf: BranchLeafId?,
+) {
+    val key: ChatSessionKey get() = ChatSessionKey(terminal, process, session)
+}
+
+data class ChatSessionKey(
+    val terminal: TerminalTarget,
+    val process: PiProcess,
+    val session: PiSessionId,
 )
 
 enum class ChatUnavailableReason { CHECKING, EXTENSION_OR_FORWARDING, INVALID_BINDING, AMBIGUOUS, REMOTE_MACHINE }
@@ -97,7 +105,7 @@ sealed interface ChatRun {
 
 interface SessionClient {
     val sessions: StateFlow<List<SessionOption>>
-    val currentRun: StateFlow<ChatRun?>
+    val runs: StateFlow<Map<ChatSessionKey, ChatRun>>
 
     /** @throws HostTrustFailure if SSH rejects the host key before Pi accepts the prompt. */
     suspend fun send(
@@ -107,8 +115,9 @@ interface SessionClient {
     ): SendOutcome
 
     /**
-     * Check the interrupted run without resending the prompt. Publish any recovered result to [currentRun] before returning.
+     * Check the interrupted run for this process and session without resending the prompt.
+     * Publish any recovered result to [runs] before returning.
      * @throws HostTrustFailure if SSH rejects the status channel. The interrupted run remains unconfirmed.
      */
-    suspend fun reconnect()
+    suspend fun reconnect(session: LiveSession)
 }

@@ -125,7 +125,7 @@ private class CoreSessions(
             ?.map { updated ->
                 options.map { option -> updated.firstOrNull { it.terminal == option.terminal } ?: option }
             }?.stateIn(scope, SharingStarted.Eagerly, options) ?: MutableStateFlow(options)
-    override val currentRun = pi?.currentRun ?: MutableStateFlow<ChatRun?>(null)
+    override val runs = pi?.runs ?: MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
 
     override suspend fun send(
         session: LiveSession,
@@ -133,7 +133,7 @@ private class CoreSessions(
         text: String,
     ): SendOutcome = pi?.send(session, request, text) ?: SendOutcome.Stale
 
-    override suspend fun reconnect() {
-        pi?.reconnect()
+    override suspend fun reconnect(session: LiveSession) {
+        pi?.reconnect(session)
     }
 }

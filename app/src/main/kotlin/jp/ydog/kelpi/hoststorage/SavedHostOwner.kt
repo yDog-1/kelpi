@@ -9,6 +9,7 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.session.ForegroundConnection
+import jp.ydog.kelpi.session.piSocketVerificationCommand
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +35,7 @@ internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnec
         try {
             when (command) {
                 ForegroundConnection.Command.CORE -> ssh.open(id, listOf("hc", "connect"))
-                ForegroundConnection.Command.UserId -> ssh.open(id, listOf("id", "-u"))
+                is ForegroundConnection.Command.VerifyPiSocketPath -> ssh.open(id, piSocketVerificationCommand(command.pid))
                 is ForegroundConnection.Command.PiSocket -> ssh.openSocket(id, command.path)
             }
         } catch (failure: SavedHostOpenException) {

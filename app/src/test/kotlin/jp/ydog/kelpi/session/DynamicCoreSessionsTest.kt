@@ -2,8 +2,10 @@ package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.protocol.BinaryFrame
 import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
+import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.transport.HostTrustFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -12,10 +14,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
@@ -109,13 +113,42 @@ class DynamicCoreSessionsTest {
                 available.add(43)
                 assertEquals(SendOutcome.Stale, client.send(session, RequestId("request"), "hello"))
                 assertEquals(emptyList<String>(), promptWrites(writes))
-                assertNull(client.currentRun.value)
+                assertEquals(emptyMap<ChatSessionKey, ChatRun>(), client.runs.value)
                 assertEquals(
                     live("t1", 43),
                     client.sessions.value
                         .single()
                         .chat,
                 )
+            }
+        }
+
+    @Test
+    fun sendRejectsSocketOwnedByAnotherTerminalDespiteUnchangedCoreSample() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            var socketTerminal = "t1"
+            withSessions(core, setOf(42), writes = writes, identityTerminal = { socketTerminal }) { client ->
+                val session = checkNotNull(resolved(client).single().chat)
+                socketTerminal = "t2"
+                assertEquals(SendOutcome.Stale, client.send(session, RequestId("request"), "hello"))
+                assertEquals(emptyList<String>(), promptWrites(writes))
+                assertEquals(emptyMap<ChatSessionKey, ChatRun>(), client.runs.value)
+            }
+        }
+
+    @Test
+    fun freshCoreCollisionPreventsSelectedSendBeforeBackgroundRefresh() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42), writes = writes) { client ->
+                val original = checkNotNull(resolved(client).single().chat)
+                core.records = core.records + record("t2", 42)
+
+                assertEquals(SendOutcome.Stale, client.send(original, RequestId("request"), "hello"))
+                assertEquals(emptyList<String>(), promptWrites(writes))
             }
         }
 
@@ -136,14 +169,295 @@ class DynamicCoreSessionsTest {
                         assertEquals(reason, failure.reason)
                     }
                     assertEquals(
-                        ChatUnavailableReason.CHECKING,
+                        session,
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    assertEquals(emptyMap<ChatSessionKey, ChatRun>(), client.runs.value)
+                    assertEquals(emptyList<String>(), promptWrites(writes))
+                }
+            }
+        }
+
+    @Test
+    fun interruptedRunSurvivesDisappearanceAndDoesNotBlockAnotherSession() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            val writes = mutableListOf<String>()
+            var startTicks = "100"
+            withSessions(core, setOf(42, 50), writes = writes, identityStartTicks = { startTicks }) { client ->
+                val options = resolved(client)
+                val a = checkNotNull(options[0].chat)
+                val b = checkNotNull(options[1].chat)
+                val requestA = RequestId("request-a")
+                val requestB = RequestId("request-b")
+                assertEquals(SendOutcome.Unknown, client.send(a, requestA, "prompt a"))
+                val interruptedA = ChatRun.Interrupted(a, requestA, ChatText(""))
+                assertEquals(interruptedA, client.runs.value[a.key])
+
+                core.records = listOf(record("t2", 50))
+                assertEquals(SendOutcome.Unknown, client.send(b, requestB, "prompt b"))
+                assertEquals(interruptedA, client.runs.value[a.key])
+                assertEquals(ChatRun.Interrupted(b, requestB, ChatText("")), client.runs.value[b.key])
+                core.records = listOf(record("t2", 50), record("t1", 42))
+                startTicks = "101"
+                val replacement = a.copy(process = PiProcess(42, "101"))
+                client.reconnect(a)
+                client.reconnect(replacement)
+                assertEquals(interruptedA, client.runs.value[a.key])
+                assertNull(client.runs.value[replacement.key])
+                assertEquals(
+                    listOf("prompt a", "prompt b"),
+                    promptWrites(writes).map {
+                        Json
+                            .parseToJsonElement(it)
+                            .jsonObject
+                            .getValue("text")
+                            .jsonPrimitive.content
+                    },
+                )
+                assertEquals(
+                    emptyList<String>(),
+                    writes.filter {
+                        Json
+                            .parseToJsonElement(it)
+                            .jsonObject["op"]
+                            ?.jsonPrimitive
+                            ?.content == "status"
+                    },
+                )
+            }
+        }
+
+    @Test
+    fun reconnectChecksOriginalSessionAfterLeafAdvancesWithoutResendingPrompt() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            var leaf = "leaf"
+            withSessions(core, setOf(42), writes = writes, identityLeaf = { leaf }) { client ->
+                val session = checkNotNull(resolved(client).single().chat)
+                val request = RequestId("request")
+                assertEquals(SendOutcome.Unknown, client.send(session, request, "hello"))
+                leaf = "advanced"
+                client.reconnect(session)
+                assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.runs.value[session.key])
+                assertEquals(
+                    1,
+                    writes.count {
+                        Json
+                            .parseToJsonElement(it)
+                            .jsonObject["op"]
+                            ?.jsonPrimitive
+                            ?.content == "status"
+                    },
+                )
+                assertEquals(1, promptWrites(writes).size)
+            }
+        }
+
+    @Test
+    fun interruptedRunDoesNotBlockUnrelatedSessionWithDiscoveryCollision() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50), record("t3", 60), record("t4", 60)))
+            val writes = mutableListOf<String>()
+            val probeStarted = CompletableDeferred<Unit>()
+            val releaseProbe = CompletableDeferred<Unit>()
+            withSessions(core, setOf(42, 50, 60, 70), writes = writes, openDelay = { pid ->
+                if (pid == 70) {
+                    probeStarted.complete(Unit)
+                    releaseProbe.await()
+                }
+            }) { client ->
+                val options = resolved(client)
+                val a = checkNotNull(options[0].chat)
+                val b = checkNotNull(options[1].chat)
+                assertEquals(ChatUnavailableReason.AMBIGUOUS, options[2].chatUnavailableReason)
+                assertEquals(ChatUnavailableReason.AMBIGUOUS, options[3].chatUnavailableReason)
+                assertEquals(SendOutcome.Unknown, client.send(a, RequestId("request-a"), "prompt a"))
+                core.records = core.records + record("t5", 70)
+                probeStarted.await()
+                try {
+                    assertEquals(SendOutcome.Unknown, client.send(b, RequestId("request-b"), "prompt b"))
+                    assertEquals(2, promptWrites(writes).size)
+                } finally {
+                    releaseProbe.complete(Unit)
+                }
+            }
+        }
+
+    @Test
+    fun unavailableSocketIsRetriedAfterOneMinuteOfBackgroundDiscovery() =
+        runBlocking {
+            val transport = DiscoveryCore(listOf(record("t1", 42)))
+            val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+            var now = 0L
+            var opens = 0
+            var available = false
+            val core = HerdrSession.connect(transport, framed = true)
+            try {
+                withTimeout(4_000) {
+                    val client =
+                        DynamicCoreSessions.create(checkNotNull(core), background, nowMillis = { now }) { pid ->
+                            opens++
+                            if (!available) throw IOException("no socket")
+                            IdentityReply(pid, mutableListOf(), "100", "t1")
+                        }
+                    assertEquals(ChatUnavailableReason.EXTENSION_OR_FORWARDING, resolved(client).single().chatUnavailableReason)
+                    assertEquals(1, opens)
+                    available = true
+                    for (millis in 5_000L..55_000L step 5_000L) {
+                        now = millis
+                        client.refresh()
+                    }
+                    now = 59_999
+                    client.refresh()
+                    assertEquals(1, opens)
+                    now = 60_000
+                    client.refresh()
+                    assertEquals(2, opens)
+                    assertEquals(
+                        live("t1", 42),
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                }
+            } finally {
+                background.cancel()
+                core?.close()
+                transport.close()
+            }
+        }
+
+    @Test
+    fun cachedMissingShellDoesNotHideForegroundAndSendRechecksCompetitor() =
+        runBlocking {
+            val transport = DiscoveryCore(listOf(record("t1", 42, 50)))
+            val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+            val writes = mutableListOf<String>()
+            val opens = mutableMapOf<Int, Int>()
+            var shellAvailable = false
+            val core = HerdrSession.connect(transport, framed = true)
+            try {
+                withTimeout(4_000) {
+                    val client =
+                        DynamicCoreSessions.create(checkNotNull(core), background, nowMillis = { 0L }) { pid ->
+                            opens[pid] = (opens[pid] ?: 0) + 1
+                            if (pid == 42 && !shellAvailable) throw IOException("no socket")
+                            IdentityReply(pid, writes, "100", "t1")
+                        }
+                    val foreground = checkNotNull(resolved(client).single().chat)
+                    assertEquals(live("t1", 50), foreground)
+                    assertEquals(1, opens[42])
+                    client.refresh()
+                    assertEquals(
+                        live("t1", 50),
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    assertEquals(1, opens[42])
+
+                    shellAvailable = true
+                    assertEquals(SendOutcome.Stale, client.send(foreground, RequestId("request"), "hello"))
+                    assertEquals(2, opens[42])
+                    assertEquals(emptyList<String>(), promptWrites(writes))
+                    client.refresh()
+                    assertNull(
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    assertEquals(
+                        ChatUnavailableReason.AMBIGUOUS,
                         client.sessions.value
                             .single()
                             .chatUnavailableReason,
                     )
-                    assertNull(client.currentRun.value)
-                    assertEquals(emptyList<String>(), promptWrites(writes))
                 }
+            } finally {
+                background.cancel()
+                core?.close()
+                transport.close()
+            }
+        }
+
+    @Test
+    fun positiveBackgroundProbeIsCachedButAdmissionAndRecoveryRevalidate() =
+        runBlocking {
+            val transport = DiscoveryCore(listOf(record("t1", 42)))
+            val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+            val writes = mutableListOf<String>()
+            val opens = mutableMapOf<Int, Int>()
+            var now = 0L
+            val core = HerdrSession.connect(transport, framed = true)
+            try {
+                withTimeout(4_000) {
+                    val client =
+                        DynamicCoreSessions.create(checkNotNull(core), background, nowMillis = { now }) { pid ->
+                            opens[pid] = (opens[pid] ?: 0) + 1
+                            IdentityReply(pid, writes, "100", "t1")
+                        }
+                    val session = checkNotNull(resolved(client).single().chat)
+                    assertEquals(1, opens[42])
+                    now = 5_000
+                    client.refresh()
+                    now = 14_999
+                    client.refresh()
+                    assertEquals(1, opens[42])
+                    assertEquals(
+                        session,
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    now = 15_000
+                    client.refresh()
+                    assertEquals(2, opens[42])
+                    assertEquals(
+                        session,
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+
+                    now = 15_001
+                    val beforeSend = opens.getValue(42)
+                    assertEquals(SendOutcome.Unknown, client.send(session, RequestId("request"), "hello"))
+                    assertTrue(opens.getValue(42) >= beforeSend + 2)
+                    val beforeReconnect = opens.getValue(42)
+                    client.reconnect(session)
+                    assertTrue(opens.getValue(42) >= beforeReconnect + 2)
+                    assertEquals(
+                        1,
+                        writes.count {
+                            Json
+                                .parseToJsonElement(it)
+                                .jsonObject["op"]
+                                ?.jsonPrimitive
+                                ?.content == "status"
+                        },
+                    )
+                    assertEquals(1, promptWrites(writes).size)
+
+                    val beforeChange = opens.getValue(42)
+                    transport.records = listOf(record("t1", 42, 50))
+                    client.refresh()
+                    assertTrue(opens.getValue(42) > beforeChange)
+                    assertEquals(1, opens[50])
+                    assertEquals(
+                        ChatUnavailableReason.AMBIGUOUS,
+                        client.sessions.value
+                            .single()
+                            .chatUnavailableReason,
+                    )
+                }
+            } finally {
+                background.cancel()
+                core?.close()
+                transport.close()
             }
         }
 
@@ -153,6 +467,9 @@ class DynamicCoreSessionsTest {
         writes: MutableList<String> = mutableListOf(),
         beforeOpen: () -> Unit = {},
         identityPid: (Int) -> Int = { it },
+        identityStartTicks: (Int) -> String = { "100" },
+        identityTerminal: (Int) -> String = { core.terminalFor(it) },
+        identityLeaf: (Int) -> String = { "leaf" },
         openDelay: suspend (Int) -> Unit = {},
         test: suspend (SessionClient) -> Unit,
     ) {
@@ -163,7 +480,7 @@ class DynamicCoreSessionsTest {
                     beforeOpen()
                     openDelay(pid)
                     if (pid !in available) throw IOException("no socket")
-                    IdentityReply(identityPid(pid), writes)
+                    IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
                 }.withCore { connected -> test(connected.sessions(background)) }
             }
         } finally {
@@ -208,6 +525,22 @@ private class DiscoveryCore(
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
     private var framed = false
+
+    fun terminalFor(pid: Int): String =
+        records.firstNotNullOf { record ->
+            val terminal = Json.parseToJsonElement(record).jsonObject
+            val foreground =
+                terminal["foreground"]
+                    ?.jsonObject
+                    ?.get("pid")
+                    ?.jsonPrimitive
+                    ?.content
+            if (terminal["pid"]?.jsonPrimitive?.content == pid.toString() || foreground == pid.toString()) {
+                terminal.getValue("address").jsonPrimitive.content
+            } else {
+                null
+            }
+        }
 
     override suspend fun write(
         source: ByteArray,
@@ -283,11 +616,16 @@ private class DiscoveryCore(
 private class IdentityReply(
     pid: Int,
     private val writes: MutableList<String>,
+    startTicks: String,
+    terminal: String,
+    leaf: String = "leaf",
 ) : ByteStreamTransport {
     private val bytes =
         (
             """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,""" +
-                """"identity":{"pid":$pid,"startTicks":"100","sessionId":"pi-$pid","leafId":"leaf"}}""" +
+                """"terminal":${JsonPrimitive(
+                    terminal,
+                )},"identity":{"pid":$pid,"startTicks":"$startTicks","sessionId":"pi-$pid","leafId":${JsonPrimitive(leaf)}}}""" +
                 "\n"
         ).encodeToByteArray()
     private var index = 0

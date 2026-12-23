@@ -63,8 +63,15 @@ class SavedHostSshTest {
                 }
             val open = savedHostOpener(ssh)
             open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.CORE).close()
-            open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.UserId).close()
-            assertEquals(listOf(listOf("hc", "connect"), listOf("id", "-u")), commands)
+            open(
+                id,
+                jp.ydog.kelpi.session.ForegroundConnection.Command
+                    .VerifyPiSocketPath(42),
+            ).close()
+            assertEquals(listOf("hc", "connect"), commands[0])
+            assertEquals(listOf("sh", "-c"), commands[1].take(2))
+            assertEquals(listOf("kelpi-verify-pi-socket", "42"), commands[1].takeLast(2))
+            assertEquals(2, commands.size)
         }
 
     @Test
