@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.chat
 
 import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.DraftPersistence
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
@@ -32,8 +33,105 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class ChatControllerTest {
+    @Test
+    fun draftStatusAndRetryFollowPersistenceAndRejectStaleActions() =
+        runBlocking {
+            val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+            val store = ControlledStore()
+            try {
+                withTimeout(5_000) {
+                    val first = LiveSession(TerminalTarget(TerminalId("one")), PiProcess(1, "1"), PiSessionId("one"), null)
+                    val other = LiveSession(TerminalTarget(TerminalId("two")), PiProcess(2, "1"), PiSessionId("two"), null)
+                    val client = Client(first, other)
+                    val chat =
+                        ChatController(
+                            client,
+                            DraftController(store, scope, Dispatchers.IO, persistent = true),
+                            scope,
+                            MutableStateFlow(HostTrustState.Snapshot()),
+                        )
+                    chat.select(first.terminal.id)
+                    chat.state.first { it.option?.chat == first && it.draft?.status == DraftStatus.Saved }
+                    assertTrue(chat.editDraft(first, "draft"))
+                    store.started.await()
+                    assertTrue(checkNotNull(chat.state.first { it.draft?.status == DraftStatus.Saving }.draft).editable)
+                    store.release.countDown()
+                    assertFalse(checkNotNull(chat.state.first { it.draft?.status == DraftStatus.Error }.draft).editable)
+                    assertTrue("Keep an edit emitted before the error was rendered", chat.editDraft(first, "latest draft"))
+                    chat.select(other.terminal.id)
+                    chat.state.first { it.option?.chat == other && it.draft?.status == DraftStatus.Saved }
+                    assertFalse(chat.editDraft(first, "stale"))
+                    chat.retryDraft(first)
+                    assertFalse(chat.editDraft(other, "x".repeat(65_537)))
+                    assertTrue(chat.editDraft(other, "other draft"))
+                    assertFalse(chat.editDraft(first, "stale again"))
+                    chat.state.first { it.draft?.status == DraftStatus.Saved && it.draft.text == "other draft" }
+                    val advanced = first.copy(leaf = BranchLeafId("settled"))
+                    client.sessions.value = listOf(SessionOption(advanced.terminal, advanced), SessionOption(other.terminal, other))
+                    chat.select(first.terminal.id)
+                    chat.state.first { it.option?.chat == advanced && it.draft?.status == DraftStatus.Error }
+                    chat.retryDraft(first)
+                    chat.state.first { it.draft?.status == DraftStatus.Saved && it.draft.text == "latest draft" }
+                    assertEquals("latest draft", store.read(first.session))
+                    assertEquals("other draft", store.read(other.session))
+                }
+            } finally {
+                store.release.countDown()
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun draftEditSurvivesBranchAdvanceButNotProcessReplacement() =
+        scenario {
+            selectAndEdit(first, "original")
+            val advanced = first.copy(leaf = BranchLeafId("settled"))
+            client.sessions.value = listOf(SessionOption(advanced.terminal, advanced))
+            chat.await { it.option?.chat == advanced }
+            assertTrue("Branch advance retains the same draft", chat.editDraft(first, "after settlement"))
+            chat.await { it.draft?.text == "after settlement" }
+
+            val replacement = advanced.copy(process = other.process)
+            client.sessions.value = listOf(SessionOption(replacement.terminal, replacement))
+            chat.await { it.option?.chat == replacement }
+            assertFalse(chat.editDraft(advanced, "stale edit"))
+            assertEquals(
+                "after settlement",
+                chat.state.value.draft
+                    ?.text,
+            )
+        }
+
+    private class ControlledStore : DraftPersistence {
+        private val delegate = InMemoryDraftPersistence()
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        private var fail = true
+
+        override fun read(session: PiSessionId): String? = delegate.read(session)
+
+        override fun write(
+            session: PiSessionId,
+            text: String,
+        ) {
+            if (fail) {
+                fail = false
+                started.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS))
+                throw IllegalStateException("storage unavailable")
+            }
+            delegate.write(session, text)
+        }
+
+        override fun clear(session: PiSessionId) = delegate.clear(session)
+
+        override fun clearAll() = delegate.clearAll()
+    }
+
     @Test
     fun acknowledgementClearsOnlyTheSentRevisionWithoutAView() =
         scenario {
@@ -43,9 +141,9 @@ class ChatControllerTest {
             chat.send(first)
             chat.send(first)
             client.started.await()
+            chat.editDraft(first, "newer")
+            chat.editDraft(first, "prompt")
             chat.select(other.terminal.id)
-            chat.drafts.edit(first.session, "newer")
-            chat.drafts.edit(first.session, "prompt")
             answer.complete(SendOutcome.Accepted)
             chat.await { it.option?.chat == other }
             chat.select(first.terminal.id)
@@ -199,8 +297,8 @@ class ChatControllerTest {
             chat.await { it.canReconnect }
             val original = client.prompts.single()
             assertEquals(listOf(original.request), client.statusChecks)
-            chat.drafts.edit(first.session, "new edit")
-            chat.drafts.edit(first.session, "prompt")
+            chat.editDraft(first, "new edit")
+            chat.editDraft(first, "prompt")
             client.onReconnect = {
                 client.currentRun.value =
                     ChatRun.Settled(original.session, original.request, ChatText("recovered"), TextCompleteness.Complete)
@@ -253,15 +351,15 @@ class ChatControllerTest {
             throw HostTrustFailure(reason)
         }
 
-        suspend fun ChatController.await(predicate: (ChatController.State) -> Boolean): ChatController.State = state.first(predicate)
+        suspend fun ChatController.await(predicate: (ChatViewState) -> Boolean): ChatViewState = state.first(predicate)
 
         suspend fun selectAndEdit(
             session: LiveSession,
             text: String,
         ) {
             chat.select(session.terminal.id)
-            chat.await { it.option?.chat == session && it.draft?.loading == false }
-            assertTrue(chat.drafts.edit(session.session, text))
+            chat.await { it.option?.chat == session && it.draft?.status == DraftStatus.Ready }
+            assertTrue(chat.editDraft(session, text))
         }
 
         private fun session(

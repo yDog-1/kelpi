@@ -2,7 +2,7 @@ package jp.ydog.kelpi
 
 import androidx.compose.runtime.Composable
 import jp.ydog.kelpi.chat.ChatController
-import jp.ydog.kelpi.chat.ChatScreen
+import jp.ydog.kelpi.chat.ChatRoute
 import jp.ydog.kelpi.session.TerminalAttach
 import kotlinx.coroutines.CoroutineScope
 
@@ -14,5 +14,5 @@ internal fun OrdinaryConnectedScreen(
     chat: ChatController,
     ownerScope: CoroutineScope,
 ) {
-    ChatScreen(chat, enableReconnect = true)
+    ChatRoute(chat, enableReconnect = true)
 }

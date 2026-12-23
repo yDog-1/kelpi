@@ -4,6 +4,7 @@ import jp.ydog.herdr.kt.rpc.generated.OptionalNullable
 import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
 import jp.ydog.herdr.kt.rpc.generated.TerminalListRpc
 import jp.ydog.herdr.kt.session.HerdrSession
+import jp.ydog.herdr.kt.session.SessionException
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.pi.PiSessionClient
 import jp.ydog.kelpi.pi.discoverPiAttachment
@@ -18,17 +19,26 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-class CoreConnection(
+internal interface ConnectedCore {
+    val isClosed: Boolean
+    val terminal: TerminalAttach
+
+    suspend fun awaitClosure(): Nothing
+
+    suspend fun sessions(scope: CoroutineScope): SessionClient
+}
+
+internal class CoreConnection(
     private val structuredTarget: TerminalTarget?,
     private val openCore: suspend () -> ByteStreamTransport,
     private val openBridge: suspend () -> ByteStreamTransport,
 ) {
-    suspend fun withCore(use: suspend (HerdrSession) -> Unit) {
+    suspend fun withCore(use: suspend (ConnectedCore) -> Unit) {
         val transport = openCore()
         try {
             val core = checkNotNull(withTimeoutOrNull(10_000) { HerdrSession.connect(transport, framed = true) })
             try {
-                use(core)
+                use(SdkConnectedCore(core))
             } finally {
                 withContext(NonCancellable) { core.close() }
             }
@@ -37,41 +47,59 @@ class CoreConnection(
         }
     }
 
-    suspend fun sessions(
-        core: HerdrSession,
-        scope: CoroutineScope,
-    ): SessionClient {
-        val targets =
-            TerminalListRpc
-                .list(core)
-                .terminals
-                .filter { it.state == "live" }
-                .map { TerminalTarget(TerminalId(it.address)) }
-        val attachment =
-            structuredTarget?.takeIf { it in targets }?.let { target ->
-                val details = TerminalGetRpc.get(core, target.id.value)
-                val pid = (details.pid as? OptionalNullable.Value)?.value
-                val identity =
-                    try {
-                        withTimeoutOrNull(5_000) { discoverPiAttachment(target, openBridge) }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (untrusted: HostTrustFailure) {
-                        throw untrusted
-                    } catch (_: Exception) {
-                        null
-                    }
-                identity?.takeIf {
-                    details.state == "live" && pid ==
-                        it.session.process.pid
-                            .toUInt()
-                }
+    private inner class SdkConnectedCore(
+        private val core: HerdrSession,
+    ) : ConnectedCore {
+        override val isClosed: Boolean get() = core.isClosed
+        override val terminal: TerminalAttach = sdkTerminalAttach(core)
+
+        override suspend fun awaitClosure(): Nothing {
+            try {
+                // This is the sole consumer of the SDK notification queue. Add a dispatcher
+                // here before introducing notification consumers; competing reads lose events.
+                while (true) core.receiveNotification()
+            } catch (failure: SessionException) {
+                throw CoreClosed(failure)
             }
-        val live = attachment?.session
-        val pi = attachment?.let { PiSessionClient(it, scope, openBridge) }
-        return CoreSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi, scope)
+        }
+
+        override suspend fun sessions(scope: CoroutineScope): SessionClient {
+            val targets =
+                TerminalListRpc
+                    .list(core)
+                    .terminals
+                    .filter { it.state == "live" }
+                    .map { TerminalTarget(TerminalId(it.address)) }
+            val attachment =
+                structuredTarget?.takeIf { it in targets }?.let { target ->
+                    val details = TerminalGetRpc.get(core, target.id.value)
+                    val pid = (details.pid as? OptionalNullable.Value)?.value
+                    val identity =
+                        try {
+                            withTimeoutOrNull(5_000) { discoverPiAttachment(target, openBridge) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (untrusted: HostTrustFailure) {
+                            throw untrusted
+                        } catch (_: Exception) {
+                            null
+                        }
+                    identity?.takeIf {
+                        details.state == "live" && pid ==
+                            it.session.process.pid
+                                .toUInt()
+                    }
+                }
+            val live = attachment?.session
+            val pi = attachment?.let { PiSessionClient(it, scope, openBridge) }
+            return CoreSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi, scope)
+        }
     }
 }
+
+internal class CoreClosed(
+    cause: Throwable,
+) : Exception("Core connection closed", cause)
 
 private class CoreSessions(
     options: List<SessionOption>,

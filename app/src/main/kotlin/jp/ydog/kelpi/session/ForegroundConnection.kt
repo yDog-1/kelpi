@@ -1,7 +1,5 @@
 package jp.ydog.kelpi.session
 
-import jp.ydog.herdr.kt.session.HerdrSession
-import jp.ydog.herdr.kt.session.SessionException
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.persistence.DraftController
@@ -61,7 +59,7 @@ internal class ForegroundConnection(
         data object Closed : Phase
 
         data class Ready(
-            val core: HerdrSession,
+            val core: ConnectedCore,
             val client: SessionClient,
             val scope: CoroutineScope,
             val live: Live,
@@ -93,17 +91,16 @@ internal class ForegroundConnection(
 
     inner class Live(
         val chat: ChatController,
-        private val core: HerdrSession,
+        private val core: ConnectedCore,
         connectionScope: CoroutineScope,
     ) {
         private val terminalJob = SupervisorJob(connectionScope.coroutineContext[Job])
         private val terminalScope = CoroutineScope(connectionScope.coroutineContext + terminalJob)
-        private val sdkAttach = sdkTerminalAttach(core)
         private val lease =
             TerminalAccess(
                 TerminalAttach { target, cols, rows ->
                     terminalJob.ensureActive()
-                    sdkAttach.open(target, cols, rows)
+                    core.terminal.open(target, cols, rows)
                 },
                 terminalScope,
             )
@@ -232,14 +229,14 @@ internal class ForegroundConnection(
         coreConnection.withCore { core ->
             coroutineScope {
                 launch(start = CoroutineStart.UNDISPATCHED) { watchCoreClosure(core) }
-                val client = checkNotNull(withTimeoutOrNull(15_000) { coreConnection.sessions(core, this@coroutineScope) })
+                val client = checkNotNull(withTimeoutOrNull(15_000) { core.sessions(this@coroutineScope) })
                 publishReady(core, client, this)
             }
         }
     }
 
     private suspend fun publishReady(
-        core: HerdrSession,
+        core: ConnectedCore,
         client: SessionClient,
         scope: CoroutineScope,
     ) = withContext(chatDispatcher) {
@@ -253,12 +250,10 @@ internal class ForegroundConnection(
         }
     }
 
-    private suspend fun watchCoreClosure(core: HerdrSession) {
+    private suspend fun watchCoreClosure(core: ConnectedCore) {
         try {
-            // The pinned SDK has no awaitClosed API. Session closure closes this notification
-            // queue with a SessionException. This owner does not subscribe to notifications.
-            while (true) core.receiveNotification()
-        } catch (failure: SessionException) {
+            core.awaitClosure()
+        } catch (failure: CoreClosed) {
             synchronized(lock) {
                 if (state.value.phase is Phase.Ready) setPhase(Phase.Disconnecting)
             }

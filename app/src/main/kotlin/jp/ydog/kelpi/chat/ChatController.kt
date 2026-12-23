@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.chat
 
+import jp.ydog.kelpi.persistence.DRAFT_MAX_LENGTH
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
 import jp.ydog.kelpi.session.ChatRun
@@ -31,21 +32,10 @@ import java.util.UUID
  */
 internal class ChatController(
     private val client: SessionClient,
-    val drafts: DraftController,
+    private val drafts: DraftController,
     private val scope: CoroutineScope,
     private val trust: StateFlow<HostTrustState>,
 ) {
-    data class State(
-        val sessions: List<SessionOption>,
-        val option: SessionOption?,
-        val draft: DraftState?,
-        val phase: Phase,
-        val canSend: Boolean,
-        val canReconnect: Boolean,
-        val reconnecting: Boolean,
-        val trustFailure: HostTrustFailure.Reason?,
-    )
-
     private data class Local(
         val selected: TerminalId? = null,
         val attempt: Attempt? = null,
@@ -70,10 +60,23 @@ internal class ChatController(
         local.value = local.value.copy(selected = terminal)
     }
 
+    fun editDraft(
+        session: LiveSession,
+        text: String,
+    ): Boolean {
+        if (text.length > DRAFT_MAX_LENGTH || !currentView().selectsDraftOf(session)) return false
+        return drafts.edit(session.session, text)
+    }
+
+    fun retryDraft(session: LiveSession) {
+        val view = currentView()
+        if (view.selectsDraftOf(session) && view.draft?.status == DraftStatus.Error) drafts.retry(session.session)
+    }
+
     fun send(session: LiveSession) {
         val view = currentView()
         if (!view.canSend || view.option?.chat != session) return
-        val draft = checkNotNull(view.draft)
+        val draft = checkNotNull(drafts.drafts.value[session.session])
         val previous = local.value.attempt?.let { it.copy(phase = phaseFor(it.session, it, client.currentRun.value)) }
         val attempt = Attempt(session, RequestId(UUID.randomUUID().toString()), Phase.Sending, DraftSnapshot(draft.text, draft.revision))
         local.value = local.value.copy(attempt = attempt)
@@ -144,7 +147,7 @@ internal class ChatController(
         run: ChatRun?,
         drafts: Map<PiSessionId, DraftState>,
         trust: HostTrustState,
-    ): State {
+    ): ChatViewState {
         val trustFailure = trust.trustFailure
         val option = sessions.firstOrNull { it.terminal.id == local.selected }
         val chat = option?.chat
@@ -153,10 +156,10 @@ internal class ChatController(
         val active = attempt?.let { phaseFor(it.session, it, run) }
         val available = active == null || active == Phase.Idle || active is Phase.Rejected || active is Phase.Settled
         val draft = drafts[chat?.session]
-        return State(
+        return ChatViewState(
             sessions = sessions,
             option = option,
-            draft = draft,
+            draft = draft?.let { DraftView(it.text, it.status(draftsPersistent = this.drafts.persistent)) },
             phase = phase,
             canSend =
                 chat != null && trustFailure == null && !local.reconnecting && available &&
@@ -168,6 +171,42 @@ internal class ChatController(
         )
     }
 }
+
+internal data class ChatViewState(
+    val sessions: List<SessionOption>,
+    val option: SessionOption?,
+    val draft: DraftView?,
+    val phase: Phase,
+    val canSend: Boolean,
+    val canReconnect: Boolean,
+    val reconnecting: Boolean,
+    val trustFailure: HostTrustFailure.Reason?,
+)
+
+internal data class DraftView(
+    val text: String,
+    val status: DraftStatus,
+) {
+    val editable: Boolean
+        get() = status != DraftStatus.Loading && status != DraftStatus.Error
+}
+
+internal enum class DraftStatus {
+    Loading,
+    Ready,
+    Saving,
+    Saved,
+    Error,
+}
+
+private fun DraftState.status(draftsPersistent: Boolean): DraftStatus =
+    when {
+        error != null -> DraftStatus.Error
+        loading -> DraftStatus.Loading
+        !draftsPersistent -> DraftStatus.Ready
+        revision == savedRevision -> DraftStatus.Saved
+        else -> DraftStatus.Saving
+    }
 
 internal sealed interface Phase {
     data object Idle : Phase
@@ -209,6 +248,8 @@ internal data class DraftSnapshot(
 )
 
 private fun LiveSession.targetIdentity() = Triple(terminal, process, session)
+
+private fun ChatViewState.selectsDraftOf(session: LiveSession) = option?.chat?.targetIdentity() == session.targetIdentity()
 
 private fun ChatRun.matches(attempt: Attempt) = session == attempt.session && request == attempt.request
 

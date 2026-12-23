@@ -67,7 +67,7 @@ class DraftStore(
         key: DraftKey,
         text: String,
     ) {
-        require(text.length <= 65_536)
+        require(text.length <= DRAFT_MAX_LENGTH)
         val values =
             ContentValues().apply {
                 put("host", key.host.value)

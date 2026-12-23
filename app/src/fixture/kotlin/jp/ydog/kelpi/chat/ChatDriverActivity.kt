@@ -123,7 +123,7 @@ class ChatDriverActivity : ComponentActivity() {
                         }) { Text("Interrupt") }
                     }
                     if (terminalOpened) Text("Terminal requested")
-                    ChatScreen(chat, onTerminal = { terminalOpened = true })
+                    ChatRoute(chat, onTerminal = { terminalOpened = true })
                 }
             }
         }
