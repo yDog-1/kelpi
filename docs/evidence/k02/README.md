@@ -8,7 +8,7 @@ The [saved SSH overlay result](saved-connection/production/result-3a0e8e2.md) re
 
 ## SDK boundary
 
-The [app SDK patch](ssh-open-liveness.md) adds `SshCredentials.ScopedKeyFiles` to herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`. `SavedHostSsh` uses that callback to supply an encrypted PKCS#8 file and an in-memory passphrase to the SDK. The tested path does not require a plaintext private-key file. `EncryptedSshKey` stages the ciphertext in `noBackupFilesDir` and tries to remove it when the callback exits. A force-stop can leave ciphertext behind. The next process sweeps files that match the staging format before creating a new stage.
+The historical [app SDK patch](ssh-open-liveness.md) added `SshCredentials.ScopedKeyFiles` to herdr-kt commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`. At that revision, `SavedHostSsh` used that callback to supply an encrypted PKCS#8 file and an in-memory passphrase to the SDK. That tested path did not require a plaintext private-key file. At that revision, `EncryptedSshKey` staged the ciphertext in `noBackupFilesDir` and tried to remove it when the callback exited. A force-stop could leave ciphertext behind. The next process swept files that matched the staging format before creating a new stage. Current `SavedHostSsh` uses an SDK `SshCredentialProvider` and `SshCredentialLease`; see [`SavedHostSsh.kt`](../../../app/src/main/kotlin/jp/ydog/kelpi/hoststorage/SavedHostSsh.kt) and [`EncryptedSshKey.kt`](../../../app/src/main/kotlin/jp/ydog/kelpi/hoststorage/EncryptedSshKey.kt) for the current implementation.
 
 ## Verification and remaining checks
 
@@ -22,4 +22,4 @@ Offline debug and unsigned release builds were inspected with Android build-tool
 
 The separate [synthetic API 36 backup fixture](backup/README.md) opts in to backup as a positive control. Its reported restore and absent no-backup controls have unresolved verification limits and do not establish production backup behavior.
 
-Before release, check restart and changed-key rejection through the ordinary app. Verify backup and restore on supported devices. The overlay's point-in-time scans and seeded orphan check do not cover every connection failure or abrupt process termination during a live handshake. K03 owns setup and wiring. R01 owns first-release verification.
+Before release, check restart and changed-key rejection through the ordinary app. Verify backup and restore on supported devices. The overlay's point-in-time scans and seeded orphan check do not cover every connection failure or abrupt process termination during a live handshake. See K03 and the roadmap for setup and wiring status. R01 owns first-release verification.

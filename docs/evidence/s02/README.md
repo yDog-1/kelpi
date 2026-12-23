@@ -2,15 +2,27 @@
 
 The probe runs Kelpi's `PiSessionClient` with the pinned herdr-kt JVM transport over loopback SSH. It starts an interactive Pi with the S02 fixture extension, a synthetic model, OpenSSH, and herdr-core. A second herdr-core client attaches as an observer. The probe does not use a production host, credentials, model, or session.
 
-## Run the probe
+## Run the historical probe
 
-On Linux, use the [development shell and SDK pin procedure](../../../AGENTS.md). Put `herdr-core` 0.1.23, `ssh`, `sshd`, and `ssh-keygen` on `PATH`. The probe checks Pi 1.10.0 at the pinned Nix store path in `probe.py`. The Gradle wrapper and JVM dependencies must be cached because the temporary build runs offline.
+This is historical S02 evidence, not verification of v0.2.0. For the current app, see the [relay-free Pi evidence](../r01/relay-free-pi.md) and the [local Pi extension and bridge test](../../../host/README.md#verify-the-extension-locally).
+
+Use the S07 revision `2698583`, which records the v4 result below, for both the runner and app sources. The current runner cannot build against the current app sources: it omits the transport and the adapter and contract have changed. Do not mix the current runner or app sources with the historical checkout.
+
+On Linux, create a separate checkout and enter it:
+
+```sh
+git clone /path/to/kelpi /path/to/kelpi-s02
+git -C /path/to/kelpi-s02 checkout --detach 2698583
+cd /path/to/kelpi-s02
+```
+
+Follow the development shell and SDK pin procedure in that checkout's `AGENTS.md`. The runner requires a local herdr-kt Git repository containing commit `d1cf92ff2b9772fce7d30c1bd3422b0246be2e44`. Put `herdr-core` 0.1.23, `ssh`, `sshd`, and `ssh-keygen` on `PATH`. The probe checks Pi 1.10.0 at the pinned Nix store path in `probe.py`. The Gradle wrapper and JVM dependencies must be cached because the temporary build runs offline.
 
 ```sh
 bash docs/evidence/s02/run.sh /path/to/local/herdr-kt
 ```
 
-The runner validates or publishes the SDK pin. It builds the adapter and S01 contract from the app source in a temporary Gradle project and checks both source hashes after the run. The Python fixture and Pi bridge are derived from [P05](../p05/README.md).
+The historical runner validates or publishes the SDK pin to its checkout's `.herdr-maven`. It builds the adapter and S01 contract from that checkout in a temporary Gradle project and checks both source hashes after the run. The Python fixture and Pi bridge are derived from [P05](../p05/README.md).
 
 ## Reconnect protocol
 

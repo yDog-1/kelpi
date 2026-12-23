@@ -14,7 +14,7 @@ The implementation has no remote transport, persistent index, UI, or resume oper
 
 ## Verification
 
-Run the app checks with the pinned SDK published as described in `AGENTS.md`:
+Gradle resolves the pinned herdr-kt Android AAR from Maven Central. Warm the Gradle cache first if you run the checks offline:
 
 ```sh
 nix develop --command ./gradlew --offline :app:testDebugUnitTest ktlintCheck :app:assembleDebug :app:verifyAndroidArtifact

@@ -2,11 +2,11 @@
 
 ## Scope
 
-`DraftStore` is a storage component, not an integrated chat or settings screen. It stores one notification disclosure choice and unsent text. The default disclosure is `Hidden`. The notification UI and its disclosure policy remain N03 work. The store does not accept chat events, tool results, SSH keys, or credentials as data types. Callers must not pass those values as drafts.
+`DraftStore` is a storage component. The current app uses it for chat drafts; the original D01 evidence below covers the store, not that integration. It stores one notification disclosure choice and unsent text. The default disclosure is `Hidden`. The notification UI and its disclosure policy remain N03 work. The store does not accept chat events, tool results, SSH keys, or credentials as data types. Callers must not pass those values as drafts.
 
-A draft key combines a stable host profile ID with the Pi session ID from S01. The future profile owner must supply a durable profile ID, not a terminal name, process ID, or branch ID. Each draft is limited to 65,536 UTF-16 code units. Clearing a draft removes that key and is safe to repeat. Settings and drafts use SQLite transactions for atomic individual updates. Database errors propagate to the caller. Oversized input is rejected without replacing the previous draft. Unknown database versions are rejected rather than erased.
+A draft key combines a stable host profile ID with the Pi session ID from S01. The profile owner must supply a durable profile ID, not a terminal name, process ID, or branch ID. Each draft is limited to 65,536 UTF-16 code units. Clearing a draft removes that key and is safe to repeat. Settings and drafts use SQLite transactions for atomic individual updates. Database errors propagate to the caller. Oversized input is rejected without replacing the previous draft. Unknown database versions are rejected rather than erased.
 
-The database is in Android's `no_backup` directory. The store does not add encryption and is not suitable for SSH credentials. Disk I/O is synchronous, so integration must use a background thread and surface failures.
+The database is in Android's `no_backup` directory. The store does not add encryption and is not suitable for SSH credentials. Disk I/O is synchronous, so callers must use a background thread and surface failures.
 
 ## Verification
 

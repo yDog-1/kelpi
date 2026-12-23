@@ -46,11 +46,9 @@ The guarded fixture commands and results below are historical. The custom `guard
 
 ## Offline build for the API 36 fixture
 
-Build the synthetic fixture, not the ordinary APK. From the repository root, with the local JDK and validated SDK available:
+Build the synthetic fixture, not the ordinary APK. From the repository root, set `JAVA_HOME` to your JDK 17 and `ANDROID_HOME` to your Android SDK. Warm the Gradle cache before using `--offline`:
 
 ```sh
-export JAVA_HOME=/nix/store/3wjagmg92qd8i4sn8qqgv74781iwgag7-openjdk-17.0.21.1+2
-export ANDROID_HOME=/tmp/kelpi-s04-sdk-no-ndk-499710
 ./gradlew --offline --project-dir docs/evidence/k02/backup :assembleDebug \
   -Pandroid.aapt2FromMavenOverride="$ANDROID_HOME/build-tools/36.0.0/aapt2"
 sha256sum docs/evidence/k02/backup/build/outputs/apk/debug/kelpi-k02-backup-debug.apk
