@@ -123,8 +123,8 @@ class Fixture(host.LiveFixture):
         result = self.execute("'kelpi-s05-pi'", json.dumps(request, separators=(",", ":")).encode() + b"\n")
         return result.returncode, [json.loads(line) for line in result.stdout.splitlines()]
 
-    def list_and_get(self):
-        with subprocess.Popen(self.ssh_command("'kelpi-s05-core'"), stdin=subprocess.PIPE,
+    def list_and_get(self, command="'hc' 'connect'"):
+        with subprocess.Popen(self.ssh_command(command), stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as process:
             try:
                 peer = Peer(process)
@@ -148,15 +148,16 @@ class Fixture(host.LiveFixture):
 
 
 def check(fixture):
-    reject = fixture.execute("kelpi-s05-core", key=fixture.wrong_key)
+    reject = fixture.execute("'hc' 'connect'", key=fixture.wrong_key)
     assert reject.returncode and b"HOST IDENTIFICATION HAS CHANGED" in reject.stderr, reject.stderr
     marker = fixture.root / "must-not-exist"
-    reject = fixture.execute(f"kelpi-s05-core; touch {marker}")
-    assert reject.returncode == 2 and not marker.exists(), reject
-    rows, details = fixture.list_and_get()
-    assert {row["address"] for row in rows if row["state"] == "live"} == {fixture.terminal, fixture.fallback}
-    assert details["state"] == "live" and details["address"] == fixture.terminal
-    print("Pinned loopback SSH: framed terminal.list/get/attach; wrong key and compound command rejected")
+    for command in ("'hc' 'connect'", "hc connect", "'kelpi-s05-core'", "kelpi-s05-core"):
+        reject = fixture.execute(f"{command}; touch {marker}")
+        assert reject.returncode == 2 and not marker.exists(), reject
+        rows, details = fixture.list_and_get(command)
+        assert {row["address"] for row in rows if row["state"] == "live"} == {fixture.terminal, fixture.fallback}
+        assert details["state"] == "live" and details["address"] == fixture.terminal
+    print("Pinned loopback SSH: hc connect and legacy command list/get/attach; wrong key and compound commands rejected")
 
     identity_request = {"op": "identity"}
     status, [reply] = fixture.pi(identity_request)
@@ -196,7 +197,7 @@ def check(fixture):
     print("Matching Core/Pi PID plus pinned start ticks and session: prompt streamed once; fresh relay reads receipt")
 
     fixture.configure(core=fixture.root / "missing-core.sock")
-    reject = fixture.execute("kelpi-s05-core")
+    reject = fixture.execute("'hc' 'connect'")
     assert reject.returncode and not reject.stdout, reject
     print("Missing configured Core socket: live fixture socket in HC_SOCKET was not used as a fallback")
 

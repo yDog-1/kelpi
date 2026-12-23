@@ -164,7 +164,7 @@ internal fun SetupScreen(
             enabled = !saving,
             modifier = Modifier.fillMaxWidth().testTag("setup-terminal"),
         )
-        Text("Match the terminal configured for the host relay, for example t1 or box/t1.")
+        Text("For structured chat, enter the terminal address configured in the host relay.")
         Text(
             if (hasTerminalRenderer) {
                 "Leave blank for terminal-only access."

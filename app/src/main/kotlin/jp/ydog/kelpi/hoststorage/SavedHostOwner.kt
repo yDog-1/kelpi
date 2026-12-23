@@ -34,8 +34,13 @@ internal fun HostProfileStore.removalRecords() =
 
 internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnection.Command) -> ByteStreamTransport =
     { id, command ->
+        val arguments =
+            when (command) {
+                ForegroundConnection.Command.CORE -> listOf("hc", "connect")
+                ForegroundConnection.Command.BRIDGE -> listOf("kelpi-s05-pi")
+            }
         try {
-            ssh.open(id, listOf(command.executable))
+            ssh.open(id, arguments)
         } catch (failure: SavedHostOpenException) {
             currentCoroutineContext().ensureActive()
             when (failure.reason) {

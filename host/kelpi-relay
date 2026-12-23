@@ -12,6 +12,8 @@ from threading import Thread
 
 
 COMMANDS = {
+    "hc connect": "core",
+    "'hc' 'connect'": "core",
     "kelpi-s05-core": "core",
     "'kelpi-s05-core'": "core",
     "kelpi-s05-pi": "pi",
