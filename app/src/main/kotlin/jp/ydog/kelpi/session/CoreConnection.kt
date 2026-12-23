@@ -28,11 +28,23 @@ internal interface ConnectedCore {
     suspend fun sessions(scope: CoroutineScope): SessionClient
 }
 
-internal class CoreConnection(
+internal class CoreConnection private constructor(
     private val structuredTarget: TerminalTarget?,
     private val openCore: suspend () -> ByteStreamTransport,
     private val openBridge: suspend () -> ByteStreamTransport,
+    private val openSocket: (suspend (Int) -> ByteStreamTransport)?,
 ) {
+    constructor(
+        structuredTarget: TerminalTarget?,
+        openCore: suspend () -> ByteStreamTransport,
+        openBridge: suspend () -> ByteStreamTransport,
+    ) : this(structuredTarget, openCore, openBridge, null)
+
+    constructor(
+        openCore: suspend () -> ByteStreamTransport,
+        openSocket: suspend (Int) -> ByteStreamTransport,
+    ) : this(null, openCore, { error("legacy bridge unavailable") }, openSocket)
+
     suspend fun withCore(use: suspend (ConnectedCore) -> Unit) {
         val transport = openCore()
         try {
@@ -64,6 +76,7 @@ internal class CoreConnection(
         }
 
         override suspend fun sessions(scope: CoroutineScope): SessionClient {
+            if (openSocket != null) return DynamicCoreSessions.create(core, scope, openSocket)
             val targets =
                 TerminalListRpc
                     .list(core)
@@ -76,7 +89,7 @@ internal class CoreConnection(
                     val pid = (details.pid as? OptionalNullable.Value)?.value
                     val identity =
                         try {
-                            withTimeoutOrNull(5_000) { discoverPiAttachment(target, openBridge) }
+                            withTimeoutOrNull(5_000) { discoverPiAttachment(target, open = openBridge) }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (untrusted: HostTrustFailure) {
@@ -91,7 +104,7 @@ internal class CoreConnection(
                     }
                 }
             val live = attachment?.session
-            val pi = attachment?.let { PiSessionClient(it, scope, openBridge) }
+            val pi = attachment?.let { PiSessionClient(it, scope, open = openBridge) }
             return CoreSessions(targets.map { target -> SessionOption(target, live?.takeIf { it.terminal == target }) }, pi, scope)
         }
     }
@@ -112,7 +125,7 @@ private class CoreSessions(
             ?.map { updated ->
                 options.map { option -> updated.firstOrNull { it.terminal == option.terminal } ?: option }
             }?.stateIn(scope, SharingStarted.Eagerly, options) ?: MutableStateFlow(options)
-    override val currentRun = pi?.currentRun ?: MutableStateFlow<ChatRun?>(null)
+    override val runs = pi?.runs ?: MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
 
     override suspend fun send(
         session: LiveSession,
@@ -120,7 +133,7 @@ private class CoreSessions(
         text: String,
     ): SendOutcome = pi?.send(session, request, text) ?: SendOutcome.Stale
 
-    override suspend fun reconnect() {
-        pi?.reconnect()
+    override suspend fun reconnect(session: LiveSession) {
+        pi?.reconnect(session)
     }
 }

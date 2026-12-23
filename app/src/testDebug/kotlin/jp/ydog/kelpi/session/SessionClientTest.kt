@@ -19,11 +19,11 @@ class SessionClientTest {
             assertEquals(SendOutcome.Accepted, fake.send(live, request, "hello"))
             fake.updateRun(ChatRun.Receiving(live, request, ChatText("h")))
             fake.updateRun(ChatRun.Receiving(live, request, ChatText("hi")))
-            assertEquals(ChatRun.Receiving(live, request, ChatText("hi")), fake.currentRun.value)
+            assertEquals(ChatRun.Receiving(live, request, ChatText("hi")), fake.runs.value[live.key])
             fake.updateRun(ChatRun.Interrupted(live, request, ChatText("hi")))
-            assertEquals(ChatRun.Interrupted(live, request, ChatText("hi")), fake.currentRun.value)
+            assertEquals(ChatRun.Interrupted(live, request, ChatText("hi")), fake.runs.value[live.key])
             fake.updateRun(ChatRun.Settled(live, request, ChatText("hi there"), TextCompleteness.Unknown))
-            assertEquals(ChatRun.Settled(live, request, ChatText("hi there"), TextCompleteness.Unknown), fake.currentRun.value)
+            assertEquals(ChatRun.Settled(live, request, ChatText("hi there"), TextCompleteness.Unknown), fake.runs.value[live.key])
         }
 
     @Test
@@ -37,7 +37,7 @@ class SessionClientTest {
                 assertEquals(SendOutcome.Accepted, fake.send(cursor, request, "prompt $number"))
                 val settled = ChatRun.Settled(cursor, request, ChatText("response $number"), TextCompleteness.Complete)
                 fake.updateRun(settled)
-                assertEquals(settled, fake.currentRun.value)
+                assertEquals(settled, fake.runs.value[live.key])
                 assertEquals(SendOutcome.Stale, fake.send(cursor, RequestId("old-$number"), "old leaf"))
                 val (chatOption, otherOption) = fake.sessions.value
                 assertEquals(SessionOption(other, null), otherOption)
@@ -56,7 +56,7 @@ class SessionClientTest {
             val request = RequestId("one")
             fake.nextOutcome = SendOutcome.Unknown
             assertEquals(SendOutcome.Unknown, fake.send(live, request, "hello"))
-            fake.reconnect()
+            fake.reconnect(live)
             assertEquals(listOf(request to "hello"), fake.submitted)
             assertEquals(SendOutcome.Rejected("duplicate request"), fake.send(live, request, "hello"))
             fake.updateSessions(listOf(SessionOption(terminal, live.copy(leaf = BranchLeafId("new")))))

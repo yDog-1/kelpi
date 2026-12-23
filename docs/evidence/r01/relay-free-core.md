@@ -1,9 +1,9 @@
 # Verify Core without the relay
 
-This check covers the ordinary Android launcher and an existing Core terminal over OpenSSH. It does not cover structured Pi chat. Use a disposable SSH endpoint and a fresh Android emulator. Follow the [test isolation guide](../test-isolation.md) and [relay-free host setup](../../../host/README.md#connect-without-the-relay).
+This check covers the ordinary Android launcher and an existing Core terminal over OpenSSH. It does not cover structured Pi chat. Use a disposable SSH endpoint and a fresh Android emulator. Follow the [test isolation guide](../test-isolation.md) and [relay-free host setup](../../../host/README.md#prepare-ssh-and-core).
 
 1. Start a shell in Core using `hc run --bg sh` on the test host. Leave `HC_SOCKET` unset. Record the live terminal address and PID with `hc get ADDRESS`. Attach to the same terminal with `hc attach ADDRESS` in a second client.
-2. Build with `./gradlew -PkelpiProductionTerminal=true :app:assembleDebug`. Install the APK on the isolated emulator and open the ordinary launcher. Import a disposable SSH key and pin the test server's verified host key. Leave **Core terminal address** blank.
+2. Build with `./gradlew -PkelpiProductionTerminal=true :app:assembleDebug`. Install the APK on the isolated emulator and open the ordinary launcher. Import a disposable SSH key and pin the test server's verified host key. No Pi extension or terminal address is required.
 3. Connect. Select the existing address and choose **Open terminal**. Print a synthetic marker from the second client. Confirm the marker appears in Kelpi.
 4. Select **Back to chat**, then **Disconnect**. Confirm the SSH connection closes. Print another marker from the second client and verify the same terminal address and PID are still live.
 5. Connect again. Reopen the same terminal. Confirm the terminal is still usable. Stop the emulator and the host resources created for the test.

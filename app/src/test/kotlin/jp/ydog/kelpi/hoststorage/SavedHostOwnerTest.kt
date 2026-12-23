@@ -3,7 +3,6 @@ package jp.ydog.kelpi.hoststorage
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.kelpi.host.SetupInput
-import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.keys.SshKey
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.DraftPersistence
@@ -72,7 +71,7 @@ class SavedHostOwnerTest {
                 }
             val (id) = create(owner)
             val fingerprint = SshHostKey.fromBlob(setupInput().hostKeyBlob()).fingerprint
-            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", fingerprint, null)
+            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", fingerprint)
             assertEquals(expected, owner.profileSummary())
             val restored = owner()
             assertEquals(id, restored.load())
@@ -306,28 +305,14 @@ class SavedHostOwnerTest {
         }
 
     @Test
-    fun `saved structured terminal survives reload`() =
-        ownerTest {
-            val owner = owner()
-            assertNull(owner.load())
-            val input = setupInput("box/t1")
-            val id = checkNotNull(checkNotNull(owner.setup())(input))
-            assertEquals("box/t1", checkNotNull(profiles.load(id)).structuredTerminal?.value)
-            val restored = owner()
-            assertEquals(id, restored.load())
-            assertEquals(StructuredTerminalAddress("box/t1"), checkNotNull(restored.profileSummary()).structuredTerminal)
-        }
-
-    @Test
-    fun `addressless profile and drafts survive reload until confirmed removal`() =
+    fun `profile and drafts survive reload until confirmed removal`() =
         ownerTest {
             val (id) = create(owner())
             draft(id).write(session, "keep this draft")
             val restored = owner { _, _ -> error("Loading the saved host must not connect") }
             assertEquals(id, restored.load())
-            assertNull(checkNotNull(restored.profileSummary()).structuredTerminal)
+            assertEquals(id, restored.profileSummary()?.id)
             assertNull(restored.setup())
-            assertNull(checkNotNull(profiles.load(id)).structuredTerminal)
             assertEquals("keep this draft", draft(id).read(session))
 
             assertTrue(restored.removeConfirmed(id))
@@ -510,12 +495,11 @@ class SavedHostOwnerTest {
         private val credential by lazy { SshKey.generate() }
         private val sampleProfile = HostProfile("example.org", 22, "user", byteArrayOf(1), byteArrayOf(2))
 
-        private fun setupInput(terminal: String = ""): SetupInput =
+        private fun setupInput(): SetupInput =
             checkNotNull(
-                SetupDraft(hasTerminalRenderer = true)
+                SetupDraft()
                     .apply {
                         host = "example.org"
-                        structuredTerminal = terminal
                         username = "user"
                         hostKey = credentialKeyLine
                         credential = Companion.credential

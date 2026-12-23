@@ -47,6 +47,42 @@ class PiSessionClientTest {
     }
 
     @Test
+    fun productionDiscoveryRejectsLegacyAndMismatchedTerminalIdentity() {
+        val fields = """"identity":{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}"""
+        val production = """"bridge":"kelpi-streamlocal-v1","version":4"""
+        val sent = mutableListOf<String>()
+
+        fun discover(response: String) =
+            runBlocking {
+                discoverPiAttachment(
+                    session.terminal,
+                    requireProductionIdentity = true,
+                ) { ScriptedTransport(sent, response + "\n") }.session
+            }
+        assertEquals(session, discover("""{"kind":"identity",$production,"terminal":"term",$fields}"""))
+        assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$fields}""") }
+        assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$production,$fields}""") }
+        assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$production,"terminal":"t2",$fields}""") }
+    }
+
+    @Test
+    fun losingForegroundRejectsThePromptWithoutCreatingAnUncertainRun() =
+        runBlocking {
+            val sent = mutableListOf<String>()
+            val client =
+                PiSessionClient(PiAttachment(session, null, production = true), this, requireForeground = true) {
+                    if (sent.isEmpty()) {
+                        ScriptedTransport(sent, """{"kind":"error","error":"not foreground"}""" + "\n")
+                    } else {
+                        throw IllegalStateException("foreground lost")
+                    }
+                }
+            assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
+            assertTrue(sent.single().contains("\"requireForeground\":true"))
+            assertEquals(null, client.runs.value[session.key])
+        }
+
+    @Test
     fun streamsAndSettlesWithoutClaimingCompleteness() =
         runBlocking {
             val sent = mutableListOf<String>()
@@ -63,7 +99,7 @@ class PiSessionClientTest {
                 )
             assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
             yield()
-            val run = client.currentRun.value as ChatRun.Settled
+            val run = client.runs.value[session.key] as ChatRun.Settled
             assertEquals("hello world", run.text.value)
             assertEquals(TextCompleteness.Unknown, run.completeness)
             assertTrue(sent.single().contains("\"leafId\":\"leaf\""))
@@ -83,13 +119,13 @@ class PiSessionClientTest {
 """
                 val client = client(sent, if (recover) listOf("", status("first"), second) else listOf(first, second))
                 assertEquals(if (recover) SendOutcome.Unknown else SendOutcome.Accepted, client.send(session, request, "first"))
-                if (recover) client.reconnect() else yield()
-                assertEquals("first", (client.currentRun.value as ChatRun.Settled).text.value)
+                if (recover) client.reconnect(session) else yield()
+                assertEquals("first", (client.runs.value[session.key] as ChatRun.Settled).text.value)
                 val advanced = session.copy(leaf = BranchLeafId("advanced"))
                 assertEquals(SendOutcome.Stale, client.send(session, RequestId("stale"), "stale"))
                 assertEquals(SendOutcome.Accepted, client.send(advanced, RequestId("r2"), "second"))
                 yield()
-                assertEquals("second", (client.currentRun.value as ChatRun.Settled).text.value)
+                assertEquals("second", (client.runs.value[session.key] as ChatRun.Settled).text.value)
                 val prompts = sent.filter { it.contains("\"op\":\"prompt-v4\"") }
                 assertEquals(2, prompts.size)
                 val firstToken = tokenField.find(prompts[0])!!.groupValues[1]
@@ -106,13 +142,18 @@ class PiSessionClientTest {
             val sent = mutableListOf<String>()
             val client = client(sent, listOf("", status("answer")))
             assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
-            client.reconnect()
-            assertEquals("answer", (client.currentRun.value as ChatRun.Settled).text.value)
+            client.reconnect(session.copy(process = session.process.copy(startTicks = "101")))
+            client.reconnect(session.copy(session = PiSessionId("replacement")))
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
+            assertEquals(1, sent.size)
+
+            client.reconnect(session)
+            assertEquals("answer", (client.runs.value[session.key] as ChatRun.Settled).text.value)
             assertEquals(2, sent.size)
             assertTrue(sent[0].contains("\"op\":\"prompt-v4\""))
             val token = tokenField.find(sent[0])!!.groupValues[1]
             assertEquals("""{"op":"status","version":4,"requestId":"r1","token":"$token"}""" + "\n", sent[1])
-            client.reconnect()
+            client.reconnect(session)
             assertEquals(2, sent.size)
         }
 
@@ -152,10 +193,10 @@ class PiSessionClientTest {
                 val sent = mutableListOf<String>()
                 val client = client(sent, listOf("", response))
                 assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
-                val interrupted = client.currentRun.value
-                client.reconnect()
+                val interrupted = client.runs.value[session.key]
+                client.reconnect(session)
                 assertTrue(fault, interrupted is ChatRun.Interrupted)
-                assertEquals(fault, interrupted, client.currentRun.value)
+                assertEquals(fault, interrupted, client.runs.value[session.key])
                 assertTrue(client.send(session, request, "prompt") is SendOutcome.Rejected)
                 assertEquals(2, sent.size)
                 assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
@@ -176,7 +217,7 @@ class PiSessionClientTest {
                 )
             assertTrue(client.send(session, request, "x".repeat(65_536)) is SendOutcome.Rejected)
             assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
-            assertTrue(client.currentRun.value is ChatRun.Interrupted)
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
         }
 
     @Test
@@ -186,7 +227,7 @@ class PiSessionClientTest {
                 val sent = mutableListOf<String>()
                 val client = client(sent, listOf(response))
                 assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
-                assertTrue(client.currentRun.value is ChatRun.Interrupted)
+                assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
                 assertEquals(1, sent.size)
             }
         }
@@ -208,11 +249,11 @@ class PiSessionClientTest {
                 )
             assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
             yield()
-            assertEquals("partial", (client.currentRun.value as ChatRun.Interrupted).text.value)
-            client.reconnect()
-            assertEquals("partial", (client.currentRun.value as ChatRun.Interrupted).text.value)
-            client.reconnect()
-            assertEquals("partial complete", (client.currentRun.value as ChatRun.Settled).text.value)
+            assertEquals("partial", (client.runs.value[session.key] as ChatRun.Interrupted).text.value)
+            client.reconnect(session)
+            assertEquals("partial", (client.runs.value[session.key] as ChatRun.Interrupted).text.value)
+            client.reconnect(session)
+            assertEquals("partial complete", (client.runs.value[session.key] as ChatRun.Settled).text.value)
             assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
         }
 
@@ -222,10 +263,10 @@ class PiSessionClientTest {
             val sent = mutableListOf<String>()
             val client = client(sent, listOf("", status("", phase = "accepted"), ""))
             assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
-            client.reconnect()
-            assertTrue(client.currentRun.value is ChatRun.Interrupted)
-            client.reconnect()
-            assertTrue(client.currentRun.value is ChatRun.Interrupted)
+            client.reconnect(session)
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
+            client.reconnect(session)
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
             assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
         }
 
@@ -245,7 +286,7 @@ class PiSessionClientTest {
                     ),
                 )
             assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
-            assertEquals(null, client.currentRun.value)
+            assertEquals(null, client.runs.value[session.key])
             val refreshed = session.copy(leaf = BranchLeafId("advanced"))
             assertEquals(
                 refreshed,
@@ -301,7 +342,7 @@ class PiSessionClientTest {
                 )
             assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
             yield()
-            assertTrue(client.currentRun.value is ChatRun.Interrupted)
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
         }
 
     @Test
@@ -336,7 +377,7 @@ class PiSessionClientTest {
                     }
                 }
             assertEquals(SendOutcome.Unknown, client.send(session, request, "prompt"))
-            val checking = async { client.reconnect() }
+            val checking = async { client.reconnect(session) }
             reading.await()
             owner.cancelAndJoin()
             assertTrue(closed.isCompleted)
@@ -361,9 +402,9 @@ class PiSessionClientTest {
                 }
             val send = async { client.send(session, request, "prompt") }
             opening.await()
-            assertEquals(null, client.currentRun.value)
+            assertEquals(null, client.runs.value[session.key])
             assertEquals(SendOutcome.Rejected("run in progress or unconfirmed"), client.send(session, RequestId("r2"), "other"))
-            client.reconnect()
+            client.reconnect(session)
             assertEquals(1, opens)
             assertTrue(sent.isEmpty())
             release.complete(Unit)
@@ -407,16 +448,16 @@ class PiSessionClientTest {
                 }
             assertEquals(SendOutcome.Accepted, client.send(session, request, "prompt"))
             reading.await()
-            client.reconnect()
+            client.reconnect(session)
             assertEquals(1, opens)
-            assertTrue(client.currentRun.value is ChatRun.Receiving)
+            assertTrue(client.runs.value[session.key] is ChatRun.Receiving)
             assertTrue(!closed)
             disconnect.complete(Unit)
             yield()
-            assertTrue(client.currentRun.value is ChatRun.Interrupted)
-            client.reconnect()
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
+            client.reconnect(session)
             assertTrue(closed)
-            assertEquals("recovered", (client.currentRun.value as ChatRun.Settled).text.value)
+            assertEquals("recovered", (client.runs.value[session.key] as ChatRun.Settled).text.value)
             assertEquals(1, sent.count { it.contains("\"op\":\"prompt-v4\"") })
         }
 
@@ -443,7 +484,7 @@ class PiSessionClientTest {
                     )
                 }
             assertTrue(client.send(session, request, "prompt") is SendOutcome.Rejected)
-            assertEquals(null, client.currentRun.value)
+            assertEquals(null, client.runs.value[session.key])
             assertEquals(SendOutcome.Stale, client.send(session, request, "again"))
         }
 
@@ -457,7 +498,7 @@ class PiSessionClientTest {
                         try {
                             client.send(session, request, "draft")
                         } finally {
-                            assertEquals(null, client.currentRun.value)
+                            assertEquals(null, client.runs.value[session.key])
                         }
                     }
                 }
@@ -480,7 +521,7 @@ class PiSessionClientTest {
                     }
                 }
             assertEquals(SendOutcome.Unknown, client.send(session, request, "draft"))
-            assertTrue(client.currentRun.value is ChatRun.Interrupted)
+            assertTrue(client.runs.value[session.key] is ChatRun.Interrupted)
             assertTrue(client.send(session, RequestId("r2"), "draft") is SendOutcome.Rejected)
             assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
         }
@@ -502,7 +543,7 @@ class PiSessionClientTest {
                     failure
                 }
             assertEquals(HostTrustFailure.Reason.CHANGED, failure.reason)
-            assertEquals(null, client.currentRun.value)
+            assertEquals(null, client.runs.value[session.key])
             val option = client.sessions.value.single()
             assertEquals(session, option.chat)
             assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
@@ -519,23 +560,23 @@ class PiSessionClientTest {
                     ScriptedTransport(sent, if (sent.isEmpty()) "" else status("recovered"))
                 }
             assertEquals(SendOutcome.Unknown, client.send(session, request, "draft"))
-            val unconfirmed = client.currentRun.value
+            val unconfirmed = client.runs.value[session.key]
             assertTrue(unconfirmed is ChatRun.Interrupted)
             blocked = true
             val failure =
                 try {
-                    client.reconnect()
+                    client.reconnect(session)
                     error("expected a trust failure")
                 } catch (failure: HostTrustFailure) {
                     failure
                 }
             assertEquals(HostTrustFailure.Reason.CHANGED, failure.reason)
-            assertEquals(unconfirmed, client.currentRun.value)
+            assertEquals(unconfirmed, client.runs.value[session.key])
             assertTrue(client.send(session, RequestId("r2"), "draft") is SendOutcome.Rejected)
             assertTrue(sent.single().contains("\"op\":\"prompt-v4\""))
             blocked = false
-            client.reconnect()
-            assertEquals("recovered", (client.currentRun.value as ChatRun.Settled).text.value)
+            client.reconnect(session)
+            assertEquals("recovered", (client.runs.value[session.key] as ChatRun.Settled).text.value)
             assertTrue(sent.last().contains("\"op\":\"status\""))
             assertEquals(2, sent.size)
         }

@@ -4,7 +4,6 @@ import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.DraftStatus
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
-import jp.ydog.kelpi.session.ForegroundConnection.Command
 import jp.ydog.kelpi.session.ForegroundConnection.Phase
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustFailure.Reason.CHANGED
@@ -45,6 +44,8 @@ import kotlin.coroutines.CoroutineContext
 import jp.ydog.kelpi.chat.Phase as ChatPhase
 
 class ForegroundConnectionTest {
+    private enum class Command { CORE, BRIDGE }
+
     private val profileId = UUID.randomUUID()
     private val target = TerminalTarget(TerminalId("term"))
     private val identity = """{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}"""
@@ -151,9 +152,9 @@ class ForegroundConnectionTest {
                 )
             assertEquals(CHANGED, trustFailure { client.send(session, request, "prompt") })
             assertEquals(CHANGED, owner.state.value.trustFailure)
-            assertNull(client.currentRun.value)
+            assertNull(client.runs.value[session.key])
             assertEquals(CHANGED, trustFailure { client.send(session, request, "prompt") })
-            assertEquals(CHANGED, trustFailure { client.reconnect() })
+            assertEquals(CHANGED, trustFailure { client.reconnect(session) })
             assertEquals(2, bridgeOpens)
             owner.disconnect()
             assertEquals(CHANGED, owner.state.value.trustFailure)
@@ -202,18 +203,18 @@ class ForegroundConnectionTest {
             val text = " original prompt\n "
             assertEquals(SendOutcome.Unknown, client.send(session, request, text))
             val original = ChatRun.Interrupted(session, request, ChatText(""))
-            assertEquals(original, client.currentRun.value)
+            assertEquals(original, client.runs.value[session.key])
             assertEquals(text, messages.last().field("text"))
 
             bridgeTrusted = false
-            assertEquals(CHANGED, trustFailure { client.reconnect() })
+            assertEquals(CHANGED, trustFailure { client.reconnect(session) })
             val blocked = owner.access.first()
             assertEquals(CHANGED, blocked.summary.trustFailure)
             assertNull(blocked.live)
             assertNull(live.terminal)
             assertFalse(terminal.ownerScope.isActive)
             assertTrue(runCatching { terminal.attach.open(session.terminal, 80u, 24u) }.exceptionOrNull() is CancellationException)
-            assertEquals(original, client.currentRun.value)
+            assertEquals(original, client.runs.value[session.key])
             assertEquals(CHANGED, trustFailure { client.send(session, RequestId("different"), "new prompt") })
             coreTrusted = false
             assertFalse(owner.retryTrust())
@@ -230,11 +231,11 @@ class ForegroundConnectionTest {
             assertTrue(restoredTerminal.ownerScope.isActive)
             assertNull(live.terminal)
             assertNull(owner.state.value.trustFailure)
-            assertEquals(original, client.currentRun.value)
+            assertEquals(original, client.runs.value[session.key])
             assertEquals(listOf("identity", "prompt-v4"), messages.map { it.field("op") })
 
-            client.reconnect()
-            assertEquals(ChatRun.Settled(session, request, ChatText("done"), TextCompleteness.Unknown), client.currentRun.value)
+            client.reconnect(session)
+            assertEquals(ChatRun.Settled(session, request, ChatText("done"), TextCompleteness.Unknown), client.runs.value[session.key])
             assertEquals(listOf("identity", "prompt-v4", "status"), messages.map { it.field("op") })
             assertEquals(messages[1]["token"], messages[2]["token"])
             owner.disconnect()
@@ -423,7 +424,7 @@ class ForegroundConnectionTest {
             disconnect.await()
             assertTrue(cores.single().closed)
             assertEquals(SendOutcome.Unknown, result.await())
-            assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.currentRun.value)
+            assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.runs.value[session.key])
 
             owner.connect()
             owner.ready()
@@ -502,7 +503,7 @@ class ForegroundConnectionTest {
 
             owner.state.first { it.phase == Phase.Failed }
             assertEquals(SendOutcome.Unknown, result.await())
-            assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.currentRun.value)
+            assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.runs.value[session.key])
             assertEquals(1, cores.size)
             assertEquals(listOf("identity", "prompt-v4"), messages)
 
@@ -510,7 +511,7 @@ class ForegroundConnectionTest {
             val fresh = owner.ready()
             assertEquals(2, cores.size)
             assertTrue(checkNotNull(fresh.live.terminal).ownerScope.isActive)
-            assertNull(fresh.client.currentRun.value)
+            assertNull(fresh.client.runs.value[session.key])
             assertEquals(listOf("identity", "prompt-v4", "identity"), messages)
             owner.close()
         }
@@ -560,12 +561,24 @@ class ForegroundConnectionTest {
     ) = ForegroundConnection(
         profileId,
         this,
-        structuredTarget,
         chatDispatcher,
         { DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined) },
+        connectionFactory = { guarded ->
+            CoreConnection(
+                structuredTarget,
+                { guarded(ForegroundConnection.Command.CORE) },
+                { guarded(ForegroundConnection.Command.PiSocket("/test.sock")) },
+            )
+        },
     ) { actualId, command ->
         assertEquals(profileId, actualId)
-        open(command)
+        open(
+            when (command) {
+                ForegroundConnection.Command.CORE -> Command.CORE
+                is ForegroundConnection.Command.PiSocket -> Command.BRIDGE
+                is ForegroundConnection.Command.VerifyPiSocketPath -> error("unexpected socket verification")
+            },
+        )
     }
 
     private suspend fun ForegroundConnection.ready(): Phase.Ready = state.first { it.phase is Phase.Ready }.phase as Phase.Ready

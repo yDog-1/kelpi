@@ -9,7 +9,6 @@ internal class SetupInput internal constructor(
     val username: String,
     hostKey: ByteArray,
     val credential: SshKey,
-    val structuredTerminal: StructuredTerminalAddress?,
 ) {
     private val pin = hostKey.copyOf()
 

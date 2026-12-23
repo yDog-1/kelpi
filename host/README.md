@@ -1,54 +1,34 @@
 # Set up a Kelpi host
 
-Kelpi uses `hc connect` over SSH to connect to Core. You do not need Pi or the relay to list terminals and open them in a build with the [terminal renderer](../docs/evidence/s04-view/README.md#opt-in-to-production-packaging).
+Kelpi connects to Core with `hc connect` over SSH. Structured Pi chat uses a Pi extension and SSH Unix socket forwarding, not the relay. A build with the [optional terminal renderer](../docs/evidence/s04-view/README.md#opt-in-to-production-packaging) can also open Core terminals.
 
-## Connect without the relay
+## Prepare SSH and Core
 
-1. Install `hc` on the host. Make it available on the account's `PATH` for non-interactive SSH commands.
-2. Use a dedicated, unprivileged account and a dedicated public key. Ordinary SSH exec access lets the key holder run commands as the account, not just control Core. Authorize the key for ordinary SSH only if you intend to grant that access. Use public-key authentication and disable password and keyboard-interactive authentication for the account.
-3. Start the Core terminals under that account using its default Core endpoint. `hc connect` resolves the endpoint and can start Core if it is not running. You do not need to set `HC_SOCKET` for the default endpoint.
-4. Verify the server's SSH host key through a trusted channel and pin it in Kelpi. Leave **Core terminal address** blank in a renderer-enabled build if you only need terminals.
+1. Install `hc` on the host and make it available on the account's `PATH` for non-interactive SSH commands.
+2. Use a dedicated, unprivileged account and a new dedicated public key. Authorize the key for ordinary SSH command execution only if you intend to grant that access. The key holder can run commands as the account, not only control Core. Use public-key authentication and disable password and keyboard-interactive authentication for the account.
+3. Allow shell command execution for the new key. Do not apply a forced command in `authorized_keys` or `ForceCommand` in `sshd_config` to this connection. Kelpi runs `hc connect` remotely. For Pi chat, it also runs a socket verification command that uses `sh`, `id`, `getent`, and GNU `stat`.
+4. For structured chat, allow local Unix socket forwarding in OpenSSH with `AllowStreamLocalForwarding local` or `AllowStreamLocalForwarding yes`. Check that the key and any other server restrictions also permit forwarding.
+5. Start the Core terminals under that account using its default Core endpoint. `hc connect` resolves the endpoint and can start Core if it is not running. You do not need to set `HC_SOCKET` for the default endpoint.
+6. Verify the server's SSH host key through a trusted channel and pin it in Kelpi.
 
-## Keep an existing restricted key
+Do not remove restrictions from an existing key or change an existing forced-command account silently. In particular, a key restricted to `kelpi-relay` is not an ordinary SSH key. Use a separate key and, if necessary, a separate account or server policy for the new workflow.
 
-If the key already uses `restrict,command=…` with `kelpi-relay`, update the installed relay before connecting with the new app. Keep the protected `authorized_keys` entry and `relay.json` unchanged. The updated relay accepts `hc connect` but still forwards only to the Core socket in `relay.json`. It does not run `hc`, search for sockets, or grant new SSH permissions. Do not remove the forced command to make the new app work.
+## Set up structured Pi chat
 
-## Set up structured Pi chat with the relay
+1. Copy the [Kelpi Pi extension](pi/kelpi-bridge.ts) from the same revision as your app into the `extensions/` directory under your Pi agent directory. Restart Pi to load it.
+2. Start Pi under the SSH account in a Core terminal on the same Linux machine as Core. Pi can be the terminal's process or its foreground process-group leader. Keep Pi running in the foreground when Kelpi connects.
+3. Connect Kelpi to the host and select the live Pi terminal. If structured chat is unavailable, use the terminal instead.
 
-Structured chat still needs the relay and one explicitly configured Pi terminal. Relay-free chat depends on [Unix socket forwarding in herdr-kt](https://github.com/yDog-1/herdr-kt/issues/212). An ordinary SSH account does not route `kelpi-s05-pi` to the relay by itself. Use the same restricted key for both commands with the setup below.
+The extension creates `.kelpi-pi/<pid>.sock` under the home directory in the SSH account's system user record. It does not use `$HOME` or `XDG_RUNTIME_DIR`. Kelpi verifies the path through pinned SSH before opening the socket. The home directory must belong to the account. Each parent directory must belong to the account or root and must not be writable by other users. Symlinks are not supported. The account must own the `.kelpi-pi` directory and socket, with modes `0700` and `0600` respectively. If verification fails, Core stays available without chat.
 
-The relay runs on demand under OpenSSH. It connects to an existing herdr-core Unix socket and one explicitly configured Pi. It does not start Core or Pi, scan for sessions, or listen on a network port. Other live terminals remain accessible through Core. See the [host relay check](../docs/evidence/r01/README.md) for the tested versions and coverage.
+This path requires Linux. Core and Pi must report PIDs in the same host PID namespace. SSH access to the account and its sockets grants significant control over the account and Pi session. Protect the private key and remove its public key from `authorized_keys` to revoke new connections.
 
-1. Use a dedicated, unprivileged Linux account for the one-host setup. A key authorized below grants the Core protocol's full control over that Core instance, including terminal input and command execution as the account. The forced command is not a read-only or restricted-shell security boundary.
-2. Under that account, create a private directory with mode `0700` for the Core socket. Set `HC_SOCKET` to an absolute path in that directory **before** starting the dedicated Core instance. Use the same explicit path for local Core clients. The relay does not read `HC_SOCKET` or look for a default socket.
-3. For structured chat, create a separate mode `0700` working directory. Launch Pi directly as the Core terminal's program from that directory, with the [opt-in bridge extension](../docs/evidence/s02/bridge.ts) installed in Pi's agent directory under `extensions/`. Load the extension at startup. It creates `bridge.sock` in Pi's working directory. Do not wrap Pi in a shell that remains the terminal's PID. Record the live terminal's exact `address` from Core, for example `t2`. If the terminal is recreated under another address, update the configuration and reconnect.
-4. Install `kelpi-relay` in a trusted location on the host. Create the JSON config in an account-owned directory, owned by the account and readable only by it (mode `0600`). Use absolute socket paths, not symlinks. Each socket's parent must be account-owned and have no group or other permissions.
+Kelpi does not replay input after a disconnect. If a prompt's outcome is unknown, use **Reconnect** in the original chat to check the run. Only that Pi session is blocked while the run is unconfirmed. If the original process is gone, Kelpi cannot confirm the outcome through its replacement. You can still send prompts to other sessions.
 
-```json
-{
-  "core_socket": "/home/kelpi/run/core.sock",
-  "pi": {
-    "terminal": "t2",
-    "socket": "/home/kelpi/pi-work/bridge.sock"
-  }
-}
-```
+## Verify the extension locally
 
-Omit `pi` entirely for a terminal-only host. If the configured terminal is no longer live, the bridge is missing, or their process identities do not match, the Pi command fails closed. The Core command remains available.
+From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mjs` with Node.js 22.18 or later and Pi 1.10.0 on `PATH`. The test uses a loopback model server and does not contact a model provider or an SSH host.
 
-5. Authorize a dedicated public key with a fixed command. Replace the paths with absolute paths to trusted installed files and the system Python 3 interpreter. Replace the placeholder with the complete public-key line copied from Kelpi, including its `ssh-rsa` key type. Do not configure shell interpolation of environment variables or `SSH_ORIGINAL_COMMAND`.
+## Historical relay and replay files
 
-```text
-restrict,command="/usr/bin/python3 -I /home/kelpi/bin/kelpi-relay /home/kelpi/.config/kelpi/relay.json" <complete-public-key-line-from-Kelpi>
-```
-
-   Use SSH public-key authentication, disable password and keyboard-interactive authentication for the account, and pin the server host key in the client before connecting. Disable SSH user-controlled environment settings for the account. Remove the authorized key to disable new relay connections.
-
-### Legacy relay client contract
-
-The relay accepts the exact commands `hc connect`, `kelpi-s05-core`, and `kelpi-s05-pi`. It also accepts the forms in which the SDK single-quotes each word. It rejects additional words and never evaluates the command string as shell text.
-
-- `hc connect` and the historical `kelpi-s05-core` carry the Core protocol, including framed channels, over SSH stdio. Use `terminal.list` to list terminals. Before offering chat for the configured address, use `terminal.get` on the authenticated Core channel and require `state == "live"` and `pid` equal to the verified bridge identity's PID. On no match or no bridge, offer the terminal without chat.
-- `kelpi-s05-pi` carries one bounded bridge JSONL request per invocation. The relay independently checks the configured Core terminal and Pi socket peer before returning an identity or forwarding a prompt or status request. The bridge checks PID, process start ticks, Pi session ID, and branch leaf before a write, and binds settlement to the submitted request and token. The relay does not retry writes. After an unconfirmed send, check the original run's status instead of resending.
-
-The development replay still uses `kelpi-s05-core` for Core. The ordinary app uses `hc connect`.
+The [archived relay](../docs/evidence/r01/kelpi-relay) and the other files under `docs/evidence/` describe or exercise earlier relay and replay workflows. They are distinct from the production Pi extension and direct-streamlocal workflow above. Historical test records apply only to the builds and setups they identify. See the [v0.1.0 compatibility notes](../docs/compatibility.md) for the earlier tested relay setup.

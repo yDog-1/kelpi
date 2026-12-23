@@ -19,7 +19,7 @@ from threading import Event, Thread
 import uuid
 
 HERE = Path(__file__).resolve().parent
-RELAY = HERE.parents[2] / "host/kelpi-relay"
+RELAY = HERE / "kelpi-relay"
 sys.path.insert(0, str(HERE.parent / "s05"))
 import host
 from fixture import DATA, Peer, read_frame
