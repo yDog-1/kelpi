@@ -3,14 +3,14 @@ package jp.ydog.kelpi.setup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import jp.ydog.herdr.kt.transport.ssh.SshHostKey
-import jp.ydog.kelpi.hoststorage.StructuredTerminalAddress
+import jp.ydog.kelpi.host.SetupInput
+import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.keys.SshKey
 
 private data class HostIdentity(
     val address: String,
     val port: Int,
-    val key: SshHostKey,
+    val key: SetupHostKey,
 )
 
 internal class SetupDraft(
@@ -18,7 +18,7 @@ internal class SetupDraft(
 ) {
     private var addressText by mutableStateOf("")
     private var portText by mutableStateOf("22")
-    private var pin by mutableStateOf<Pair<String, SshHostKey?>>("" to null)
+    private var pin by mutableStateOf<Pair<String, SetupHostKey?>>("" to null)
     private var verifiedHost by mutableStateOf<HostIdentity?>(null)
 
     var host: String
@@ -48,9 +48,9 @@ internal class SetupDraft(
             verifiedHost = if (value) currentHost() else null
         }
 
-    fun hostKeyPreview(): SshHostKey? = pin.second
+    fun hostKeyPreview(): SetupHostKey? = pin.second
 
-    fun validate(): SetupValidation = SetupInput.validate(this, hasTerminalRenderer)
+    fun validate(): SetupValidation = validateSetup(this, hasTerminalRenderer)
 
     fun consume(): SetupInput? {
         val input = (validate() as? SetupValidation.Valid)?.value ?: return null
@@ -86,38 +86,29 @@ internal sealed interface SetupValidation {
     ) : SetupValidation
 }
 
-internal class SetupInput private constructor(
-    val host: String,
-    val port: Int,
-    val username: String,
-    val hostKey: SshHostKey,
-    val credential: SshKey,
-    val structuredTerminal: StructuredTerminalAddress?,
-) {
-    companion object {
-        fun validate(
-            draft: SetupDraft,
-            hasTerminalRenderer: Boolean,
-        ): SetupValidation {
-            val errors = mutableSetOf<SetupField>()
-            val host = draft.parseHost()
-            val username = draft.username.trim()
-            val port = draft.parsePort()
-            val pin = draft.hostKeyPreview()
-            val credential = draft.credential
-            val terminalText = draft.structuredTerminal.trim()
-            val terminal = if (terminalText.isEmpty()) null else runCatching { StructuredTerminalAddress(terminalText) }.getOrNull()
-            if (terminal == null && (!hasTerminalRenderer || terminalText.isNotEmpty())) errors += SetupField.StructuredTerminal
-            if (host == null) errors += SetupField.Host
-            if (port == null) errors += SetupField.Port
-            if (username.length !in 1..1024 || username.any { it.isWhitespace() || it.isISOControl() || it in "@:" }) {
-                errors += SetupField.Username
-            }
-            if (pin == null) errors += SetupField.HostKey
-            if (credential == null) errors += SetupField.Credential
-            if (!draft.confirmed) errors += SetupField.Confirmation
-            if (errors.isNotEmpty()) return SetupValidation.Invalid(errors)
-            return SetupValidation.Valid(SetupInput(host!!, port!!, username, pin!!, credential!!, terminal))
-        }
+private fun validateSetup(
+    draft: SetupDraft,
+    hasTerminalRenderer: Boolean,
+): SetupValidation {
+    val errors = mutableSetOf<SetupField>()
+    val host = draft.parseHost()
+    val username = draft.username.trim()
+    val port = draft.parsePort()
+    val pin = draft.hostKeyPreview()
+    val credential = draft.credential
+    val terminalText = draft.structuredTerminal.trim()
+    val terminal = if (terminalText.isEmpty()) null else runCatching { StructuredTerminalAddress(terminalText) }.getOrNull()
+    if (terminal == null && (!hasTerminalRenderer || terminalText.isNotEmpty())) errors += SetupField.StructuredTerminal
+    if (host == null) errors += SetupField.Host
+    if (port == null) errors += SetupField.Port
+    if (username.length !in 1..1024 || username.any { it.isWhitespace() || it.isISOControl() || it in "@:" }) {
+        errors += SetupField.Username
     }
+    if (pin == null) errors += SetupField.HostKey
+    if (credential == null) errors += SetupField.Credential
+    if (!draft.confirmed) errors += SetupField.Confirmation
+    if (errors.isNotEmpty()) return SetupValidation.Invalid(errors)
+    return SetupValidation.Valid(
+        SetupInput(host!!, port!!, username, pin!!.blob(), credential!!, terminal),
+    )
 }

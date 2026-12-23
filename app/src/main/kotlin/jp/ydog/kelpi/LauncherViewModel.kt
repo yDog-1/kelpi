@@ -3,9 +3,9 @@ package jp.ydog.kelpi
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.session.ForegroundConnection
-import jp.ydog.kelpi.setup.SetupInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

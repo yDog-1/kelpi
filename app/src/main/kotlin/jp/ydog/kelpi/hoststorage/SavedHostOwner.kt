@@ -2,15 +2,16 @@ package jp.ydog.kelpi.hoststorage
 
 import android.content.Context
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.kelpi.host.HostRemoval
+import jp.ydog.kelpi.host.SetupInput
+import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.persistence.AppDraftOwners
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.HostProfileId
-import jp.ydog.kelpi.persistence.HostRemoval
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
-import jp.ydog.kelpi.setup.SetupInput
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +28,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+internal fun HostProfileStore.removalRecords() =
+    HostRemoval.Records(::pendingRemovalIds, ::beginRemoval, ::hasRemovalIntent, ::finishRemoval)
 
 internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnection.Command) -> ByteStreamTransport =
     { id, command ->
@@ -85,7 +89,13 @@ internal class SavedHostOwner(
 
     private val gate = Mutex()
     private var slot: Slot = Slot.Unloaded
-    private val removal = HostRemoval(profiles, drafts, ::stopAndJoinConsumers, dispatcher)
+    private val removal =
+        HostRemoval(
+            profiles.removalRecords(),
+            { id -> drafts.removeHost(HostProfileId(id.toString())) },
+            ::stopAndJoinConsumers,
+            dispatcher,
+        )
 
     /** Discover and finish pending removals before publishing the slot. Never opens a connection. */
     suspend fun load(): UUID? {
@@ -146,7 +156,7 @@ internal class SavedHostOwner(
                         input.host,
                         input.port,
                         input.username,
-                        input.hostKey.blob(),
+                        input.hostKeyBlob(),
                         pem,
                         structuredTerminal = input.structuredTerminal,
                     )

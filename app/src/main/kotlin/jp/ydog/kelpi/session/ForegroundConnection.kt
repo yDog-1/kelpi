@@ -87,26 +87,33 @@ internal class ForegroundConnection(
 
     /** Run renderer jobs in [ownerScope]. Revocation cancels them before a new lease is issued. */
     data class TerminalAccess(
-        val core: HerdrSession,
+        val attach: TerminalAttach,
         val ownerScope: CoroutineScope,
     )
 
     inner class Live(
         val chat: ChatController,
-        core: HerdrSession,
+        private val core: HerdrSession,
         connectionScope: CoroutineScope,
     ) {
         private val terminalJob = SupervisorJob(connectionScope.coroutineContext[Job])
-        private val lease = TerminalAccess(core, CoroutineScope(connectionScope.coroutineContext + terminalJob))
+        private val terminalScope = CoroutineScope(connectionScope.coroutineContext + terminalJob)
+        private val sdkAttach = sdkTerminalAttach(core)
+        private val lease =
+            TerminalAccess(
+                TerminalAttach { target, cols, rows ->
+                    terminalJob.ensureActive()
+                    sdkAttach.open(target, cols, rows)
+                },
+                terminalScope,
+            )
 
         val terminal: TerminalAccess?
             get() {
                 val current = state.value
                 val ready = current.phase as? Phase.Ready
-                return lease.takeIf { ready?.live === this && current.trustFailure == null && !it.core.isClosed && terminalJob.isActive }
+                return lease.takeIf { ready?.live === this && current.trustFailure == null && !core.isClosed && terminalJob.isActive }
             }
-
-        val core: HerdrSession? get() = terminal?.core
 
         internal fun revokeTerminal() = terminalJob.cancel()
 
@@ -129,7 +136,7 @@ internal class ForegroundConnection(
                         Phase.Failed -> Status.FAILED
                         Phase.Closed -> Status.CLOSED
                     }
-                val live = (current.phase as? Phase.Ready)?.live?.takeIf { it.core != null }
+                val live = (current.phase as? Phase.Ready)?.live?.takeIf { it.terminal != null }
                 Access(Summary(status, current.trustFailure), live)
             }.distinctUntilChanged()
     val summary = access.map { it.summary }.distinctUntilChanged()

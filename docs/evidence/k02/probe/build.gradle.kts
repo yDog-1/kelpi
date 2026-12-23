@@ -19,9 +19,18 @@ android {
     }
 
     sourceSets.named("main") {
-        kotlin.srcDir("../../../../app/src/main/kotlin/jp/ydog/kelpi/hoststorage")
+        kotlin.directories.add(layout.buildDirectory.dir("generated/host-profile").get().asFile.path)
     }
 }
+
+val syncHostProfileSources = tasks.register<Sync>("syncHostProfileSources") {
+    val sourceRoot = "../../../../app/src/main/kotlin/jp/ydog/kelpi"
+    from("$sourceRoot/host/StructuredTerminalAddress.kt")
+    from("$sourceRoot/hoststorage/HostProfileStore.kt")
+    into(layout.buildDirectory.dir("generated/host-profile"))
+}
+
+tasks.named("preBuild") { dependsOn(syncHostProfileSources) }
 
 kotlin {
     jvmToolchain(17)

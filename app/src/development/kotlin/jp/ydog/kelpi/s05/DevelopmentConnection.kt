@@ -36,8 +36,10 @@ import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.persistence.draftIoDispatcher
 import jp.ydog.kelpi.session.CoreConnection
 import jp.ydog.kelpi.session.SessionClient
+import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
+import jp.ydog.kelpi.session.sdkTerminalAttach
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
@@ -73,7 +75,7 @@ fun DevelopmentConnection(
             host.withCore { core ->
                 coroutineScope {
                     val client = checkNotNull(withTimeoutOrNull(15_000) { host.sessions(core, this@coroutineScope) })
-                    connection = Connection.Ready(core, client, this, config.draftProfileId, host.trust)
+                    connection = Connection.Ready(sdkTerminalAttach(core), client, this, config.draftProfileId, host.trust)
                     awaitCancellation()
                 }
             }
@@ -123,7 +125,7 @@ fun DevelopmentConnection(
                     }
                 if (current.draftProfileId == null) Text(stringResource(R.string.draft_memory_only))
                 Text(label)
-                OrdinaryConnectedScreen(current.core, chat, current.scope)
+                OrdinaryConnectedScreen(current.attach, chat, current.scope)
             }
         }
     }
@@ -141,7 +143,7 @@ private sealed interface Connection {
     ) : Connection
 
     data class Ready(
-        val core: HerdrSession,
+        val attach: TerminalAttach,
         val client: SessionClient,
         val scope: CoroutineScope,
         val draftProfileId: HostProfileId?,

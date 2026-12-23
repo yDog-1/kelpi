@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.hoststorage
 
+import jp.ydog.kelpi.host.StructuredTerminalAddress
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

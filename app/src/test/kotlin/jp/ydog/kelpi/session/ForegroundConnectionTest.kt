@@ -211,6 +211,7 @@ class ForegroundConnectionTest {
             assertNull(blocked.live)
             assertNull(live.terminal)
             assertFalse(terminal.ownerScope.isActive)
+            assertTrue(runCatching { terminal.attach.open(session.terminal, 80u, 24u) }.exceptionOrNull() is CancellationException)
             assertEquals(original, client.currentRun.value)
             assertEquals(CHANGED, trustFailure { client.send(session, RequestId("different"), "new prompt") })
             coreTrusted = false
@@ -225,7 +226,6 @@ class ForegroundConnectionTest {
             val restored = checkNotNull(owner.access.first().live)
             assertSame(live.chat, restored.chat)
             val restoredTerminal = checkNotNull(restored.terminal)
-            assertSame(terminal.core, restoredTerminal.core)
             assertTrue(restoredTerminal.ownerScope.isActive)
             assertNull(live.terminal)
             assertNull(owner.state.value.trustFailure)
@@ -296,7 +296,7 @@ class ForegroundConnectionTest {
                 assertTrue(owner.retryTrust())
                 val restored = owner.ready().live
                 assertSame(chat, restored.chat)
-                assertSame(terminal.core, restored.terminal?.core)
+                assertTrue(checkNotNull(restored.terminal).ownerScope.isActive)
                 assertTrue(probe.closed)
                 assertEquals(retryOpens, opened)
                 assertEquals(listOf("identity"), operations)

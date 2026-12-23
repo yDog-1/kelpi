@@ -1,6 +1,5 @@
 package jp.ydog.kelpi.session
 
-import jp.ydog.herdr.kt.session.ChannelEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -13,16 +12,18 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class TerminalAttachmentTest {
+    private val target = TerminalTarget(TerminalId("existing"))
+
     @Test
     fun remoteEventsStayOrderedAndInputKindsStayDistinct() =
         runBlocking {
             val stream = FakeStream()
             val engine = RecordingEngine()
-            val attachment = TerminalAttachment(stream, engine)
-            stream.events.send(ChannelEvent.Data("before".encodeToByteArray()))
-            stream.events.send(ChannelEvent.Resize(80u, 24u))
-            stream.events.send(ChannelEvent.Data("after".encodeToByteArray()))
-            stream.events.send(ChannelEvent.Closed(null))
+            val attachment = TerminalAttachmentOwner(engine) { _, _, _ -> stream }.attach(target, 80u, 24u)
+            stream.events.send(TerminalEvent.Data("before".encodeToByteArray()))
+            stream.events.send(TerminalEvent.Resize(80u, 24u))
+            stream.events.send(TerminalEvent.Data("after".encodeToByteArray()))
+            stream.events.send(TerminalEvent.Closed)
             attachment.write("key".encodeToByteArray())
             attachment.automaticInput("reply".encodeToByteArray())
             attachment.viewportResize(100u, 30u)
@@ -37,13 +38,13 @@ class TerminalAttachmentTest {
     fun oldCallbacksCannotWriteToANewAttachment() =
         runBlocking {
             val oldStream = FakeStream()
-            val old = TerminalAttachment(oldStream, RecordingEngine())
+            val old = TerminalAttachmentOwner(RecordingEngine()) { _, _, _ -> oldStream }.attach(target, 80u, 24u)
             val reader = launch { old.receive() }
             yield()
             old.close()
             reader.join()
             val newStream = FakeStream()
-            val fresh = TerminalAttachment(newStream, RecordingEngine())
+            val fresh = TerminalAttachmentOwner(RecordingEngine()) { _, _, _ -> newStream }.attach(target, 80u, 24u)
             old.write("stale".encodeToByteArray())
             old.automaticInput("stale".encodeToByteArray())
             old.viewportResize(1u, 1u)
@@ -93,7 +94,7 @@ class TerminalAttachmentTest {
     fun receiveFailureClosesAndInvalidatesCallbacks() =
         runBlocking {
             val stream = FakeStream()
-            val attachment = TerminalAttachment(stream, RecordingEngine())
+            val attachment = TerminalAttachmentOwner(RecordingEngine()) { _, _, _ -> stream }.attach(target, 80u, 24u)
             val failure = IllegalStateException("receive failed")
             stream.events.close(failure)
             try {
@@ -119,7 +120,7 @@ class TerminalAttachmentTest {
                 closeStarted.complete(Unit)
                 allowClose.await()
             }
-            val attachment = TerminalAttachment(stream, RecordingEngine())
+            val attachment = TerminalAttachmentOwner(RecordingEngine()) { _, _, _ -> stream }.attach(target, 80u, 24u)
             val reader = launch { attachment.receive() }
             yield()
             reader.cancel()
@@ -142,7 +143,7 @@ class TerminalAttachmentTest {
                 started.complete(Unit)
                 release.await()
             }
-            val attachment = TerminalAttachment(stream, RecordingEngine())
+            val attachment = TerminalAttachmentOwner(RecordingEngine()) { _, _, _ -> stream }.attach(target, 80u, 24u)
             val closer = launch { attachment.close() }
             started.await()
             closer.cancel()
@@ -169,11 +170,11 @@ class TerminalAttachmentTest {
     }
 
     private class FakeStream : TerminalStream {
-        val events = Channel<ChannelEvent>(Channel.UNLIMITED)
+        val events = Channel<TerminalEvent>(Channel.UNLIMITED)
         val sent = mutableListOf<String>()
         var onClose: suspend () -> Unit = {}
 
-        override suspend fun receive(): ChannelEvent = events.receive()
+        override suspend fun receive(): TerminalEvent = events.receive()
 
         override suspend fun write(bytes: ByteArray) {
             sent += "human:${bytes.decodeToString()}"
@@ -193,7 +194,7 @@ class TerminalAttachmentTest {
         override suspend fun close() {
             sent += "close"
             onClose()
-            events.trySend(ChannelEvent.Closed(null))
+            events.trySend(TerminalEvent.Closed)
         }
     }
 }

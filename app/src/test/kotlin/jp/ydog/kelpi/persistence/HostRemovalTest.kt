@@ -1,10 +1,14 @@
 package jp.ydog.kelpi.persistence
 
+import jp.ydog.kelpi.host.HostRemoval
 import jp.ydog.kelpi.hoststorage.HostProfile
 import jp.ydog.kelpi.hoststorage.HostProfileStore
+import jp.ydog.kelpi.hoststorage.removalRecords
 import jp.ydog.kelpi.session.PiSessionId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -86,6 +90,44 @@ class HostRemovalTest {
             removal(this, stop = { error("missing profile must not trigger removal") }).removeConfirmed(id)
             assertEquals("keep me", draft(other).toFile().readText())
             assertArrayEquals(profile.privateKey(), store().load(other)?.privateKey())
+        }
+
+    @Test
+    fun `overlapping requests for one host complete cleanup only once`() =
+        runBlocking {
+            store().save(id, profile)
+            draft(id).toFile().writeText("remove me")
+            val joinStarted = CompletableDeferred<Unit>()
+            val releaseJoin = CompletableDeferred<Unit>()
+            var joins = 0
+            val removal =
+                removal(
+                    this,
+                    dispatcher = Dispatchers.Unconfined,
+                    stop = {
+                        joins++
+                        joinStarted.complete(Unit)
+                        releaseJoin.await()
+                    },
+                )
+
+            val first = async { removal.removeConfirmed(id) }
+            try {
+                withTimeout(5_000) { joinStarted.await() }
+                val second = async(start = CoroutineStart.UNDISPATCHED) { removal.resume(id) }
+                releaseJoin.complete(Unit)
+                withTimeout(5_000) {
+                    first.await()
+                    second.await()
+                }
+            } finally {
+                releaseJoin.complete(Unit)
+            }
+
+            assertEquals(1, joins)
+            assertFalse(Files.exists(draft(id)))
+            assertNull(store().load(id))
+            assertEquals(emptyList<UUID>(), removal.pendingIds())
         }
 
     @Test
@@ -180,6 +222,7 @@ class HostRemovalTest {
         profiles: HostProfileStore = store(),
         stop: suspend (UUID) -> Unit = {},
         afterPurge: () -> Unit = {},
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): HostRemoval {
         val owners =
             DraftOwners(scope, Dispatchers.IO) { host ->
@@ -190,6 +233,6 @@ class HostRemovalTest {
                     }
                 }
             }
-        return HostRemoval(profiles, owners, stop)
+        return HostRemoval(profiles.removalRecords(), { id -> owners.removeHost(HostProfileId(id.toString())) }, stop, dispatcher)
     }
 }

@@ -1,6 +1,5 @@
-package jp.ydog.kelpi.persistence
+package jp.ydog.kelpi.host
 
-import jp.ydog.kelpi.hoststorage.HostProfileStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -16,28 +15,35 @@ import java.util.UUID
  * and is not secure erasure of Android storage.
  */
 internal class HostRemoval(
-    private val profiles: HostProfileStore,
-    private val drafts: DraftOwners,
+    private val records: Records,
+    private val purgeDrafts: suspend (UUID) -> Unit,
     private val stopAndJoinConsumers: suspend (UUID) -> Unit,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    class Records(
+        val pendingIds: () -> List<UUID>,
+        val begin: (UUID) -> Boolean,
+        val hasIntent: (UUID) -> Boolean,
+        val finish: (UUID) -> Unit,
+    )
+
     private val mutex = Mutex()
 
-    suspend fun pendingIds(): List<UUID> = withContext(dispatcher) { profiles.pendingRemovalIds() }
+    suspend fun pendingIds(): List<UUID> = withContext(dispatcher) { records.pendingIds() }
 
     suspend fun removeConfirmed(id: UUID) =
         mutex.withLock {
-            if (withContext(dispatcher) { profiles.beginRemoval(id) }) cleanUp(id)
+            if (withContext(dispatcher) { records.begin(id) }) cleanUp(id)
         }
 
     suspend fun resume(id: UUID) =
         mutex.withLock {
-            if (withContext(dispatcher) { profiles.hasRemovalIntent(id) }) cleanUp(id)
+            if (withContext(dispatcher) { records.hasIntent(id) }) cleanUp(id)
         }
 
     private suspend fun cleanUp(id: UUID) {
         stopAndJoinConsumers(id)
-        drafts.removeHost(HostProfileId(id.toString()))
-        withContext(dispatcher) { profiles.finishRemoval(id) }
+        purgeDrafts(id)
+        withContext(dispatcher) { records.finish(id) }
     }
 }

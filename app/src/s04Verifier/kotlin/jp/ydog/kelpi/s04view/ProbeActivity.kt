@@ -30,8 +30,10 @@ import jp.ydog.herdr.kt.transport.ssh.SshExecConfig
 import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
+import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
+import jp.ydog.kelpi.session.sdkTerminalAttach
 import jp.ydog.kelpi.terminal.Grid
 import jp.ydog.kelpi.terminal.PaneAttachment
 import jp.ydog.kelpi.terminal.TerminalPane
@@ -47,7 +49,7 @@ class ProbeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                var session by remember { mutableStateOf<HerdrSession?>(null) }
+                var session by remember { mutableStateOf<TerminalAttach?>(null) }
                 var target by remember { mutableStateOf<TerminalTarget?>(null) }
                 var problem by remember { mutableStateOf<String?>(null) }
                 var attached by remember { mutableStateOf(false) }
@@ -76,7 +78,7 @@ class ProbeActivity : ComponentActivity() {
                         try {
                             val connected = HerdrSession.connect(transport, framed = true)
                             try {
-                                session = connected
+                                session = sdkTerminalAttach(connected)
                                 awaitCancellation()
                             } finally {
                                 withContext(NonCancellable) { connected.close() }

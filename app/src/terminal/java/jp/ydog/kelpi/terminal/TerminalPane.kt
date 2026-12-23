@@ -19,7 +19,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
-import jp.ydog.herdr.kt.session.HerdrSession
+import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalAttachmentOwner
 import jp.ydog.kelpi.session.TerminalEngine
 import jp.ydog.kelpi.session.TerminalTarget
@@ -42,7 +42,7 @@ private val fontSize = 14.sp
 
 @Composable
 internal fun TerminalPane(
-    session: HerdrSession,
+    attach: TerminalAttach,
     target: TerminalTarget,
     modifier: Modifier = Modifier,
     showKeyboard: Boolean = false,
@@ -71,7 +71,7 @@ internal fun TerminalPane(
 
     Box(modifier.onSizeChanged { pixels = it }) {
         val initial = viewport() ?: return@Box
-        val pane = remember(session, target) { PaneAttachment(initial) }
+        val pane = remember(attach, target) { PaneAttachment(initial) }
         DisposableEffect(pane) {
             onDispose { pane.dispose() }
         }
@@ -80,9 +80,9 @@ internal fun TerminalPane(
         }
         LaunchedEffect(pane, ownerScope) {
             if (ownerScope == null) {
-                pane.receive(session, target)
+                pane.receive(attach, target)
             } else {
-                val job = ownerScope.launch { pane.receive(session, target) }
+                val job = ownerScope.launch { pane.receive(attach, target) }
                 try {
                     job.join()
                 } finally {
@@ -124,10 +124,10 @@ internal class PaneAttachment(
     val emulator = createRenderer(initial, input)
 
     suspend fun receive(
-        session: HerdrSession,
+        attach: TerminalAttach,
         target: TerminalTarget,
     ) = withContext(Dispatchers.Main.immediate) {
-        val owner = TerminalAttachmentOwner(session, this@PaneAttachment)
+        val owner = TerminalAttachmentOwner(this@PaneAttachment, attach)
         try {
             val attachment = owner.attach(target, initial.columns, initial.rows)
             coroutineScope {

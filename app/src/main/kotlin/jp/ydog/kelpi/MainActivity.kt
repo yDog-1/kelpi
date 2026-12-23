@@ -172,7 +172,7 @@ private fun LauncherScreen(model: LauncherViewModel) {
                         ) { Text("Remove host") }
                     }
                     if (live != null && terminal != null && controls.showConnected) {
-                        OrdinaryConnectedScreen(terminal.core, live.chat, terminal.ownerScope)
+                        OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope)
                     }
                 }
             }
