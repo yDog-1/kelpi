@@ -31,4 +31,4 @@ From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mj
 
 ## Historical relay and replay files
 
-`host/kelpi-relay` and the files under `docs/evidence/` describe or exercise earlier relay and replay workflows. They are distinct from the production Pi extension and direct-streamlocal workflow above. Historical test records apply only to the builds and setups they identify. See the [v0.1.0 compatibility notes](../docs/compatibility.md) for the earlier tested relay setup.
+The [archived relay](../docs/evidence/r01/kelpi-relay) and the other files under `docs/evidence/` describe or exercise earlier relay and replay workflows. They are distinct from the production Pi extension and direct-streamlocal workflow above. Historical test records apply only to the builds and setups they identify. See the [v0.1.0 compatibility notes](../docs/compatibility.md) for the earlier tested relay setup.

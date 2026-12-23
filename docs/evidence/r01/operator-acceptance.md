@@ -1,6 +1,6 @@
 # R01 operator acceptance recipe
 
-Status: **pending**. This is a procedure, not a record of a passed run. [PR #69](https://github.com/yDog-1/kelpi/pull/69) reports an earlier ordinary-launcher walkthrough on API 26 and 36. [PR #78](https://github.com/yDog-1/kelpi/pull/78) reports a saved-SSH overlay replay with herdr-kt 0.1.1, not this walkthrough. Do not substitute the S07 SSH dispatcher for the installed R01 relay.
+This historical procedure uses the relay-based launcher. For current builds, follow the [SSH host setup](../../../host/README.md). The full historical walkthrough was not verified. [PR #69](https://github.com/yDog-1/kelpi/pull/69) reports an earlier ordinary-launcher walkthrough on API 26 and 36. [PR #78](https://github.com/yDog-1/kelpi/pull/78) reports a saved-SSH overlay replay with herdr-kt 0.1.1, not this walkthrough. Do not substitute the S07 SSH dispatcher for the installed R01 relay.
 
 The [focused R01/K02 storage verification](../k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification) has a separate lease boundary. It does not replace or change the walkthrough below.
 

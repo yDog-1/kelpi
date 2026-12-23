@@ -1,6 +1,6 @@
 # Run the persistent R01 host fixture
 
-Use a disposable x86-64 Linux host with the [standalone host check's dependencies](README.md#run) and `openssl` on `PATH`. The driver starts that check's Core, two interactive Pi terminals, and key-only OpenSSH server with the installed `host/kelpi-relay`. SSH and the synthetic model listen on loopback only. The driver does not start Android or contact a real provider.
+Use a disposable x86-64 Linux host with the [standalone host check's dependencies](README.md#run) and `openssl` on `PATH`. The driver starts that check's Core, two interactive Pi terminals, and key-only OpenSSH server with the [historical relay](kelpi-relay). SSH and the synthetic model listen on loopback only. The driver does not start Android or contact a real provider.
 
 ## Start a run
 

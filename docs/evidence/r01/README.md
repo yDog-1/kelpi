@@ -1,8 +1,8 @@
 # R01 host relay check
 
-This check covers the [host relay](../../../host/README.md), not the full Android release gate. It runs the installed helper as an OpenSSH forced command with a real Core and Pi, an in-process bridge, and a synthetic model. It does not use an Android device, an existing Core instance, or a real key or model provider.
+This historical check covers the [relay](kelpi-relay), not the current [SSH host setup](../../../host/README.md) or the Android release gate. It runs the installed helper as an OpenSSH forced command with a real Core and Pi, an in-process bridge, and a synthetic model. It does not use an Android device, an existing Core instance, or a real key or model provider.
 
-For a longer operator session, see [Run the persistent R01 host fixture](persistent-host.md). For Core access over ordinary SSH, see [Verify Core without the relay](relay-free-core.md).
+For a longer historical operator session, see [Run the persistent R01 host fixture](persistent-host.md). For the current app, see [Verify Core without the relay](relay-free-core.md) and [Verify Pi chat without the relay](relay-free-pi.md).
 
 ## Run
 
