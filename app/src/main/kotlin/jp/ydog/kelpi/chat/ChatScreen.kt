@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
+import jp.ydog.kelpi.session.ChatUnavailableReason
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
@@ -68,7 +69,16 @@ internal fun ChatScreen(
                 TextButton(onClick = { onTerminal(option.terminal) }) { Text(stringResource(R.string.chat_open_terminal)) }
             }
             if (option.chat == null) {
-                Text(stringResource(if (onTerminal == null) R.string.chat_unavailable else R.string.chat_terminal_only))
+                val message =
+                    when (option.chatUnavailableReason) {
+                        ChatUnavailableReason.CHECKING -> R.string.chat_checking_bridge
+                        ChatUnavailableReason.EXTENSION_OR_FORWARDING -> R.string.chat_bridge_unreachable
+                        ChatUnavailableReason.INVALID_BINDING -> R.string.chat_binding_invalid
+                        ChatUnavailableReason.AMBIGUOUS -> R.string.chat_binding_ambiguous
+                        ChatUnavailableReason.REMOTE_MACHINE -> R.string.chat_remote_machine
+                        null -> if (onTerminal == null) R.string.chat_unavailable else R.string.chat_terminal_only
+                    }
+                Text(stringResource(message))
             } else {
                 if (enableReconnect && state.canReconnect) {
                     Button(

@@ -33,7 +33,7 @@ herdr-core over SSH using herdr-kt.
 
 ## Product priorities
 
-The one-host baseline connects to Core over SSH with `hc connect`. Use a build with the optional terminal renderer to open existing Core terminals without a relay. Structured chat still uses the relay for one configured Pi terminal. See the [host setup guide](host/README.md) and the [v0.1.0 compatibility notes](docs/compatibility.md).
+The one-host baseline connects to Core over SSH with `hc connect`. Structured Pi chat uses a host extension and SSH Unix socket forwarding. Use a build with the optional terminal renderer to open existing Core terminals. See the [host setup guide](host/README.md). The [v0.1.0 compatibility notes](docs/compatibility.md) describe an earlier relay-based build, not verification of the current workflow.
 
 The [next milestone](docs/roadmap.md#4-built-in-core-coverage) prioritizes switching between live Pi chats and exposing built-in herdr-core terminal operations. Herdr App layout interoperability and past Pi conversations are separate work. See the [product direction](docs/direction.md) for the scope and criteria for adding a host service.
 

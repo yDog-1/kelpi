@@ -85,6 +85,8 @@ class PiSessionClient internal constructor(
     private val expected: LiveSession,
     private val scope: CoroutineScope,
     initialPermit: String? = null,
+    private val requireProductionIdentity: Boolean = false,
+    private val requireForeground: Boolean = false,
     private val open: suspend () -> ByteStreamTransport,
 ) : SessionClient {
     constructor(endpoint: PiSshEndpoint, scope: CoroutineScope) : this(endpoint.session, scope, open = endpoint::open)
@@ -92,8 +94,9 @@ class PiSessionClient internal constructor(
     internal constructor(
         attachment: PiAttachment,
         scope: CoroutineScope,
+        requireForeground: Boolean = false,
         open: suspend () -> ByteStreamTransport,
-    ) : this(attachment.session, scope, attachment.permit, open)
+    ) : this(attachment.session, scope, attachment.permit, attachment.production, requireForeground, open)
 
     private val lock = Mutex()
     private val sessionState = MutableStateFlow(listOf(SessionOption(expected.terminal, expected)))
@@ -126,6 +129,7 @@ class PiSessionClient internal constructor(
                     put("text", text)
                     put("expected", identity(session))
                     put("priorToken", predecessor?.let(::JsonPrimitive) ?: JsonNull)
+                    if (requireForeground) put("requireForeground", true)
                     attachPermit?.let { put("attachPermit", it) }
                 }
             if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
@@ -183,7 +187,7 @@ class PiSessionClient internal constructor(
                                     terminalEvent = true
                                     terminalRejection =
                                         when (error) {
-                                            "stale identity", "stale attachment" -> SendOutcome.Stale
+                                            "stale identity", "stale attachment", "not foreground" -> SendOutcome.Stale
                                             "invalid input", "input too large", "busy, stale or duplicate" -> SendOutcome.Rejected(error)
                                             else -> null
                                         }
@@ -299,7 +303,7 @@ class PiSessionClient internal constructor(
 
     private suspend fun refreshAttachment(session: LiveSession): PiAttachment? =
         try {
-            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, open) }?.takeIf {
+            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, requireProductionIdentity, open) }?.takeIf {
                 it.permit != null && it.session.copy(leaf = session.leaf) == session
             }
         } catch (e: CancellationException) {
@@ -331,15 +335,23 @@ class PiSessionClient internal constructor(
 internal data class PiAttachment(
     val session: LiveSession,
     val permit: String?,
+    val production: Boolean = false,
 )
 
 internal suspend fun discoverPiAttachment(
     terminal: TerminalTarget,
+    requireProductionIdentity: Boolean = false,
     open: suspend () -> ByteStreamTransport,
 ): PiAttachment {
     var discovered: PiAttachment? = null
-    exchange(open(), """{"op":"identity"}""".plus("\n").encodeToByteArray()) { record ->
+    val request = if (requireProductionIdentity) """{"op":"identity","version":$PROTOCOL_VERSION}""" else """{"op":"identity"}"""
+    exchange(open(), "$request\n".encodeToByteArray()) { record ->
         check(discovered == null && record.string("kind") == "identity")
+        val production = record["bridge"] == JsonPrimitive("kelpi-streamlocal-v1") && record["version"] == JsonPrimitive(PROTOCOL_VERSION)
+        check(!requireProductionIdentity || production) { "not a Kelpi StreamLocal bridge" }
+        if (production && "terminal" in record) {
+            check(record.string("terminal") == terminal.id.value) { "bridge belongs to a different Core terminal" }
+        }
         val fields = record["identity"] as? JsonObject ?: error("missing identity")
         val pid = (fields["pid"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
         checkNotNull(pid)
@@ -354,6 +366,7 @@ internal suspend fun discoverPiAttachment(
             PiAttachment(
                 LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId)),
                 permit,
+                production,
             )
     }
     return checkNotNull(discovered)

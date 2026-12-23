@@ -63,8 +63,8 @@ class SavedHostSshTest {
                 }
             val open = savedHostOpener(ssh)
             open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.CORE).close()
-            open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.BRIDGE).close()
-            assertEquals(listOf(listOf("hc", "connect"), listOf("kelpi-s05-pi")), commands)
+            open(id, jp.ydog.kelpi.session.ForegroundConnection.Command.UserId).close()
+            assertEquals(listOf(listOf("hc", "connect"), listOf("id", "-u")), commands)
         }
 
     @Test
@@ -110,6 +110,58 @@ class SavedHostSshTest {
             assertSame(transport, ssh.open(id, command))
             assertFalse(transport.closed)
             assertDirectoryEmpty(root.root.toPath())
+        }
+
+    @Test
+    fun `socket open uses saved endpoint pin path and credential lease`() =
+        runBlocking {
+            val id = UUID.randomUUID()
+            val transport = TestTransport()
+            val ssh =
+                SavedHostSsh(
+                    root.root.toPath(),
+                    { loaded ->
+                        assertEquals(id, loaded)
+                        profile()
+                    },
+                    localResolver(),
+                    connectSocket = { config, addresses, timeout, _ ->
+                        assertEquals("/run/user/1000/pi.sock", config.socketPath)
+                        assertEquals("Saved-HOST.invalid", config.host)
+                        assertEquals(2222, config.port)
+                        assertEquals("user", config.user)
+                        assertEquals(listOf(loopback), addresses)
+                        assertTrue(timeout.millis > 0)
+                        assertEquals(UnknownHostKeyPolicy.REJECT, config.hostKeys.unknownKeyPolicy)
+                        assertEquals(listOf(SshHostKey.fromBlob(hostKey)), config.hostKeys.store.keys(config.host, config.port))
+                        transport
+                    },
+                )
+            assertSame(transport, ssh.openSocket(id, "/run/user/1000/pi.sock"))
+            assertDirectoryEmpty(root.root.toPath())
+        }
+
+    @Test
+    fun `socket open rejects invalid paths and maps pin failures`() =
+        runBlocking {
+            var called = false
+            val ssh =
+                SavedHostSsh(root.root.toPath(), { profile() }, localResolver(), connectSocket = { _, _, _, _ ->
+                    called = true
+                    throw SshTransportException.HostKeyRejected(
+                        MARKER,
+                        2222,
+                        MARKER,
+                        SshTransportException.HostKeyRejected.Reason.CHANGED,
+                        IllegalStateException(MARKER),
+                    )
+                })
+            for (path in listOf("relative.sock", "/bad\u0000path")) {
+                assertTrue(runCatching { ssh.openSocket(UUID.randomUUID(), path) }.exceptionOrNull() is IllegalArgumentException)
+                assertFalse(called)
+            }
+            assertFailure(SavedHostOpenException.Reason.HOST_KEY_CHANGED) { ssh.openSocket(UUID.randomUUID(), "/valid.sock") }
+            assertTrue(called)
         }
 
     @Test

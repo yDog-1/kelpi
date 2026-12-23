@@ -5,12 +5,14 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalId
+import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
@@ -39,6 +41,7 @@ internal class ChatController(
     private data class Local(
         val selected: TerminalId? = null,
         val attempt: Attempt? = null,
+        val archived: Map<Triple<TerminalTarget, PiProcess, PiSessionId>, Attempt> = emptyMap(),
         val reconnecting: Boolean = false,
     )
 
@@ -79,7 +82,18 @@ internal class ChatController(
         val draft = checkNotNull(drafts.drafts.value[session.session])
         val previous = local.value.attempt?.let { it.copy(phase = phaseFor(it.session, it, client.currentRun.value)) }
         val attempt = Attempt(session, RequestId(UUID.randomUUID().toString()), Phase.Sending, DraftSnapshot(draft.text, draft.revision))
-        local.value = local.value.copy(attempt = attempt)
+        val visible =
+            client.sessions.value
+                .mapNotNull { it.chat?.targetIdentity() }
+                .toSet()
+        val archived =
+            local.value.archived
+                .filterKeys { it in visible }
+                .toMutableMap()
+        if (previous != null && previous.session.targetIdentity() in visible) {
+            archived[previous.session.targetIdentity()] = previous
+        }
+        local.value = local.value.copy(attempt = attempt, archived = archived)
         scope.launch {
             val outcome =
                 try {
@@ -152,7 +166,13 @@ internal class ChatController(
         val option = sessions.firstOrNull { it.terminal.id == local.selected }
         val chat = option?.chat
         val attempt = local.attempt
-        val phase = if (chat == null) Phase.Idle else phaseFor(chat, attempt, run)
+        val selectedAttempt =
+            if (chat != null && attempt?.session?.targetIdentity() == chat.targetIdentity()) {
+                attempt
+            } else {
+                chat?.let { local.archived[it.targetIdentity()] }
+            }
+        val phase = if (chat == null) Phase.Idle else phaseFor(chat, selectedAttempt, run)
         val active = attempt?.let { phaseFor(it.session, it, run) }
         val available = active == null || active == Phase.Idle || active is Phase.Rejected || active is Phase.Settled
         val draft = drafts[chat?.session]
@@ -164,7 +184,7 @@ internal class ChatController(
             canSend =
                 chat != null && trustFailure == null && !local.reconnecting && available &&
                     draft != null && !draft.loading && draft.error == null && draft.text.isNotBlank() &&
-                    (phase !is Phase.Settled || chat != attempt?.session),
+                    (phase !is Phase.Settled || chat != selectedAttempt?.session),
             canReconnect = trustFailure == null && canReconnect(chat, attempt, run),
             reconnecting = local.reconnecting,
             trustFailure = trustFailure,

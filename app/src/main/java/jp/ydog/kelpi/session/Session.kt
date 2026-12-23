@@ -39,9 +39,12 @@ data class LiveSession(
     val leaf: BranchLeafId?,
 )
 
+enum class ChatUnavailableReason { CHECKING, EXTENSION_OR_FORWARDING, INVALID_BINDING, AMBIGUOUS, REMOTE_MACHINE }
+
 data class SessionOption(
     val terminal: TerminalTarget,
     val chat: LiveSession?,
+    val chatUnavailableReason: ChatUnavailableReason? = null,
 )
 
 sealed interface SendOutcome {

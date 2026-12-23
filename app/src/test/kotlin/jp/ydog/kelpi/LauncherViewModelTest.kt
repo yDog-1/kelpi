@@ -290,7 +290,7 @@ class LauncherViewModelTest {
         private val input by lazy {
             val key = SshKey.generate()
             checkNotNull(
-                SetupDraft(hasTerminalRenderer = true)
+                SetupDraft()
                     .apply {
                         host = "example.org"
                         username = "user"

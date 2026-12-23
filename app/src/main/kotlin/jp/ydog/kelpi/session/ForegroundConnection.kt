@@ -30,17 +30,25 @@ import java.util.UUID
 
 /**
  * Keep one instance per saved profile ID in a scope that outlives view recreation.
- * The opener must use the saved pin for both commands and report rejection as [HostTrustFailure].
+ * The opener must use the saved pin for every channel and report rejection as [HostTrustFailure].
  */
 internal class ForegroundConnection(
     val profileId: UUID,
     private val lifetime: CoroutineScope,
-    private val structuredTarget: TerminalTarget?,
     private val chatDispatcher: CoroutineDispatcher,
     private val drafts: () -> DraftController,
+    private val connectionFactory: (suspend (Command) -> ByteStreamTransport) -> CoreConnection = ::savedHostCoreConnection,
     private val open: suspend (UUID, Command) -> ByteStreamTransport,
 ) {
-    enum class Command { CORE, BRIDGE }
+    sealed interface Command {
+        data object CORE : Command
+
+        data object UserId : Command
+
+        data class PiSocket(
+            val path: String,
+        ) : Command
+    }
 
     sealed interface Phase {
         data object Disconnected : Phase
@@ -215,13 +223,7 @@ internal class ForegroundConnection(
     }
 
     private suspend fun runConnection() {
-        val coreConnection =
-            CoreConnection(
-                structuredTarget,
-                { openTransport(Command.CORE) },
-                { openTransport(Command.BRIDGE) },
-            )
-        coreConnection.withCore { core ->
+        connectionFactory(::openTransport).withCore { core ->
             coroutineScope {
                 launch(start = CoroutineStart.UNDISPATCHED) { watchCoreClosure(core) }
                 val client = checkNotNull(withTimeoutOrNull(15_000) { core.sessions(this@coroutineScope) })
@@ -241,7 +243,7 @@ internal class ForegroundConnection(
             check(!core.isClosed)
             val guarded = guarded(client, scope)
             val chat = ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state)
-            setState(State(Phase.Ready(core, guarded, scope, Live(chat, core, scope))))
+            setPhase(Phase.Ready(core, guarded, scope, Live(chat, core, scope)))
         }
     }
 
@@ -289,8 +291,7 @@ internal class ForegroundConnection(
         fun checkCanOpen() {
             context.ensureActive()
             when (state.value.phase) {
-                Phase.Connecting -> Unit
-                is Phase.Ready -> if (command == Command.BRIDGE) checkTrust()
+                Phase.Connecting, is Phase.Ready -> if (command != Command.CORE) checkTrust()
                 else -> throw CancellationException()
             }
         }
@@ -307,7 +308,12 @@ internal class ForegroundConnection(
                 throw failure
             }
         try {
-            checkCanOpen()
+            synchronized(lock) {
+                checkCanOpen()
+                if (command == Command.CORE && state.value.phase == Phase.Connecting) {
+                    setState(state.value.copy(trustFailure = null))
+                }
+            }
             return transport
         } catch (failure: Exception) {
             transport.close()

@@ -4,7 +4,6 @@ import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.DraftStatus
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
-import jp.ydog.kelpi.session.ForegroundConnection.Command
 import jp.ydog.kelpi.session.ForegroundConnection.Phase
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustFailure.Reason.CHANGED
@@ -45,6 +44,8 @@ import kotlin.coroutines.CoroutineContext
 import jp.ydog.kelpi.chat.Phase as ChatPhase
 
 class ForegroundConnectionTest {
+    private enum class Command { CORE, BRIDGE }
+
     private val profileId = UUID.randomUUID()
     private val target = TerminalTarget(TerminalId("term"))
     private val identity = """{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}"""
@@ -560,12 +561,24 @@ class ForegroundConnectionTest {
     ) = ForegroundConnection(
         profileId,
         this,
-        structuredTarget,
         chatDispatcher,
         { DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined) },
+        connectionFactory = { guarded ->
+            CoreConnection(
+                structuredTarget,
+                { guarded(ForegroundConnection.Command.CORE) },
+                { guarded(ForegroundConnection.Command.PiSocket("/test.sock")) },
+            )
+        },
     ) { actualId, command ->
         assertEquals(profileId, actualId)
-        open(command)
+        open(
+            when (command) {
+                ForegroundConnection.Command.CORE -> Command.CORE
+                is ForegroundConnection.Command.PiSocket -> Command.BRIDGE
+                ForegroundConnection.Command.UserId -> error("unexpected identity exec")
+            },
+        )
     }
 
     private suspend fun ForegroundConnection.ready(): Phase.Ready = state.first { it.phase is Phase.Ready }.phase as Phase.Ready

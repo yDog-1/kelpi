@@ -7,6 +7,7 @@ import jp.ydog.herdr.kt.transport.ssh.SshCredentials
 import jp.ydog.herdr.kt.transport.ssh.SshExecConfig
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
+import jp.ydog.herdr.kt.transport.ssh.SshStreamLocalConfig
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.herdr.kt.transport.ssh.UnknownHostKeyPolicy
 import jp.ydog.herdr.kt.transport.ssh.resolved.SshCredentialLease
@@ -14,6 +15,7 @@ import jp.ydog.herdr.kt.transport.ssh.resolved.SshCredentialProvider
 import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeout
 import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeoutException
 import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshExec
+import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshStreamLocal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -49,6 +51,13 @@ internal class SavedHostSsh(
     private val load: (UUID) -> HostProfile?,
     private val resolver: HostResolver = hostResolver,
     private val timeoutMillis: Int = SshExecConfig.DEFAULT_CONNECT_TIMEOUT_MILLIS,
+    private val connectSocket:
+        suspend (
+            SshStreamLocalConfig,
+            List<InetAddress>,
+            SshOpenTimeout,
+            SshCredentialProvider,
+        ) -> ByteStreamTransport = ::openResolvedSshStreamLocal,
     private val connect: suspend (SshExecConfig, List<InetAddress>, SshOpenTimeout, SshCredentialProvider) -> ByteStreamTransport =
         ::openResolvedSshExec,
 ) {
@@ -67,32 +76,60 @@ internal class SavedHostSsh(
     ): ByteStreamTransport {
         val command = remoteCommand.toList()
         require(command.isNotEmpty() && command.all { it.isNotEmpty() && '\u0000' !in it }) { "Invalid SSH command" }
+        return openTarget(id, { target ->
+            SshExecConfig(
+                host = target.host,
+                user = target.user,
+                port = target.port,
+                hostKeys = target.hostKeys,
+                credentials = SshCredentials.Password { error("Saved SSH requires a credential provider") },
+                remoteCommand = command,
+                connectTimeoutMillis = timeoutMillis,
+            )
+        }, connect)
+    }
+
+    suspend fun openSocket(
+        id: UUID,
+        socketPath: String,
+    ): ByteStreamTransport =
+        openTarget(id, { target ->
+            SshStreamLocalConfig(
+                host = target.host,
+                user = target.user,
+                port = target.port,
+                hostKeys = target.hostKeys,
+                credentials = SshCredentials.Password { error("Saved SSH requires a credential provider") },
+                socketPath = socketPath,
+                connectTimeoutMillis = timeoutMillis,
+            )
+        }, connectSocket)
+
+    private suspend fun <C> openTarget(
+        id: UUID,
+        makeConfig: (SavedTarget) -> C,
+        opener: suspend (C, List<InetAddress>, SshOpenTimeout, SshCredentialProvider) -> ByteStreamTransport,
+    ): ByteStreamTransport {
         val snapshot = AtomicReference<HostProfile?>()
         return try {
-            val config =
+            val (host, config) =
                 withContext(Dispatchers.IO) {
                     val profile = loadProfile(id)
                     val target = profile.target()
                     snapshot.set(profile)
-                    SshExecConfig(
-                        host = target.host,
-                        user = target.user,
-                        port = target.port,
-                        hostKeys = target.hostKeys,
-                        credentials = SshCredentials.Password { error("Saved SSH requires a credential provider") },
-                        remoteCommand = command,
-                        connectTimeoutMillis = timeoutMillis,
-                    )
+                    target.host to makeConfig(target)
                 }
-            connectResolved(config, snapshot)
+            connectResolved(host, config, snapshot, opener)
         } finally {
             snapshot.set(null)
         }
     }
 
-    private suspend fun connectResolved(
-        config: SshExecConfig,
+    private suspend fun <C> connectResolved(
+        host: String,
+        config: C,
         snapshot: AtomicReference<HostProfile?>,
+        opener: suspend (C, List<InetAddress>, SshOpenTimeout, SshCredentialProvider) -> ByteStreamTransport,
     ): ByteStreamTransport {
         val deadline = TimeSource.Monotonic.markNow() + timeoutMillis.milliseconds
         val context = currentCoroutineContext()
@@ -109,8 +146,8 @@ internal class SavedHostSsh(
 
         val provider = SshCredentialProvider { acquireCredentials(stagingDirectory, snapshot, ::checkOpen) }
         return try {
-            val addresses = resolver.resolve(config.host, remainingMillis())
-            val transport = connect(config, addresses, SshOpenTimeout(remainingMillis().toInt()), provider)
+            val addresses = resolver.resolve(host, remainingMillis())
+            val transport = opener(config, addresses, SshOpenTimeout(remainingMillis().toInt()), provider)
             // The SDK starts its relative budget on entry. Do not hand off after our DNS-inclusive deadline.
             try {
                 checkOpen()

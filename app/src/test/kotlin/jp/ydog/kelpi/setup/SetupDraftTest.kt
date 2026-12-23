@@ -1,6 +1,5 @@
 package jp.ydog.kelpi.setup
 
-import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.keys.SshKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,8 +18,8 @@ class SetupDraftTest {
         private val pin by lazy { credential.authorizedKey }
     }
 
-    private fun ready(hasTerminalRenderer: Boolean = true) =
-        SetupDraft(hasTerminalRenderer).apply {
+    private fun ready() =
+        SetupDraft().apply {
             host = " example.org "
             port = "2222"
             username = " alice "
@@ -40,7 +39,6 @@ class SetupDraftTest {
         assertTrue(preview.blob().contentEquals(input.hostKeyBlob()))
         assertTrue(preview.fingerprint.startsWith("SHA256:"))
         assertSame(credential, input.credential)
-        assertNull(input.structuredTerminal)
     }
 
     @Test
@@ -62,37 +60,8 @@ class SetupDraftTest {
     }
 
     @Test
-    fun terminalSelectionIsRevalidatedWithoutResettingHostTrust() {
-        val draft = ready()
-        draft.structuredTerminal = " box/t1 "
-        assertEquals(StructuredTerminalAddress("box/t1"), (draft.validate() as SetupValidation.Valid).value.structuredTerminal)
-        draft.structuredTerminal = "bad/address"
-        assertTrue(draft.confirmed)
-        assertTrue(SetupField.StructuredTerminal in (draft.validate() as SetupValidation.Invalid).errors)
-        assertNull(draft.consume())
-        draft.structuredTerminal = "t2"
-        assertTrue(draft.confirmed)
-        assertEquals(StructuredTerminalAddress("t2"), draft.consume()!!.structuredTerminal)
-    }
-
-    @Test
-    fun rendererOnAllowsBlankAddressForTerminalOnlyAccess() {
-        for (address in listOf("", "  ")) {
-            val draft = ready(hasTerminalRenderer = true).apply { structuredTerminal = address }
-            assertNull(draft.consume()!!.structuredTerminal)
-        }
-    }
-
-    @Test
-    fun rendererOffRequiresAValidStructuredAddressBeforeSubmitting() {
-        val draft = ready(hasTerminalRenderer = false)
-        for (address in listOf("", "  ", "bad/address")) {
-            draft.structuredTerminal = address
-            assertEquals(SetupValidation.Invalid(setOf(SetupField.StructuredTerminal)), draft.validate())
-            assertNull(draft.consume())
-        }
-        draft.structuredTerminal = " box/t1 "
-        assertEquals(StructuredTerminalAddress("box/t1"), draft.consume()?.structuredTerminal)
+    fun setupSubmitsWithoutATerminalAddress() {
+        assertNotNull(ready().consume())
     }
 
     @Test
@@ -241,10 +210,10 @@ class SetupDraftTest {
 
     @Test
     fun incompleteFieldsCannotBecomeAnInput() {
-        val draft = SetupDraft(hasTerminalRenderer = true)
+        val draft = SetupDraft()
         draft.port = "65536"
         val errors = (draft.validate() as SetupValidation.Invalid).errors
-        assertEquals(SetupField.entries.toSet() - SetupField.StructuredTerminal, errors)
+        assertEquals(SetupField.entries.toSet(), errors)
         draft.port = "0"
         assertTrue(SetupField.Port in (draft.validate() as SetupValidation.Invalid).errors)
     }

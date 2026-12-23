@@ -47,6 +47,41 @@ class PiSessionClientTest {
     }
 
     @Test
+    fun productionDiscoveryRejectsLegacyAndMismatchedTerminalIdentity() {
+        val fields = """"identity":{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf"}"""
+        val production = """"bridge":"kelpi-streamlocal-v1","version":4"""
+        val sent = mutableListOf<String>()
+
+        fun discover(response: String) =
+            runBlocking {
+                discoverPiAttachment(
+                    session.terminal,
+                    requireProductionIdentity = true,
+                ) { ScriptedTransport(sent, response + "\n") }.session
+            }
+        assertEquals(session, discover("""{"kind":"identity",$production,"terminal":"term",$fields}"""))
+        assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$fields}""") }
+        assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$production,"terminal":"t2",$fields}""") }
+    }
+
+    @Test
+    fun losingForegroundRejectsThePromptWithoutCreatingAnUncertainRun() =
+        runBlocking {
+            val sent = mutableListOf<String>()
+            val client =
+                PiSessionClient(PiAttachment(session, null, production = true), this, requireForeground = true) {
+                    if (sent.isEmpty()) {
+                        ScriptedTransport(sent, """{"kind":"error","error":"not foreground"}""" + "\n")
+                    } else {
+                        throw IllegalStateException("foreground lost")
+                    }
+                }
+            assertEquals(SendOutcome.Stale, client.send(session, request, "prompt"))
+            assertTrue(sent.single().contains("\"requireForeground\":true"))
+            assertEquals(null, client.currentRun.value)
+        }
+
+    @Test
     fun streamsAndSettlesWithoutClaimingCompleteness() =
         runBlocking {
             val sent = mutableListOf<String>()

@@ -4,14 +4,11 @@ import android.content.Context
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.host.HostRemoval
 import jp.ydog.kelpi.host.SetupInput
-import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.persistence.AppDraftOwners
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.session.ForegroundConnection
-import jp.ydog.kelpi.session.TerminalId
-import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -34,13 +31,12 @@ internal fun HostProfileStore.removalRecords() =
 
 internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnection.Command) -> ByteStreamTransport =
     { id, command ->
-        val arguments =
-            when (command) {
-                ForegroundConnection.Command.CORE -> listOf("hc", "connect")
-                ForegroundConnection.Command.BRIDGE -> listOf("kelpi-s05-pi")
-            }
         try {
-            ssh.open(id, arguments)
+            when (command) {
+                ForegroundConnection.Command.CORE -> ssh.open(id, listOf("hc", "connect"))
+                ForegroundConnection.Command.UserId -> ssh.open(id, listOf("id", "-u"))
+                is ForegroundConnection.Command.PiSocket -> ssh.openSocket(id, command.path)
+            }
         } catch (failure: SavedHostOpenException) {
             currentCoroutineContext().ensureActive()
             when (failure.reason) {
@@ -67,7 +63,6 @@ internal class SavedHostOwner(
         val port: Int,
         val username: String,
         val fingerprint: String,
-        val structuredTerminal: StructuredTerminalAddress?,
     )
 
     private sealed interface Slot {
@@ -163,7 +158,6 @@ internal class SavedHostOwner(
                         input.username,
                         input.hostKeyBlob(),
                         pem,
-                        structuredTerminal = input.structuredTerminal,
                     )
                 } finally {
                     pem.fill(0)
@@ -276,14 +270,13 @@ internal class SavedHostOwner(
         profile: HostProfile,
     ): Slot.Saved =
         Slot.Saved(
-            ProfileSummary(id, profile.host, profile.port, profile.username, profile.pinFingerprint(), profile.structuredTerminal),
+            ProfileSummary(id, profile.host, profile.port, profile.username, profile.pinFingerprint()),
             ForegroundConnection(
                 id,
                 lifetime,
-                profile.structuredTerminal?.let { TerminalTarget(TerminalId(it.value)) },
                 chatDispatcher,
                 { drafts.forHost(HostProfileId(id.toString())) },
-                open,
+                open = open,
             ),
             SupervisorJob(lifetime.coroutineContext[Job]),
         )

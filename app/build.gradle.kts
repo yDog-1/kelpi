@@ -50,7 +50,7 @@ ktlint {
 val ktlintCli by configurations.creating
 
 val herdrKtGroup = "jp.ydog.herdr-kt"
-val herdrKtVersion = "0.1.1"
+val herdrKtVersion = "0.2.0"
 val savedSshCryptoVersion = "1.87"
 // JAR SHA-256 values from https://repo.maven.apache.org/maven2/org/bouncycastle/.
 val savedSshCryptoDigests =

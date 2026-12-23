@@ -133,6 +133,29 @@ class ChatControllerTest {
     }
 
     @Test
+    fun settledResultsAndDraftsStayWithTheirLiveSessions() =
+        scenario {
+            client.onSend = { prompt ->
+                client.currentRun.value =
+                    ChatRun.Settled(prompt.session, prompt.request, ChatText("answer ${prompt.text}"), TextCompleteness.Complete)
+                SendOutcome.Accepted
+            }
+            selectAndEdit(first, "A")
+            chat.send(first)
+            chat.await { it.phase == Phase.Settled("answer A", TextCompleteness.Complete) }
+            assertTrue(chat.editDraft(first, "draft A"))
+            selectAndEdit(other, "B")
+            chat.send(other)
+            chat.await { it.phase == Phase.Settled("answer B", TextCompleteness.Complete) }
+            chat.select(first.terminal.id)
+            val restored = chat.await { it.option?.chat == first }
+            assertEquals(Phase.Settled("answer A", TextCompleteness.Complete), restored.phase)
+            assertEquals("draft A", restored.draft?.text)
+            assertFalse(restored.canSend)
+            assertEquals(listOf("A", "B"), client.prompts.map { it.text })
+        }
+
+    @Test
     fun acknowledgementClearsOnlyTheSentRevisionWithoutAView() =
         scenario {
             val answer = CompletableDeferred<SendOutcome>()

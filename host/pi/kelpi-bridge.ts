@@ -1,0 +1,366 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+type ProcessIdentity = { pid: number; startTicks: string };
+type Identity = ProcessIdentity & { sessionId: string; leafId: string | null };
+type Binding = { requestId: string; token: string };
+type Run = Binding & (
+  | { phase: "pending" | "starting"; prompt: string; expected: Identity }
+  | { phase: "unconfirmed" }
+  | { phase: "accepted"; prompt: string; text: string; truncated: boolean; acceptedIdentity: Identity; entryId: string }
+  | { phase: "settled"; text: string; acceptedIdentity: Identity; settledIdentity: Identity }
+);
+
+const version = 4;
+const promptType = "kelpi-s02-prompt";
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const limit = 64 * 1024;
+const maxRecord = 6 * limit + 4096;
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+function selfStatFields(): string[] {
+  const stat = readFileSync("/proc/self/stat", "utf8");
+  // The command name may contain spaces and closing parentheses.
+  const endOfName = stat.lastIndexOf(") ");
+  if (!stat.startsWith(`${process.pid} (`) || endOfName < 0) throw new Error("Invalid /proc/self/stat");
+  return stat.slice(endOfName + 2).split(" ");
+}
+
+function linuxProcessIdentity(): ProcessIdentity {
+  const startTicks = selfStatFields()[19]; // Field 22: starttime.
+  if (startTicks === undefined || !/^\d+$/.test(startTicks)) throw new Error("Cannot read Pi process start time");
+  return { pid: process.pid, startTicks };
+}
+
+function isForegroundGroupLeader(): boolean {
+  try {
+    // The suffix starts at field 3. Check pgrp (5), tty_nr (7), and tpgid (8).
+    const [, , group, , tty, foreground] = selfStatFields();
+    const pid = String(process.pid);
+    return group === pid && foreground === pid && tty !== undefined && /^-?[1-9]\d*$/.test(tty);
+  } catch {
+    return false;
+  }
+}
+
+function runtimeSocketPath(uid: number, pid: number): string {
+  // SSH exec and the Pi terminal need not have the same XDG_RUNTIME_DIR.
+  const tmp = lstatSync("/tmp");
+  if (!tmp.isDirectory() || tmp.uid !== 0 || ((tmp.mode & 0o022) && !(tmp.mode & 0o1000))) {
+    throw new Error("Unsafe /tmp directory for Kelpi Pi bridge");
+  }
+  const dir = `/tmp/kelpi-pi-${uid}`;
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if (!hasCode(error, "EEXIST")) throw error;
+  }
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o7777) !== 0o700) {
+    throw new Error(`Expected an owned mode-0700 runtime directory: ${dir}`);
+  }
+  return `${dir}/${pid}.sock`;
+}
+
+async function clearStaleSocket(path: string, uid: number) {
+  let before;
+  try {
+    before = lstatSync(path);
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) return;
+    throw error;
+  }
+  if (!before.isSocket() || before.uid !== uid) throw new Error(`Not an owned socket: ${path}`);
+
+  const probe = createConnection(path);
+  probe.setTimeout(1000, () => probe.destroy(new Error(`Timed out checking ${path}`)));
+  try {
+    await once(probe, "connect");
+    throw new Error(`Kelpi Pi bridge already listening at ${path}`);
+  } catch (error) {
+    if (!hasCode(error, "ECONNREFUSED")) throw error;
+  } finally {
+    probe.destroy();
+  }
+
+  // A bound socket that is not listening yet can also refuse a connection.
+  const bound = readFileSync("/proc/net/unix", "utf8").split("\n").some((line) => line.endsWith(` ${path}`));
+  const current = lstatSync(path);
+  if (bound || current.dev !== before.dev || current.ino !== before.ino) {
+    throw new Error(`Kelpi Pi bridge socket is bound or changed: ${path}`);
+  }
+  unlinkSync(path);
+}
+
+async function listen(bridge: Server, path: string) {
+  const listening = once(bridge, "listening");
+  const mask = process.umask(0o177);
+  try {
+    bridge.listen(path);
+  } finally {
+    process.umask(mask);
+  }
+  await listening;
+  chmodSync(path, 0o600);
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sameSession(value: Record<string, unknown>, current: Identity): boolean {
+  return value.pid === current.pid && value.startTicks === current.startTicks && value.sessionId === current.sessionId;
+}
+
+function matches(value: unknown, current: Identity): boolean {
+  return record(value) && sameSession(value, current) && value.leafId === current.leafId;
+}
+
+function binding({ requestId, token }: Binding) {
+  return { version, requestId, token };
+}
+
+function receipt(run: Extract<Run, { phase: "settled" }>) {
+  return {
+    kind: "settled", ...binding(run), acceptedIdentity: run.acceptedIdentity,
+    settledIdentity: run.settledIdentity, text: run.text,
+  };
+}
+
+function owns(message: unknown, run: Binding & { prompt: string }): boolean {
+  return record(message) && message.customType === promptType && message.content === run.prompt &&
+    record(message.details) && message.details.token === run.token;
+}
+
+export default function (pi: ExtensionAPI) {
+  let server: Server | undefined;
+  let owner: ProcessIdentity | undefined;
+  let run: Run | undefined;
+  let attach: { identity: Identity; permit: string } | undefined;
+  let predecessor: string | undefined;
+  let subscriber: Socket | undefined;
+  const requestIds = new Set<string>();
+  const tokens = new Set<string>();
+  const sockets = new Set<Socket>();
+
+  function currentIdentity(ctx: ExtensionContext): Identity {
+    if (!owner) throw new Error("Kelpi Pi bridge is not started");
+    return {
+      ...owner,
+      sessionId: ctx.sessionManager.getSessionId(),
+      leafId: ctx.sessionManager.getLeafId(),
+    };
+  }
+
+  function send(socket: Socket, value: object, end = false) {
+    const line = JSON.stringify(value) + "\n";
+    if (socket.destroyed) return;
+    if (socket.writableLength + Buffer.byteLength(line) > maxRecord) {
+      socket.destroy();
+    } else if (end) {
+      socket.end(line);
+    } else {
+      socket.write(line);
+    }
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    if (server) return;
+    const uid = process.geteuid?.();
+    if (process.platform !== "linux" || uid === undefined) return;
+    const processIdentity = linuxProcessIdentity();
+    const terminal = process.env.HC_TERMINAL_ID || undefined;
+    const socketPath = runtimeSocketPath(uid, processIdentity.pid);
+    await clearStaleSocket(socketPath, uid);
+    owner = processIdentity;
+    const bridge = createServer((socket) => {
+      if (sockets.size >= 16) return socket.destroy();
+      sockets.add(socket);
+      socket.on("error", () => {});
+      socket.on("close", () => {
+        sockets.delete(socket);
+        if (subscriber === socket) subscriber = undefined;
+      });
+      socket.setTimeout(30_000, () => socket.destroy());
+      let input = Buffer.alloc(0);
+      let handled = false;
+      socket.on("data", (chunk: Buffer) => {
+        if (handled) return;
+        if (input.length + chunk.length > limit) {
+          handled = true;
+          return send(socket, { kind: "error", error: "input too large" }, true);
+        }
+        input = Buffer.concat([input, chunk]);
+        const newline = input.indexOf(10);
+        if (newline < 0) return;
+        handled = true;
+        let request: unknown;
+        try {
+          if (newline !== input.length - 1) throw new Error();
+          const line = new TextDecoder("utf-8", { fatal: true }).decode(input.subarray(0, newline));
+          request = JSON.parse(line);
+          if (JSON.stringify(request) !== line) throw new Error("expected compact JSON without duplicate keys");
+        } catch {
+          return send(socket, { kind: "error", error: "invalid input" }, true);
+        }
+        if (!record(request) || request.version !== version) {
+          return send(socket, { kind: "error", error: "invalid input" }, true);
+        }
+        if (request.op === "identity") {
+          const current = currentIdentity(ctx);
+          const hello = { kind: "identity", bridge: "kelpi-streamlocal-v1", version, terminal, identity: current };
+          if (!ctx.isIdle() || (run && run.phase !== "settled")) return send(socket, hello, true);
+          if (!attach || !matches(attach.identity, current)) attach = { identity: current, permit: randomUUID() };
+          return send(socket, { ...hello, attachPermit: attach.permit }, true);
+        }
+        if (request.op === "status") {
+          if (run?.phase !== "settled" || request.requestId !== run.requestId || request.token !== run.token) {
+            return send(socket, { kind: "error", error: "no matching settled run" }, true);
+          }
+          if (!matches(run.settledIdentity, currentIdentity(ctx))) {
+            return send(socket, { kind: "error", error: "stale settled run" }, true);
+          }
+          return send(socket, receipt(run), true);
+        }
+        if (request.op !== "prompt-v4" || typeof request.requestId !== "string" ||
+            request.requestId.length === 0 || request.requestId.length > 256 ||
+            typeof request.token !== "string" || !uuid.test(request.token) ||
+            typeof request.text !== "string" || request.text.length === 0 ||
+            (request.requireForeground !== undefined && typeof request.requireForeground !== "boolean")) {
+          return send(socket, { kind: "error", error: "invalid input" }, true);
+        }
+        const expected = currentIdentity(ctx);
+        if (!matches(request.expected, expected)) return send(socket, { kind: "error", error: "stale identity" }, true);
+        if (!ctx.isIdle() || requestIds.has(request.requestId) || tokens.has(request.token) || (run && run.phase !== "settled")) {
+          return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
+        }
+        const attached = request.priorToken === null && attach !== undefined &&
+          request.attachPermit === attach.permit && matches(attach.identity, expected);
+        const continuing = request.attachPermit === undefined && typeof request.priorToken === "string" &&
+          request.priorToken === predecessor && run?.phase === "settled" && matches(run.settledIdentity, expected);
+        if (!attached && !continuing) return send(socket, { kind: "error", error: "stale attachment" }, true);
+        if (request.requireForeground === true && !isForegroundGroupLeader()) {
+          return send(socket, { kind: "error", error: "not foreground" }, true);
+        }
+        retireWrites();
+        requestIds.add(request.requestId);
+        tokens.add(request.token);
+        run = { requestId: request.requestId, token: request.token, phase: "pending", prompt: request.text, expected };
+        subscriber = socket;
+        try {
+          pi.sendMessage({
+            customType: promptType, content: run.prompt, display: true, details: { token: run.token },
+          }, { triggerTurn: true });
+        } catch {
+          interrupt(run);
+        }
+      });
+    });
+    try {
+      await listen(bridge, socketPath);
+    } catch (error) {
+      if (bridge.listening) await new Promise<void>((resolve) => bridge.close(() => resolve()));
+      throw error;
+    }
+    bridge.on("error", (error) => {
+      if (ctx.hasUI) ctx.ui.notify(`Kelpi Pi bridge: ${error.message}`, "warning");
+    });
+    server = bridge;
+  });
+
+  function retireWrites() {
+    attach = undefined;
+    predecessor = undefined;
+  }
+
+  pi.on("session_tree", (event) => {
+    if (event.newLeafId !== event.oldLeafId) retireWrites();
+  });
+
+  pi.on("session_compact", retireWrites);
+
+  function interrupt(request: Binding) {
+    run = { requestId: request.requestId, token: request.token, phase: "unconfirmed" };
+    subscriber?.end();
+    subscriber = undefined;
+  }
+
+  pi.on("before_agent_start", (event, ctx) => {
+    if (run?.phase !== "pending") return;
+    if (event.messageType !== "custom" || !owns(event.message, run) || !matches(run.expected, currentIdentity(ctx))) {
+      return interrupt(run);
+    }
+    run = { ...run, phase: "starting" };
+  });
+
+  pi.on("context", (event, ctx) => {
+    const starting = run;
+    if (starting?.phase !== "starting") return;
+    const ownedEntry = ctx.sessionManager.getBranch().find((entry) => entry.type === "custom_message" && owns(entry, starting));
+    if (!ownedEntry || !event.messages.some((message) => owns(message, starting)) ||
+        !sameSession(starting.expected, currentIdentity(ctx))) return interrupt(starting);
+    run = { ...starting, phase: "accepted", text: "", truncated: false, acceptedIdentity: starting.expected, entryId: ownedEntry.id };
+    if (subscriber) send(subscriber, { kind: "accepted", ...binding(run) });
+  });
+
+  pi.on("message_start", (event) => {
+    if (event.message.role !== "user" && event.message.role !== "custom") return;
+    retireWrites();
+    if (run?.phase === "accepted") interrupt(run);
+  });
+
+  pi.on("input", () => {
+    if (run?.phase === "starting" || run?.phase === "accepted") interrupt(run);
+  });
+
+  pi.on("message_update", async (event) => {
+    if (run?.phase !== "accepted" || run.truncated) return;
+    const update = event.assistantMessageEvent;
+    if (update.type !== "text_delta") return;
+    let remaining = limit - run.text.length;
+    if (update.delta.length > remaining) {
+      run.truncated = true;
+      if ((update.delta.codePointAt(remaining - 1) ?? 0) > 0xffff) remaining--;
+    }
+    const text = update.delta.slice(0, remaining);
+    run.text += text;
+    if (text && subscriber) send(subscriber, { kind: "delta", ...binding(run), text });
+  });
+
+  pi.on("agent_settled", async (_event, ctx) => {
+    if (run?.phase === "starting" || run?.phase === "pending") return interrupt(run);
+    if (run?.phase !== "accepted") return;
+    const settledIdentity = currentIdentity(ctx);
+    const accepted = run;
+    const stillOnBranch = ctx.sessionManager.getBranch().some((entry) =>
+      entry.id === accepted.entryId && entry.type === "custom_message" && owns(entry, accepted),
+    );
+    if (!sameSession(run.acceptedIdentity, settledIdentity) || !stillOnBranch ||
+        settledIdentity.leafId === null || settledIdentity.leafId === run.acceptedIdentity.leafId ||
+        settledIdentity.leafId === accepted.entryId) return interrupt(run);
+    run = { ...run, phase: "settled", settledIdentity };
+    predecessor = run.token;
+    if (subscriber) send(subscriber, receipt(run), true);
+    subscriber = undefined;
+  });
+
+  pi.on("session_shutdown", async () => {
+    for (const socket of sockets) socket.destroy();
+    const bridge = server;
+    server = undefined;
+    if (bridge) await new Promise<void>((resolve) => bridge.close(() => resolve()));
+    owner = undefined;
+    run = undefined;
+    subscriber = undefined;
+    retireWrites();
+    requestIds.clear();
+    tokens.clear();
+  });
+}

@@ -3,7 +3,6 @@ package jp.ydog.kelpi.hoststorage
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import jp.ydog.kelpi.host.StructuredTerminalAddress
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -37,7 +36,6 @@ class HostProfile(
     val username: String,
     trustedHostKey: ByteArray,
     privateKey: ByteArray,
-    val structuredTerminal: StructuredTerminalAddress? = null,
 ) {
     private val pin = trustedHostKey.copyOf()
     private val credential = privateKey.copyOf()
@@ -283,15 +281,12 @@ internal fun readProfile(
 internal fun encode(profile: HostProfile): ByteArray {
     val output = ByteArrayOutputStream()
     DataOutputStream(output).use {
-        it.writeInt(2)
+        it.writeInt(1)
         it.writeUTF(profile.host)
         it.writeInt(profile.port)
         it.writeUTF(profile.username)
         it.writeField(profile.trustedHostKey())
         it.writeField(profile.privateKey())
-        val terminal = profile.structuredTerminal
-        it.writeByte(if (terminal == null) 0 else 1)
-        if (terminal != null) it.writeUTF(terminal.value)
     }
     return output.toByteArray()
 }
@@ -315,18 +310,15 @@ internal fun decode(bytes: ByteArray): HostProfile =
         val pin = it.readField()
         val privateKey = it.readField()
         try {
-            val terminal =
-                if (version == 1) {
-                    null
-                } else {
-                    when (it.readUnsignedByte()) {
-                        0 -> null
-                        1 -> StructuredTerminalAddress(it.readUTF())
-                        else -> throw IllegalArgumentException("Invalid terminal address marker")
-                    }
+            if (version == 2) {
+                when (it.readUnsignedByte()) {
+                    0 -> Unit
+                    1 -> it.readUTF()
+                    else -> throw IllegalArgumentException("Invalid terminal address marker")
                 }
+            }
             require(it.available() == 0)
-            HostProfile(host, port, username, pin, privateKey, terminal)
+            HostProfile(host, port, username, pin, privateKey)
         } finally {
             pin.fill(0)
             privateKey.fill(0)
