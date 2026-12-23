@@ -44,4 +44,4 @@ Download `kelpi-${tag}.apk` and the recorded digest and signer fingerprint from 
 3. Start a dedicated, clean API 36 x86_64 Android Virtual Device. Run `adb -s "$SERIAL" install kelpi-${tag}.apk` for the assigned emulator and confirm installation succeeds. Do not uninstall an existing copy to resolve a signature mismatch.
 4. Open **Kelpi** from the ordinary launcher and confirm the SSH setup screen appears. Use `adb -s "$SERIAL" shell dumpsys package jp.ydog.kelpi` to verify the installed package, version name, and version code.
 
-API 36 installation does not establish API 26 behavior. Test API 26 separately when claiming support for the signed release. The [compatibility notes](compatibility.md) describe earlier debug APK results and their limits; they do not verify this signed asset.
+API 36 installation does not establish API 26 behavior. Test API 26 separately when claiming support for the signed release. See the [R03 verification record](evidence/r03/README.md) for the signed v0.1.0 asset and the [compatibility notes](compatibility.md) for the earlier debug APK results.
