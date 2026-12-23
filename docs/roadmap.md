@@ -106,6 +106,7 @@ The one-host release and the Core coverage milestone do not depend on these pack
 
 See the [initial feasibility findings](evidence/initial-feasibility.md) for earlier observations and open checks.
 
+- [R03: signed APK distribution](evidence/r03/README.md) passed download, signature, installation, and first-launch checks for the public v0.1.0 APK on an API 36 emulator.
 - [HC01: Core operation source inventory](evidence/hc01/README.md) records the schema, SDK calls, Android coverage, and open lifecycle checks. R01 remains pending.
 - [P01: interactive Pi fixture](evidence/p01/README.md) records same-session observation by a second local Core client.
 - [P02: first-flow operation inventory](evidence/p02/inventory.md) distinguishes documented operations from those that still need a live probe or stay in the terminal.

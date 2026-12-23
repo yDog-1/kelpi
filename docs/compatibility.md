@@ -24,6 +24,6 @@ On stock Android 8.0 (API 26, x86_64 SDK image revision 1), the same debug APK s
 
 For this prototype, use a dedicated SSH key that is not authorized on production hosts. To revoke the key, remove its public key from the test host's authorized keys. Do not use production secrets for testing.
 
-The emulator results do not establish cloud backup, physical-device behavior, or manufacturer-specific device transfer. An unsigned release APK was inspected for renderer packaging and backup configuration, but inspection does not establish runtime behavior. No release-signed APK has been verified by download and installation.
+The emulator results do not establish cloud backup, physical-device behavior, or manufacturer-specific device transfer. An unsigned release APK was inspected for renderer packaging and backup configuration, but inspection does not establish runtime behavior. See the [R03 signed APK distribution record](evidence/r03/README.md) for separate verification of the published v0.1.0 APK.
 
 The walkthrough does not establish screen-off connectivity, automatic recovery after a full network outage, missed notification delivery, conversation history or resume, simultaneous hosts, or switching among multiple live structured chats. Starting, killing, and removing Core terminals from Kelpi remain [roadmap work](roadmap.md#4-built-in-core-coverage). Password authentication is not supported.
