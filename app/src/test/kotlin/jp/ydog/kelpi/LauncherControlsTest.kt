@@ -1,7 +1,7 @@
 package jp.ydog.kelpi
 
+import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.hoststorage.SavedHostOwner.ProfileSummary
-import jp.ydog.kelpi.hoststorage.StructuredTerminalAddress
 import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.transport.HostTrustFailure.Reason
 import org.junit.Assert.assertEquals

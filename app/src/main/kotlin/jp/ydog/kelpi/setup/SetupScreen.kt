@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.keys.SshKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

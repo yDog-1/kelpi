@@ -32,7 +32,7 @@ fun main() = runBlocking {
         val pid = before.pid
         check(before.state == "live" && pid is OptionalNullable.Value && pid.value > 0u)
         val engine = ProbeEngine()
-        val owner = TerminalAttachmentOwner(session, engine)
+        val owner = TerminalAttachmentOwner(engine, sdkTerminalAttach(session))
         val target = TerminalTarget(TerminalId(run.address))
         val old = owner.attach(target, 80u, 24u)
         val oldReader = launch { old.receive() }

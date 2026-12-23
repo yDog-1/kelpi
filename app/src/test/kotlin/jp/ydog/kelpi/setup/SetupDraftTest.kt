@@ -1,6 +1,6 @@
 package jp.ydog.kelpi.setup
 
-import jp.ydog.kelpi.hoststorage.StructuredTerminalAddress
+import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.keys.SshKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,10 +37,28 @@ class SetupDraftTest {
         assertEquals("example.org", input.host)
         assertEquals(2222, input.port)
         assertEquals("alice", input.username)
-        assertEquals(preview, input.hostKey)
+        assertTrue(preview.blob().contentEquals(input.hostKeyBlob()))
         assertTrue(preview.fingerprint.startsWith("SHA256:"))
         assertSame(credential, input.credential)
         assertNull(input.structuredTerminal)
+    }
+
+    @Test
+    fun submittedPinCannotBeChangedThroughReturnedBytes() {
+        val expected = Base64.getDecoder().decode(pin.split(' ')[1])
+        val input = ready().consume()!!
+        input.hostKeyBlob().fill(0)
+        assertTrue(expected.contentEquals(input.hostKeyBlob()))
+    }
+
+    @Test
+    fun editingOnlyThePinCommentKeepsConfirmation() {
+        val draft = ready()
+        val key = pin.split(' ').take(2).joinToString(" ")
+        draft.hostKey = "$key new comment"
+
+        val input = draft.consume()!!
+        assertTrue(Base64.getDecoder().decode(key.substringAfter(' ')).contentEquals(input.hostKeyBlob()))
     }
 
     @Test

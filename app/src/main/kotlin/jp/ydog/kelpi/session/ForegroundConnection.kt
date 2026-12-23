@@ -1,7 +1,5 @@
 package jp.ydog.kelpi.session
 
-import jp.ydog.herdr.kt.session.HerdrSession
-import jp.ydog.herdr.kt.session.SessionException
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.persistence.DraftController
@@ -61,7 +59,7 @@ internal class ForegroundConnection(
         data object Closed : Phase
 
         data class Ready(
-            val core: HerdrSession,
+            val core: ConnectedCore,
             val client: SessionClient,
             val scope: CoroutineScope,
             val live: Live,
@@ -87,26 +85,32 @@ internal class ForegroundConnection(
 
     /** Run renderer jobs in [ownerScope]. Revocation cancels them before a new lease is issued. */
     data class TerminalAccess(
-        val core: HerdrSession,
+        val attach: TerminalAttach,
         val ownerScope: CoroutineScope,
     )
 
     inner class Live(
         val chat: ChatController,
-        core: HerdrSession,
+        private val core: ConnectedCore,
         connectionScope: CoroutineScope,
     ) {
         private val terminalJob = SupervisorJob(connectionScope.coroutineContext[Job])
-        private val lease = TerminalAccess(core, CoroutineScope(connectionScope.coroutineContext + terminalJob))
+        private val terminalScope = CoroutineScope(connectionScope.coroutineContext + terminalJob)
+        private val lease =
+            TerminalAccess(
+                TerminalAttach { target, cols, rows ->
+                    terminalJob.ensureActive()
+                    core.terminal.open(target, cols, rows)
+                },
+                terminalScope,
+            )
 
         val terminal: TerminalAccess?
             get() {
                 val current = state.value
                 val ready = current.phase as? Phase.Ready
-                return lease.takeIf { ready?.live === this && current.trustFailure == null && !it.core.isClosed && terminalJob.isActive }
+                return lease.takeIf { ready?.live === this && current.trustFailure == null && !core.isClosed && terminalJob.isActive }
             }
-
-        val core: HerdrSession? get() = terminal?.core
 
         internal fun revokeTerminal() = terminalJob.cancel()
 
@@ -129,7 +133,7 @@ internal class ForegroundConnection(
                         Phase.Failed -> Status.FAILED
                         Phase.Closed -> Status.CLOSED
                     }
-                val live = (current.phase as? Phase.Ready)?.live?.takeIf { it.core != null }
+                val live = (current.phase as? Phase.Ready)?.live?.takeIf { it.terminal != null }
                 Access(Summary(status, current.trustFailure), live)
             }.distinctUntilChanged()
     val summary = access.map { it.summary }.distinctUntilChanged()
@@ -225,14 +229,14 @@ internal class ForegroundConnection(
         coreConnection.withCore { core ->
             coroutineScope {
                 launch(start = CoroutineStart.UNDISPATCHED) { watchCoreClosure(core) }
-                val client = checkNotNull(withTimeoutOrNull(15_000) { coreConnection.sessions(core, this@coroutineScope) })
+                val client = checkNotNull(withTimeoutOrNull(15_000) { core.sessions(this@coroutineScope) })
                 publishReady(core, client, this)
             }
         }
     }
 
     private suspend fun publishReady(
-        core: HerdrSession,
+        core: ConnectedCore,
         client: SessionClient,
         scope: CoroutineScope,
     ) = withContext(chatDispatcher) {
@@ -246,12 +250,10 @@ internal class ForegroundConnection(
         }
     }
 
-    private suspend fun watchCoreClosure(core: HerdrSession) {
+    private suspend fun watchCoreClosure(core: ConnectedCore) {
         try {
-            // The pinned SDK has no awaitClosed API. Session closure closes this notification
-            // queue with a SessionException. This owner does not subscribe to notifications.
-            while (true) core.receiveNotification()
-        } catch (failure: SessionException) {
+            core.awaitClosure()
+        } catch (failure: CoreClosed) {
             synchronized(lock) {
                 if (state.value.phase is Phase.Ready) setPhase(Phase.Disconnecting)
             }

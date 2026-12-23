@@ -14,26 +14,27 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
+import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
 
 @Composable
 internal fun ChatScreen(
-    controller: ChatController,
-    enableReconnect: Boolean = false,
-    onTerminal: ((TerminalTarget) -> Unit)? = null,
+    state: ChatViewState,
+    enableReconnect: Boolean,
+    onTerminal: ((TerminalTarget) -> Unit)?,
+    onSelect: (TerminalId) -> Unit,
+    onEdit: (String) -> Unit,
+    onRetry: () -> Unit,
+    onSend: () -> Unit,
+    onReconnect: () -> Unit,
 ) {
-    val state by controller.state.collectAsState()
     val option = state.option
-    val chat = option?.chat
-    val drafts = controller.drafts
 
     Column(
         modifier =
@@ -52,7 +53,7 @@ internal fun ChatScreen(
         }
         Text(stringResource(R.string.chat_select_session))
         state.sessions.forEach { item ->
-            TextButton(onClick = { controller.select(item.terminal.id) }) {
+            TextButton(onClick = { onSelect(item.terminal.id) }) {
                 Text(
                     if (option?.terminal?.id == item.terminal.id) {
                         stringResource(R.string.chat_selected_session, item.terminal.id.value)
@@ -66,13 +67,13 @@ internal fun ChatScreen(
             if (onTerminal != null) {
                 TextButton(onClick = { onTerminal(option.terminal) }) { Text(stringResource(R.string.chat_open_terminal)) }
             }
-            if (chat == null) {
+            if (option.chat == null) {
                 Text(stringResource(if (onTerminal == null) R.string.chat_unavailable else R.string.chat_terminal_only))
             } else {
                 if (enableReconnect && state.canReconnect) {
                     Button(
                         enabled = !state.reconnecting,
-                        onClick = { controller.reconnect(chat) },
+                        onClick = onReconnect,
                     ) { Text(if (state.reconnecting) "Checking response…" else "Reconnect") }
                 }
                 when (val phase = state.phase) {
@@ -119,33 +120,34 @@ internal fun ChatScreen(
                 }
                 val draftState = state.draft
                 val draft = draftState?.text.orEmpty()
-                if (draftState?.error != null) {
-                    Text(stringResource(R.string.draft_storage_failed))
-                    TextButton(onClick = { drafts.retry(chat.session) }) { Text(stringResource(R.string.draft_storage_retry)) }
-                }
-                if (drafts.persistent && draftState != null && !draftState.loading && draftState.error == null) {
-                    Text(
-                        stringResource(
-                            if (draftState.savedRevision ==
-                                draftState.revision
-                            ) {
-                                R.string.draft_saved
-                            } else {
-                                R.string.draft_saving
-                            },
-                        ),
-                    )
+                when (draftState?.status) {
+                    DraftStatus.Error -> {
+                        Text(stringResource(R.string.draft_storage_failed))
+                        TextButton(onClick = onRetry) { Text(stringResource(R.string.draft_storage_retry)) }
+                    }
+
+                    DraftStatus.Saved -> {
+                        Text(stringResource(R.string.draft_saved))
+                    }
+
+                    DraftStatus.Saving -> {
+                        Text(stringResource(R.string.draft_saving))
+                    }
+
+                    else -> {
+                        Unit
+                    }
                 }
                 OutlinedTextField(
                     value = draft,
-                    enabled = draftState != null && !draftState.loading && draftState.error == null,
-                    onValueChange = { if (it.length <= 65_536) drafts.edit(chat.session, it) },
+                    enabled = draftState?.editable == true,
+                    onValueChange = onEdit,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.chat_message)) },
                 )
                 Button(
                     enabled = state.canSend,
-                    onClick = { controller.send(chat) },
+                    onClick = onSend,
                 ) { Text(stringResource(R.string.chat_send)) }
             }
         }

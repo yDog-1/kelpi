@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+internal const val DRAFT_MAX_LENGTH = 65_536
+
 val draftIoDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 interface DraftPersistence {
@@ -143,7 +145,7 @@ class DraftController(
         text: String,
     ): Boolean {
         check(!retired) { "Draft owner is retired" }
-        require(text.length <= 65_536)
+        require(text.length <= DRAFT_MAX_LENGTH)
         if (session !in entries) load(session)
         val entry = entries.getValue(session)
         if (!entry.loaded || entry.state.loading) return false

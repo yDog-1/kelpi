@@ -15,22 +15,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.kelpi.chat.ChatController
-import jp.ydog.kelpi.chat.ChatScreen
+import jp.ydog.kelpi.chat.ChatRoute
+import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalTarget
 import kotlinx.coroutines.CoroutineScope
 
 @Composable
 internal fun ConnectedChat(
-    core: HerdrSession,
+    attach: TerminalAttach,
     chat: ChatController,
     ownerScope: CoroutineScope,
 ) {
     var target by remember(chat) { mutableStateOf<TerminalTarget?>(null) }
     val terminal = target
     if (terminal == null) {
-        ChatScreen(chat, enableReconnect = true, onTerminal = { target = it })
+        ChatRoute(chat, enableReconnect = true, onTerminal = { target = it })
     } else {
         var keyboard by remember(terminal) { mutableStateOf(false) }
         BackHandler { target = null }
@@ -41,7 +41,7 @@ internal fun ConnectedChat(
             }
             Text(terminal.id.value)
             TerminalPane(
-                core,
+                attach,
                 terminal,
                 Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "Terminal pane" },
                 showKeyboard = keyboard,

@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.InMemorySshHostKeyStore
 import jp.ydog.herdr.kt.transport.ssh.SshCredentials
@@ -34,8 +33,10 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.persistence.draftIoDispatcher
+import jp.ydog.kelpi.session.ConnectedCore
 import jp.ydog.kelpi.session.CoreConnection
 import jp.ydog.kelpi.session.SessionClient
+import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -72,8 +73,8 @@ fun DevelopmentConnection(
             val host = FixtureHost(config)
             host.withCore { core ->
                 coroutineScope {
-                    val client = checkNotNull(withTimeoutOrNull(15_000) { host.sessions(core, this@coroutineScope) })
-                    connection = Connection.Ready(core, client, this, config.draftProfileId, host.trust)
+                    val client = checkNotNull(withTimeoutOrNull(15_000) { core.sessions(this@coroutineScope) })
+                    connection = Connection.Ready(core.terminal, client, this, config.draftProfileId, host.trust)
                     awaitCancellation()
                 }
             }
@@ -123,7 +124,7 @@ fun DevelopmentConnection(
                     }
                 if (current.draftProfileId == null) Text(stringResource(R.string.draft_memory_only))
                 Text(label)
-                OrdinaryConnectedScreen(current.core, chat, current.scope)
+                OrdinaryConnectedScreen(current.attach, chat, current.scope)
             }
         }
     }
@@ -141,7 +142,7 @@ private sealed interface Connection {
     ) : Connection
 
     data class Ready(
-        val core: HerdrSession,
+        val attach: TerminalAttach,
         val client: SessionClient,
         val scope: CoroutineScope,
         val draftProfileId: HostProfileId?,
@@ -159,7 +160,7 @@ data class HostConfig(
     val draftProfileId: HostProfileId? = null,
 )
 
-class FixtureHost(
+private class FixtureHost(
     config: HostConfig,
 ) {
     private val host = config.host.also { require(it.isNotBlank()) }
@@ -199,10 +200,5 @@ class FixtureHost(
 
     private val connection = CoreConnection(structuredTarget, { open("kelpi-s05-core") }, { open("kelpi-s05-pi") })
 
-    suspend fun withCore(use: suspend (HerdrSession) -> Unit) = connection.withCore(use)
-
-    suspend fun sessions(
-        core: HerdrSession,
-        scope: CoroutineScope,
-    ): SessionClient = connection.sessions(core, scope)
+    suspend fun withCore(use: suspend (ConnectedCore) -> Unit) = connection.withCore(use)
 }

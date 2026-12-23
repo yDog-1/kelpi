@@ -12,7 +12,14 @@ private const val MAX_LINE_LENGTH = 16384
 private const val RSA = "ssh-rsa"
 private val publicKeyLine = Regex("[ \\t]*$RSA[ \\t]+([A-Za-z0-9+/]+={0,2})(?:[ \\t]+.*)?")
 
-internal fun parseSetupHostKey(text: String): SshHostKey? {
+internal data class SetupHostKey(
+    private val encoded: String,
+    val fingerprint: String,
+) {
+    fun blob(): ByteArray = Base64.getDecoder().decode(encoded)
+}
+
+internal fun parseSetupHostKey(text: String): SetupHostKey? {
     if (text.length > MAX_LINE_LENGTH) return null
     val line = if (text.endsWith("\r\n")) text.dropLast(2) else text.removeSuffix("\n")
     if (line.any { (it.isISOControl() && it != '\t') || it == '\u2028' || it == '\u2029' }) return null
@@ -20,7 +27,7 @@ internal fun parseSetupHostKey(text: String): SshHostKey? {
     return try {
         val blob = Base64.getDecoder().decode(encoded)
         if (Base64.getEncoder().encodeToString(blob) != encoded || !validRsaBlob(blob)) return null
-        SshHostKey.fromBlob(blob)
+        SetupHostKey(encoded, SshHostKey.fromBlob(blob).fingerprint)
     } catch (_: IllegalArgumentException) {
         null
     } catch (_: GeneralSecurityException) {

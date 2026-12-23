@@ -1,10 +1,5 @@
 package jp.ydog.kelpi.session
 
-import jp.ydog.herdr.kt.rpc.generated.Optional
-import jp.ydog.herdr.kt.rpc.generated.TerminalAttachRpc
-import jp.ydog.herdr.kt.session.ChannelEvent
-import jp.ydog.herdr.kt.session.ChannelStream
-import jp.ydog.herdr.kt.session.HerdrSession
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,8 +15,29 @@ interface TerminalEngine {
     )
 }
 
+internal sealed interface TerminalEvent {
+    data class Data(
+        val bytes: ByteArray,
+    ) : TerminalEvent
+
+    data class Resize(
+        val cols: UShort,
+        val rows: UShort,
+    ) : TerminalEvent
+
+    data object Closed : TerminalEvent
+}
+
+internal fun interface TerminalAttach {
+    suspend fun open(
+        target: TerminalTarget,
+        cols: UShort,
+        rows: UShort,
+    ): TerminalStream
+}
+
 internal interface TerminalStream {
-    suspend fun receive(): ChannelEvent
+    suspend fun receive(): TerminalEvent
 
     suspend fun write(bytes: ByteArray)
 
@@ -33,23 +49,6 @@ internal interface TerminalStream {
     )
 
     suspend fun close()
-}
-
-private class SdkTerminalStream(
-    private val stream: ChannelStream,
-) : TerminalStream {
-    override suspend fun receive(): ChannelEvent = stream.receive()
-
-    override suspend fun write(bytes: ByteArray) = stream.write(bytes)
-
-    override suspend fun writeAutomaticInput(bytes: ByteArray) = stream.writeAutomaticInput(bytes)
-
-    override suspend fun resize(
-        cols: UShort,
-        rows: UShort,
-    ) = stream.resize(cols, rows)
-
-    override suspend fun close() = stream.close()
 }
 
 /** One attachment generation. Retain this instance in engine callbacks, not a mutable current stream. */
@@ -68,15 +67,15 @@ class TerminalAttachment internal constructor(
                 while (true) {
                     if (lock.withLock { !active }) return
                     when (val event = stream.receive()) {
-                        is ChannelEvent.Data -> {
+                        is TerminalEvent.Data -> {
                             lock.withLock { if (active) engine.output(event.bytes) }
                         }
 
-                        is ChannelEvent.Resize -> {
+                        is TerminalEvent.Resize -> {
                             lock.withLock { if (active) engine.remoteResize(event.cols, event.rows) }
                         }
 
-                        is ChannelEvent.Closed -> {
+                        TerminalEvent.Closed -> {
                             lock.withLock { active = false }
                             return
                         }
@@ -120,25 +119,10 @@ class TerminalAttachment internal constructor(
 }
 
 /** Own one instance per engine; replacement invalidates the previous generation first. */
-class TerminalAttachmentOwner internal constructor(
+internal class TerminalAttachmentOwner(
     private val engine: TerminalEngine,
-    private val open: suspend (TerminalTarget, UShort, UShort) -> TerminalStream,
+    private val attach: TerminalAttach,
 ) {
-    constructor(session: HerdrSession, engine: TerminalEngine) : this(
-        engine,
-        { target, cols, rows ->
-            val result =
-                TerminalAttachRpc.attach(
-                    session = session,
-                    cols = cols,
-                    rows = rows,
-                    terminal = target.id.value,
-                    resizeNotifications = Optional.Value(true),
-                )
-            SdkTerminalStream(checkNotNull(session.stream(result.channel)))
-        },
-    )
-
     private val lock = Mutex()
     private var current: TerminalAttachment? = null
 
@@ -150,7 +134,7 @@ class TerminalAttachmentOwner internal constructor(
         lock.withLock {
             current?.close()
             current = null
-            TerminalAttachment(open(target, cols, rows), engine).also { current = it }
+            TerminalAttachment(attach.open(target, cols, rows), engine).also { current = it }
         }
 
     suspend fun close() {

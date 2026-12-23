@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.kelpi.chat.DraftStatus
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.ForegroundConnection.Command
@@ -211,6 +212,7 @@ class ForegroundConnectionTest {
             assertNull(blocked.live)
             assertNull(live.terminal)
             assertFalse(terminal.ownerScope.isActive)
+            assertTrue(runCatching { terminal.attach.open(session.terminal, 80u, 24u) }.exceptionOrNull() is CancellationException)
             assertEquals(original, client.currentRun.value)
             assertEquals(CHANGED, trustFailure { client.send(session, RequestId("different"), "new prompt") })
             coreTrusted = false
@@ -225,7 +227,6 @@ class ForegroundConnectionTest {
             val restored = checkNotNull(owner.access.first().live)
             assertSame(live.chat, restored.chat)
             val restoredTerminal = checkNotNull(restored.terminal)
-            assertSame(terminal.core, restoredTerminal.core)
             assertTrue(restoredTerminal.ownerScope.isActive)
             assertNull(live.terminal)
             assertNull(owner.state.value.trustFailure)
@@ -277,8 +278,8 @@ class ForegroundConnectionTest {
             val options = ready.client.sessions.value
             val session = checkNotNull(options.single().chat)
             chat.select(target.id)
-            chat.state.first { it.draft?.loading == false }
-            assertTrue(chat.drafts.edit(session.session, "keep this draft"))
+            chat.state.first { it.draft?.status == DraftStatus.Ready }
+            assertTrue(chat.editDraft(session, "keep this draft"))
             chat.state.first { it.canSend }
 
             val retryOpens = listOf(Command.CORE, Command.BRIDGE, Command.BRIDGE, Command.CORE)
@@ -296,7 +297,7 @@ class ForegroundConnectionTest {
                 assertTrue(owner.retryTrust())
                 val restored = owner.ready().live
                 assertSame(chat, restored.chat)
-                assertSame(terminal.core, restored.terminal?.core)
+                assertTrue(checkNotNull(restored.terminal).ownerScope.isActive)
                 assertTrue(probe.closed)
                 assertEquals(retryOpens, opened)
                 assertEquals(listOf("identity"), operations)
@@ -473,6 +474,7 @@ class ForegroundConnectionTest {
 
             owner.connect()
             val ready = owner.ready()
+            val terminal = checkNotNull(ready.live.terminal)
             val client = ready.client
             val session =
                 checkNotNull(
@@ -487,9 +489,10 @@ class ForegroundConnectionTest {
             try {
                 first.endInput()
                 first.transportClosed.await()
-                assertTrue(ready.core.isClosed)
+                assertNull(ready.live.terminal)
                 val phase = withTimeoutOrNull(3_000) { owner.state.first { it.phase != ready }.phase }
-                assertEquals("phase after SDK closed Core", Phase.Disconnecting, phase ?: owner.state.value.phase)
+                assertEquals("phase after Core closed", Phase.Disconnecting, phase ?: owner.state.value.phase)
+                assertFalse(terminal.ownerScope.isActive)
                 cleaning.await()
                 owner.connect()
                 assertEquals(1, cores.size)
@@ -506,7 +509,7 @@ class ForegroundConnectionTest {
             owner.connect()
             val fresh = owner.ready()
             assertEquals(2, cores.size)
-            assertFalse(fresh.core.isClosed)
+            assertTrue(checkNotNull(fresh.live.terminal).ownerScope.isActive)
             assertNull(fresh.client.currentRun.value)
             assertEquals(listOf("identity", "prompt-v4", "identity"), messages)
             owner.close()

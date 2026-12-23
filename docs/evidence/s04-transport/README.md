@@ -1,6 +1,6 @@
 # S04 terminal transport probe
 
-This historical JVM probe compiles the repository's `TerminalAttachment.kt` and `Session.kt` with the locally published herdr-kt snapshot. It calls `TerminalAttachmentOwner`, not the SDK stream directly. Core runs a synthetic shell in private local state. No Pi process or Android device is involved.
+This JVM probe compiles the repository's terminal attachment code and SDK adapter with the locally published herdr-kt snapshot. It calls `TerminalAttachmentOwner`, not the SDK stream directly. Core runs a synthetic shell in private local state. No Pi process or Android device is involved.
 
 ## Run
 

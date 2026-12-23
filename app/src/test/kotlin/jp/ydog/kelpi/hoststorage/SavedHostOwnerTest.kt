@@ -1,6 +1,9 @@
 package jp.ydog.kelpi.hoststorage
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.herdr.kt.transport.ssh.SshHostKey
+import jp.ydog.kelpi.host.SetupInput
+import jp.ydog.kelpi.host.StructuredTerminalAddress
 import jp.ydog.kelpi.keys.SshKey
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.DraftPersistence
@@ -13,7 +16,6 @@ import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.setup.SetupDraft
-import jp.ydog.kelpi.setup.SetupInput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -69,7 +71,8 @@ class SavedHostOwnerTest {
                     CoreReplies()
                 }
             val (id) = create(owner)
-            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", setupInput().hostKey.fingerprint, null)
+            val fingerprint = SshHostKey.fromBlob(setupInput().hostKeyBlob()).fingerprint
+            val expected = SavedHostOwner.ProfileSummary(id, "example.org", 22, "user", fingerprint, null)
             assertEquals(expected, owner.profileSummary())
             val restored = owner()
             assertEquals(id, restored.load())
@@ -298,7 +301,7 @@ class SavedHostOwnerTest {
             assertEquals(listOf(attempted.last()), profiles.ids())
             assertNull(owner.setup())
             val reloaded = checkNotNull(profiles.load(attempted.last()))
-            assertArrayEquals(input.hostKey.blob(), reloaded.trustedHostKey())
+            assertArrayEquals(input.hostKeyBlob(), reloaded.trustedHostKey())
             assertArrayEquals(input.credential.privateKeyPem(), reloaded.privateKey())
         }
 
@@ -362,7 +365,7 @@ class SavedHostOwnerTest {
             owner.connect(id)
             val current = checkNotNull(state.first { it.live != null }.live)
             assertNotEquals(old.chat, current.chat)
-            assertNull(old.core)
+            assertNull(old.terminal)
             assertEquals("not yet sent", draft(id).read(session))
             assertEquals(2, transports.size)
             val terminal = checkNotNull(current.terminal)
@@ -416,7 +419,7 @@ class SavedHostOwnerTest {
 
             transports.single().endInput()
             observer.first { it.summary.status == Status.FAILED }
-            assertNull(live.core)
+            assertNull(live.terminal)
             val afterEof = checkNotNull(owner.observe(id)).first()
             assertEquals(Status.FAILED, afterEof.summary.status)
             assertNull(afterEof.live)
