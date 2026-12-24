@@ -42,6 +42,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Add an intentionally failing test for this temporary PR
+        run: |
+          cat > app/src/test/kotlin/jp/ydog/kelpi/CiFailureProbeTest.kt <<'EOF'
+          package jp.ydog.kelpi
+
+          import org.junit.Assert.fail
+          import org.junit.Test
+
+          class CiFailureProbeTest {
+              @Test
+              fun verifiesThatCiReportsAFailingTest() {
+                  fail("Intentional assertion failure for issue #122")
+              }
+          }
+          EOF
       - name: Run debug JVM unit tests
         id: tests
         run: ./gradlew :app:testDebugUnitTest
