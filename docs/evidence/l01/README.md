@@ -1,5 +1,7 @@
 # Verify placement in an existing Herdr App Space
 
+For the separate versioned creation and desktop rename probe, see [creation evidence](creation.md).
+
 Start a terminal with `herdr.space` set to an existing Space ID. Check that Herdr App adds the terminal once and preserves a nearby desktop rename. [W01](../w01/README.md) separately verifies Android browsing and desktop parking. This probe does not run Kelpi.
 
 ## Start an isolated runtime
