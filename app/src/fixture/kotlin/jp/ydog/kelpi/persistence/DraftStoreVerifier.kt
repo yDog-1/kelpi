@@ -3,6 +3,7 @@ package jp.ydog.kelpi.persistence
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import jp.ydog.kelpi.session.PiSessionId
 
 class DraftStoreVerifier : BroadcastReceiver() {
@@ -31,6 +32,27 @@ class DraftStoreVerifier : BroadcastReceiver() {
             when (action) {
                 "jp.ydog.kelpi.d01.SEED" -> {
                     expect(store.notificationDisclosure() == NotificationDisclosure.Hidden, "Disclosure default was not Hidden")
+                    SQLiteDatabase
+                        .openDatabase(
+                            context.noBackupFilesDir.resolve("settings-and-drafts.db").path,
+                            null,
+                            SQLiteDatabase.OPEN_READWRITE,
+                        ).use { db ->
+                            for (value in listOf("Content", "future-value")) {
+                                db.execSQL(
+                                    "INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)",
+                                    arrayOf("notification_disclosure", value),
+                                )
+                                expect(
+                                    store.notificationDisclosure() == NotificationDisclosure.Hidden,
+                                    "Legacy or unknown disclosure was not hidden",
+                                )
+                            }
+                        }
+                    store.setNotificationDisclosure(NotificationDisclosure.Hidden)
+                    expect(store.notificationDisclosure() == NotificationDisclosure.Hidden, "Hidden did not round trip")
+                    store.setNotificationDisclosure(NotificationDisclosure.Content)
+                    expect(store.notificationDisclosure() == NotificationDisclosure.Content, "Event kind did not round trip")
                     store.saveDraft(a, "draft a")
                     store.saveDraft(b, "draft b")
                     store.saveDraft(c, "draft c")
