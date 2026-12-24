@@ -1,0 +1,40 @@
+{ nixpkgs, core }:
+let
+  system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
+    system = "x86_64-linux";
+    modules = [ (nixpkgs + "/nixos/modules/virtualisation/qemu-vm.nix") ({ ... }: {
+      system.stateVersion = "25.11";
+      networking.hostName = "w01-disposable";
+      users.users.w01 = {
+        isNormalUser = true;
+        extraGroups = [ "systemd-journal" ];
+        initialPassword = "throwaway-not-for-authentication";
+        openssh.authorizedKeys.keys = [ (builtins.readFile ./client.pub) ];
+      };
+      environment.systemPackages = [ (/. + core) ];
+      systemd.tmpfiles.rules = [ "d /run/w01-core 0700 w01 users -" ];
+      services.openssh = {
+        enable = true;
+        settings = {
+          PasswordAuthentication = false;
+          KbdInteractiveAuthentication = false;
+          PermitRootLogin = "no";
+          SetEnv = "XDG_RUNTIME_DIR=/run/w01-core";
+          LogLevel = "VERBOSE";
+        };
+      };
+      systemd.services.w01-host-key = {
+        wantedBy = [ "multi-user.target" ];
+        after = [ "sshd.service" ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          echo "W01_HOST_KEY $(cat /etc/ssh/ssh_host_rsa_key.pub)" > /dev/ttyS0
+        '';
+      };
+      virtualisation.memorySize = 1024;
+      virtualisation.cores = 2;
+      virtualisation.forwardPorts = [{ from = "host"; host.address = "127.0.0.1"; host.port = 22222; guest.port = 22; }];
+      virtualisation.restrictNetwork = true;
+    }) ];
+  };
+in system.config.system.build.vm
