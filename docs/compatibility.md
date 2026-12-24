@@ -8,7 +8,7 @@ The [Space browsing](evidence/w01/README.md) and [parallel Pi chat](evidence/hc0
 
 Use the [SSH host setup guide](../host/README.md). Structured chat requires SSH Unix socket forwarding and the matching Kelpi Pi extension. Signed release builds include the terminal renderer. Standard debug and PR preview builds exclude it.
 
-These debug checks do not verify the signed v0.3.0 APK, in-place upgrades, API 26, or physical-device behavior.
+A separate [signed v0.3.0 APK check](evidence/r03/v0.3.0.md) verified installation and launch to SSH setup on a fresh API 36 x86_64 emulator. It did not test SSH or chat. These checks do not establish in-place upgrades, API 26, or physical-device behavior.
 
 ## Kelpi 0.2.0 (historical)
 
@@ -46,4 +46,4 @@ For this prototype, use a dedicated SSH key that is not authorized on production
 
 The emulator results do not establish cloud backup, physical-device behavior, or manufacturer-specific device transfer. An unsigned release APK was inspected for renderer packaging and backup configuration, but inspection does not establish runtime behavior. See the [R03 signed APK distribution record](evidence/r03/README.md) for separate verification of the published v0.1.0 APK.
 
-The walkthrough does not establish screen-off connectivity, automatic recovery after a full network outage, missed notification delivery, conversation history or resume, simultaneous hosts, or switching among multiple live structured chats. Starting, killing, and removing Core terminals from Kelpi remain [roadmap work](roadmap.md#4-built-in-core-coverage). Password authentication is not supported.
+The walkthrough does not establish screen-off connectivity, automatic recovery after a full network outage, missed notification delivery, conversation history or resume, simultaneous hosts, or switching among multiple live structured chats. Starting agents in shared spaces is part of the [parallel implementation milestone](roadmap.md#4-parallel-implementation-in-herdr-app-spaces). General terminal lifecycle controls remain [later work](roadmap.md#5-later-features). Password authentication is not supported.

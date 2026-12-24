@@ -1,7 +1,6 @@
 # Kelpi
 
-A native Android client for herdr-core with a chat-first
-interface and integrated terminal.
+A native Android client for herdr-core with chat and terminal access. The goal is to coordinate parallel coding agents in Herdr App spaces.
 
 > [!IMPORTANT]
 > Kelpi is in early development and is not yet ready for use.
@@ -37,7 +36,7 @@ herdr-core over SSH using herdr-kt.
 
 The one-host baseline connects to Core over SSH with `hc connect`. Structured Pi chat uses a host extension and SSH Unix socket forwarding. Use a build with the optional terminal renderer to open existing Core terminals. See the [host setup guide](host/README.md).
 
-Kelpi can browse existing Herdr App Spaces and switch between live Pi chats while another agent is responding. Creating Spaces, starting agents in Spaces, and push notifications are not available. See the [compatibility notes](docs/compatibility.md#kelpi-030) for tested configurations and the [roadmap](docs/roadmap.md) for planned work.
+Kelpi can browse existing Herdr App Spaces and switch between live Pi chats while another agent is responding. Creating Spaces, starting agents in Spaces, and push notifications are not available. The [next milestone](docs/roadmap.md#4-parallel-implementation-in-herdr-app-spaces) aims to coordinate two agents in shared Spaces and return to the right agent from a push notification. See the [compatibility notes](docs/compatibility.md#kelpi-030) for tested configurations.
 
 ## Technology Stack
 
