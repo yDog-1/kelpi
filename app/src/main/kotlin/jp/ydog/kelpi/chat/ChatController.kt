@@ -244,7 +244,14 @@ internal class ChatController(
         val chat = option?.chat
         val selectedAttempt = chat?.let { local.attempts[it.key] }
         val run = chat?.let { runs[it.key] }
-        val phase = if (chat == null) Phase.Idle else phaseFor(chat, selectedAttempt, run)
+        val phases =
+            sessions
+                .mapNotNull { item ->
+                    item.chat?.let { session ->
+                        session.key to phaseFor(session, local.attempts[session.key], runs[session.key])
+                    }
+                }.toMap()
+        val phase = phases[chat?.key] ?: Phase.Idle
         val available = phase == Phase.Idle || phase is Phase.Rejected || phase is Phase.Settled
         val reconnecting = chat != null && chat.key in local.reconnecting
         val hasCapacity =
@@ -256,6 +263,7 @@ internal class ChatController(
         val draft = drafts[chat?.session]
         return ChatViewState(
             sessions = sessions,
+            phases = phases,
             groups = groups,
             selectedScope = local.selectedScope,
             selectionEpoch = local.selectionEpoch,
@@ -275,6 +283,7 @@ internal class ChatController(
 
 internal data class ChatViewState(
     val sessions: List<SessionOption>,
+    val phases: Map<ChatSessionKey, Phase>,
     val groups: List<BrowserGroup>,
     val selectedScope: SpaceScope,
     val selectionEpoch: Long,

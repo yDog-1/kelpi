@@ -90,14 +90,36 @@ internal fun ChatScreen(
             }
         }
         group.sessions.forEach { item ->
+            val phase = item.chat?.let { state.phases[it.key] }
             TextButton(onClick = { onSelect(group, item) }) {
-                Text(
-                    if (option?.terminal?.id == item.terminal.id) {
-                        stringResource(R.string.chat_selected_session, item.terminal.id.value)
-                    } else {
-                        item.terminal.id.value
-                    },
-                )
+                Column {
+                    Text(
+                        if (option?.terminal?.id == item.terminal.id) {
+                            stringResource(R.string.chat_selected_session, item.terminal.id.value)
+                        } else {
+                            item.terminal.id.value
+                        },
+                    )
+                    val status =
+                        when (phase) {
+                            Phase.Sending -> R.string.chat_sending
+                            Phase.Awaiting -> R.string.chat_awaiting
+                            Phase.Unknown -> R.string.chat_unknown
+                            is Phase.Rejected -> R.string.chat_failed
+                            is Phase.Receiving -> R.string.chat_receiving
+                            is Phase.Interrupted -> R.string.chat_interrupted
+                            is Phase.Settled -> R.string.chat_complete
+                            Phase.Idle, null -> null
+                        }
+                    if (status !=
+                        null
+                    ) {
+                        Text(
+                            stringResource(R.string.chat_local_activity, stringResource(status)),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
         }
         if (option != null) {

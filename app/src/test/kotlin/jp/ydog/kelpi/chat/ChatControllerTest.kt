@@ -158,6 +158,38 @@ class ChatControllerTest {
         }
 
     @Test
+    fun concurrentRunsShowTheirOwnProgressAndResponsesAcrossSwitches() =
+        scenario {
+            selectAndEdit(first, "A")
+            chat.send(first)
+            chat.await { it.phase == Phase.Awaiting }
+            val firstPrompt = client.prompts.single { it.session == first }
+            client.publish(ChatRun.Receiving(first, firstPrompt.request, ChatText("working A")))
+            chat.await { it.phase == Phase.Receiving("working A") }
+            selectAndEdit(other, "B")
+            chat.send(other)
+            chat.await { it.phase == Phase.Awaiting && it.phases[first.key] == Phase.Receiving("working A") }
+            val otherPrompt = client.prompts.single { it.session == other }
+            client.publish(ChatRun.Receiving(other, otherPrompt.request, ChatText("working B")))
+            chat.await { it.phases[first.key] == Phase.Receiving("working A") && it.phases[other.key] == Phase.Receiving("working B") }
+            client.publish(ChatRun.Settled(other, otherPrompt.request, ChatText("answer B"), TextCompleteness.Complete))
+            chat.await { it.phase == Phase.Settled("answer B", TextCompleteness.Complete) }
+            assertTrue(chat.editDraft(other, "draft B"))
+            chat.select(first.terminal.id)
+            chat.await { it.option?.chat == first && it.phase == Phase.Receiving("working A") }
+            client.publish(ChatRun.Settled(first, firstPrompt.request, ChatText("answer A"), TextCompleteness.Complete))
+            val firstDone = chat.await { it.phase == Phase.Settled("answer A", TextCompleteness.Complete) }
+            assertEquals(Phase.Settled("answer B", TextCompleteness.Complete), firstDone.phases[other.key])
+            assertTrue(chat.editDraft(first, "draft A"))
+            chat.select(other.terminal.id)
+            val otherDone = chat.await { it.option?.chat == other && it.draft?.text == "draft B" }
+            assertEquals(Phase.Settled("answer B", TextCompleteness.Complete), otherDone.phase)
+            chat.select(first.terminal.id)
+            assertEquals("draft A", chat.await { it.option?.chat == first && it.draft?.text == "draft A" }.draft?.text)
+            assertEquals(listOf("A", "B"), client.prompts.map { it.text })
+        }
+
+    @Test
     fun replacementDoesNotInheritDisappearedSessionsResultAfterAnotherSessionSends() =
         scenario {
             client.onSend = { prompt ->
