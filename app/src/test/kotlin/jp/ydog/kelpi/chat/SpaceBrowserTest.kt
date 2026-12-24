@@ -1,0 +1,215 @@
+package jp.ydog.kelpi.chat
+
+import jp.ydog.herdr.kt.compat.herdrapp.DocumentSource
+import jp.ydog.herdr.kt.compat.herdrapp.HerdrAppLayout
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutNode
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutSpace
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutTab
+import jp.ydog.herdr.kt.compat.herdrapp.PaneId
+import jp.ydog.herdr.kt.compat.herdrapp.TerminalAddress
+import jp.ydog.herdr.kt.rpc.generated.Terminal
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
+import jp.ydog.kelpi.session.ChatRun
+import jp.ydog.kelpi.session.ChatSessionKey
+import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.PiProcess
+import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.RequestId
+import jp.ydog.kelpi.session.SendOutcome
+import jp.ydog.kelpi.session.SessionClient
+import jp.ydog.kelpi.session.SessionOption
+import jp.ydog.kelpi.session.TerminalId
+import jp.ydog.kelpi.session.TerminalTarget
+import jp.ydog.kelpi.transport.HostTrustState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpaceBrowserTest {
+    private val one = SessionOption(TerminalTarget(TerminalId("one")), null)
+    private val two = SessionOption(TerminalTarget(TerminalId("two")), null)
+
+    @Test
+    fun spacesFollowDocumentOrderAndKeepUnplacedAccessible() {
+        val layout = snapshot(listOf(space("b", "Beta", "one"), space("a", "Alpha", null)), listOf("two"))
+        val groups = browserGroups(layout, listOf(one, two))
+        assertEquals(listOf("All terminals", "Beta", "Alpha", "Unplaced"), groups.map { it.name })
+        assertEquals(listOf(one), groups[1].sessions)
+        assertEquals(listOf(two), groups[3].sessions)
+        assertEquals(listOf(one, two), browserGroups(null, listOf(one, two)).single().sessions)
+        for (source in listOf(DocumentSource.ABSENT, DocumentSource.UNSUPPORTED)) {
+            val fallback =
+                layout.copy(
+                    source = source,
+                    spaces = listOf(LayoutSpace("b", "Beta", emptyList(), listOf(terminal("one"))), layout.spaces[1]),
+                )
+            assertEquals(listOf("All terminals", "Beta", "Alpha", "Unplaced"), browserGroups(fallback, listOf(one, two)).map { it.name })
+            assertEquals(listOf(one), browserGroups(fallback, listOf(one, two))[1].sessions)
+            assertEquals(listOf(one, two), browserGroups(fallback.copy(spaces = emptyList()), listOf(one, two)).single().sessions)
+        }
+        val remote = SessionOption(TerminalTarget(TerminalId("remote")), null)
+        val withRemote = browserGroups(layout, listOf(one, two, remote))
+        assertEquals(listOf(one, two, remote), withRemote.first().sessions)
+        assertEquals(listOf(two), withRemote.last().sessions)
+    }
+
+    @Test
+    fun staleCallbacksCannotSelectMovedTerminalOrActInOldScope() =
+        runBlocking {
+            val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+            try {
+                val client = Client()
+                client.sessions.value = listOf(one, two)
+                client.layout.value = snapshot(listOf(space("a", "Alpha", "one"), space("b", "Beta", "two")))
+                val controller =
+                    ChatController(
+                        client,
+                        DraftController(InMemoryDraftPersistence(), scope, Dispatchers.Unconfined, false),
+                        scope,
+                        MutableStateFlow(HostTrustState.Snapshot()),
+                    )
+                val alpha = controller.state.value.groups[1]
+                controller.selectScope(SpaceScope.Flat, alpha)
+                controller.select(alpha, one)
+                withTimeout(5_000) { controller.state.first { it.option == one } }
+                assertEquals(one, controller.state.value.option)
+                client.layout.value = snapshot(listOf(space("a", "Alpha", null), space("b", "Beta", "one")))
+                withTimeout(5_000) { controller.state.first { it.option == null } }
+                controller.select(alpha, one)
+                assertFalse(controller.isSelection(controller.state.value.selectionEpoch, alpha.scope, one))
+                assertNull(controller.state.value.option)
+                val beta = controller.state.value.groups[2]
+                controller.selectScope(alpha.scope, beta)
+                controller.select(beta, one)
+                withTimeout(5_000) { controller.state.first { it.option == one && it.selectedScope == beta.scope } }
+                controller.select(alpha, one)
+                assertFalse(controller.isSelection(controller.state.value.selectionEpoch, alpha.scope, one))
+                assertEquals(beta.scope, controller.state.value.selectedScope)
+                val oldEpoch = controller.state.value.selectionEpoch
+                val all =
+                    controller.state.value.groups
+                        .first()
+                controller.selectScope(beta.scope, all)
+                withTimeout(5_000) { controller.state.first { it.selectedScope == SpaceScope.Flat } }
+                controller.selectScope(SpaceScope.Flat, beta)
+                controller.select(beta, one)
+                withTimeout(5_000) { controller.state.first { it.option == one && it.selectedScope == beta.scope } }
+                assertFalse(controller.isSelection(oldEpoch, beta.scope, one))
+                controller.select(beta, two, oldEpoch)
+                assertEquals(one, controller.state.value.option)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun ambiguousSpaceIdsDoNotHideTerminalsOrCreateDuplicateChoices() {
+        val layout =
+            HerdrAppLayout.resolve(
+                listOf(terminal("one"), terminal("two")),
+                Json.parseToJsonElement(
+                    """{"spaces":[{"id":"a","name":"Alpha"},{"id":"a","name":"Duplicate"},{"id":"b","name":"Beta"}]}""",
+                ),
+            )
+        val groups = browserGroups(layout, listOf(one, two))
+        assertEquals(listOf("All terminals", "Beta", "Unplaced"), groups.map { it.name })
+        assertEquals(listOf(one, two), groups.first().sessions)
+    }
+
+    @Test
+    fun scopedSelectionDoesNotFollowAReplacementAtTheSameAddress() =
+        runBlocking {
+            val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+            try {
+                val original = LiveSession(one.terminal, PiProcess(42, "1"), PiSessionId("original"), null)
+                val replacement = original.copy(process = PiProcess(43, "2"), session = PiSessionId("replacement"))
+                val originalRow = one.copy(chat = original)
+                val replacementRow = one.copy(chat = replacement)
+                val client = Client()
+                client.sessions.value = listOf(one, two)
+                client.layout.value = snapshot(listOf(space("a", "Alpha", "one").copy(labelOnlyTerminals = listOf(terminal("two")))))
+                val controller =
+                    ChatController(
+                        client,
+                        DraftController(InMemoryDraftPersistence(), scope, Dispatchers.Unconfined, false),
+                        scope,
+                        MutableStateFlow(HostTrustState.Snapshot()),
+                    )
+                val alpha = controller.state.value.groups[1]
+                controller.selectScope(SpaceScope.Flat, alpha)
+                withTimeout(5_000) { controller.state.first { it.selectedScope == alpha.scope } }
+                client.sessions.value = listOf(one)
+                controller.select(alpha, one)
+                withTimeout(5_000) { controller.state.first { it.option == one } }
+                client.sessions.value = listOf(originalRow)
+                val selected = withTimeout(5_000) { controller.state.first { it.option == originalRow } }
+
+                client.sessions.value = listOf(one)
+                withTimeout(5_000) { controller.state.first { it.option == one } }
+                client.sessions.value = listOf(replacementRow)
+                controller.send(replacement)
+                val cleared =
+                    withTimeout(5_000) { controller.state.first { it.option == null && it.selectionEpoch > selected.selectionEpoch } }
+                assertEquals(emptyList<LiveSession>(), client.sends)
+                controller.select(alpha, originalRow, cleared.selectionEpoch)
+                assertFalse(controller.isSelection(cleared.selectionEpoch, alpha.scope, replacementRow))
+
+                controller.select(alpha, replacementRow, cleared.selectionEpoch)
+                withTimeout(5_000) { controller.state.first { it.option == replacementRow && it.draft?.editable == true } }
+                assertTrue(controller.editDraft(replacement, "fresh prompt"))
+                controller.send(replacement)
+                withTimeout(5_000) { controller.state.first { it.phase == Phase.Awaiting } }
+                assertEquals(listOf(replacement), client.sends)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    private fun snapshot(
+        spaces: List<LayoutSpace>,
+        unplaced: List<String> = emptyList(),
+    ) = LayoutSnapshot(spaces, unplaced.map(::terminal), DocumentSource.SUPPORTED, emptyList())
+
+    private fun terminal(address: String) = Terminal(address, emptyMap(), emptyList(), "/", "live", 0uL, "", 80u, 24u)
+
+    private fun space(
+        id: String,
+        name: String,
+        address: String?,
+    ): LayoutSpace {
+        if (address == null) return LayoutSpace(id, name, emptyList(), emptyList())
+        val root = LayoutNode.TerminalPane(PaneId("pane-$id"), TerminalAddress(address), terminal(address), emptyList())
+        return LayoutSpace(id, name, listOf(LayoutTab("tab-$id", "Tab", root, emptyList())), emptyList())
+    }
+
+    private class Client : SessionClient {
+        override val sessions = MutableStateFlow<List<SessionOption>>(emptyList())
+        override val layout = MutableStateFlow<LayoutSnapshot?>(null)
+        override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
+        val sends = mutableListOf<LiveSession>()
+
+        override suspend fun send(
+            session: LiveSession,
+            request: RequestId,
+            text: String,
+        ): SendOutcome {
+            sends.add(session)
+            return SendOutcome.Accepted
+        }
+
+        override suspend fun reconnect(session: LiveSession) = Unit
+    }
+}

@@ -1,6 +1,10 @@
 package jp.ydog.kelpi.session
 
+import jp.ydog.herdr.kt.compat.herdrapp.HerdrAppLayout
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
+import jp.ydog.herdr.kt.rpc.generated.DocGetRpc
 import jp.ydog.herdr.kt.rpc.generated.OptionalNullable
+import jp.ydog.herdr.kt.rpc.generated.Terminal
 import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
 import jp.ydog.herdr.kt.rpc.generated.TerminalListRpc
 import jp.ydog.herdr.kt.session.HerdrSession
@@ -23,6 +27,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 
 /** Bind only terminals local to the Core reached through this SSH connection. */
 internal class DynamicCoreSessions private constructor(
@@ -35,6 +40,7 @@ internal class DynamicCoreSessions private constructor(
     private val stateLock = Mutex()
     private val targetLocks = mutableMapOf<TerminalTarget, Mutex>()
     private val probeLimit = Semaphore(4)
+    override val layout = MutableStateFlow<LayoutSnapshot?>(null)
     override val sessions = MutableStateFlow(initial.map { SessionOption(it, null, ChatUnavailableReason.CHECKING) })
     override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
     private var bindings = emptyMap<TerminalTarget, Binding>()
@@ -43,6 +49,7 @@ internal class DynamicCoreSessions private constructor(
     private val negativeUntil = linkedMapOf<Int, Long>()
     private var positive = emptyMap<TerminalTarget, PositiveDiscovery>()
     private var generation = 0L
+    private var lastLayoutDocument: JsonElement? = null
 
     private data class Binding(
         val attachment: PiAttachment,
@@ -94,7 +101,7 @@ internal class DynamicCoreSessions private constructor(
             nowMillis: () -> Long,
             openSocket: suspend (Int) -> ByteStreamTransport,
         ): DynamicCoreSessions {
-            val targets = listTargets(core)
+            val targets = liveTerminals(core).targets()
             return DynamicCoreSessions(core, scope, openSocket, targets, nowMillis).also { client ->
                 scope.launch {
                     while (true) {
@@ -111,18 +118,24 @@ internal class DynamicCoreSessions private constructor(
             }
         }
 
-        private suspend fun listTargets(core: HerdrSession): List<TerminalTarget> =
-            TerminalListRpc
-                .list(core)
-                .terminals
-                .filter { it.state == "live" }
-                .map { TerminalTarget(TerminalId(it.address)) }
-                .distinct()
+        private suspend fun liveTerminals(core: HerdrSession): List<Terminal> =
+            TerminalListRpc.list(core).terminals.filter { it.state == "live" }
+
+        private fun List<Terminal>.targets(): List<TerminalTarget> = map { TerminalTarget(TerminalId(it.address)) }.distinct()
     }
 
-    private suspend fun sample(): List<Candidates> =
+    private suspend fun sample(targets: List<TerminalTarget>): List<Candidates> =
         coroutineScope {
-            listTargets(core).map { target -> async { candidates(target) } }.awaitAll()
+            targets.map { target -> async { candidates(target) } }.awaitAll()
+        }
+
+    private suspend fun readLayoutDocument(): JsonElement? =
+        try {
+            withTimeoutOrNull(5_000) { DocGetRpc.get(core, "herdr-app").value }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
 
     private suspend fun discover(
@@ -198,7 +211,17 @@ internal class DynamicCoreSessions private constructor(
 
     private suspend fun refreshSample() {
         val version = stateLock.withLock { ++generation }
-        val candidates = sample()
+        val terminals = liveTerminals(core)
+        scope.launch {
+            val document = readLayoutDocument()
+            stateLock.withLock {
+                if (version != generation) return@withLock
+                val currentDocument = document ?: lastLayoutDocument ?: return@withLock
+                lastLayoutDocument = currentDocument
+                layout.value = HerdrAppLayout.resolve(terminals, currentDocument)
+            }
+        }
+        val candidates = sample(terminals.targets())
         val cached =
             stateLock.withLock {
                 if (version != generation) return
@@ -333,7 +356,7 @@ internal class DynamicCoreSessions private constructor(
     }
 
     private suspend fun selected(target: TerminalTarget): Discovery? {
-        val all = sample()
+        val all = sample(liveTerminals(core).targets())
         val candidate = all.firstOrNull { it.target == target } ?: return null
         return when {
             !candidate.verified -> Discovery(candidate, null, ChatUnavailableReason.INVALID_BINDING)

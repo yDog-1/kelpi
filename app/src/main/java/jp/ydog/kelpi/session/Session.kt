@@ -1,6 +1,8 @@
 package jp.ydog.kelpi.session
 
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
 import jp.ydog.kelpi.transport.HostTrustFailure
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 @JvmInline
@@ -103,7 +105,10 @@ sealed interface ChatRun {
     ) : ChatRun
 }
 
+private val noLayout = MutableStateFlow<LayoutSnapshot?>(null)
+
 interface SessionClient {
+    val layout: StateFlow<LayoutSnapshot?> get() = noLayout
     val sessions: StateFlow<List<SessionOption>>
     val runs: StateFlow<Map<ChatSessionKey, ChatRun>>
 

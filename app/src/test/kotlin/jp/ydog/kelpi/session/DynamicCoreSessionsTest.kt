@@ -4,13 +4,22 @@ import jp.ydog.herdr.kt.protocol.BinaryFrame
 import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.SpaceScope
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -18,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -25,6 +35,190 @@ import org.junit.Test
 import java.io.IOException
 
 class DynamicCoreSessionsTest {
+    @Test
+    fun layoutUpdatesWithExternalDocumentAndTerminalMembership() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42).replace("\"labels\":{}", "\"labels\":{\"herdr.space\":\"s1\"}")))
+            core.document = """{"spaces":[{"id":"s1","name":"First","tabs":[]}]}"""
+            withSessions(core, setOf(42)) { client ->
+                resolved(client)
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "First" } }
+                assertEquals(
+                    "First",
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.name,
+                )
+                assertEquals(
+                    listOf("t1"),
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.labelOnlyTerminals
+                        ?.map { it.address },
+                )
+                core.document = """{"spaces":[{"id":"s1","name":"Changed","tabs":[]}]}"""
+                core.records = listOf(record("t2", 50))
+                (client as DynamicCoreSessions).refresh()
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "Changed" } }
+                assertEquals(
+                    "Changed",
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.name,
+                )
+                assertEquals(
+                    emptyList<String>(),
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.labelOnlyTerminals
+                        ?.map { it.address },
+                )
+                assertEquals(
+                    listOf("t2"),
+                    client.layout.value
+                        ?.unplaced
+                        ?.map { it.address },
+                )
+            }
+        }
+
+    @Test
+    fun hangingLayoutDoesNotDelayPiDiscovery() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.documentHangs = true
+            withSessions(core, setOf(42)) { client ->
+                assertEquals(live("t1", 42), withTimeout(1_000) { resolved(client) }.single().chat)
+                assertNull(client.layout.value)
+            }
+        }
+
+    @Test
+    fun lateDocumentCannotOverwriteNewerLayout() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document = """{"spaces":[{"id":"s1","name":"Old","tabs":[]}]}"""
+            core.documentHangs = true
+            withSessions(core, setOf(42)) { client ->
+                assertEquals(live("t1", 42), withTimeout(1_000) { resolved(client) }.single().chat)
+                withTimeout(1_000) { core.documentHeld.await() }
+                core.documentHangs = false
+                core.document = """{"spaces":[{"id":"s1","name":"New","tabs":[]}]}"""
+                (client as DynamicCoreSessions).refresh()
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "New" } }
+                core.releaseDocument()
+                delay(100)
+                assertEquals(
+                    "New",
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.name,
+                )
+            }
+        }
+
+    @Test
+    fun transientLayoutFailurePreservesScopedPiSelectionUntilSuccessfulRemoval() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+            withSessions(core, setOf(42)) { client ->
+                val option = resolved(client).single()
+                withTimeout(2_000) { client.layout.first { it != null } }
+                assertEquals(live("t1", 42), option.chat)
+                val controller = chatController(client)
+                val state = controller.state
+                val work = state.value.groups.single { it.name == "Work" }
+                controller.selectScope(SpaceScope.Flat, work)
+                controller.select(work, option)
+                val selection = withTimeout(2_000) { state.first { it.option == option && it.selectedScope == work.scope } }
+
+                core.documentUnavailable = true
+                refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
+                assertTrue("The same Pi should stay selected in Work", controller.isSelection(selection.selectionEpoch, work.scope, option))
+
+                core.documentUnavailable = false
+                core.document = """{"spaces":[{"id":"s1","name":"Work","tabs":[]}]}"""
+                client.refresh()
+                val removed = withTimeout(2_000) { state.first { it.selectedScope == work.scope && it.option == null } }
+                assertEquals(listOf(option), removed.groups.first().sessions)
+
+                core.document = "null"
+                client.refresh()
+                val missing = withTimeout(2_000) { state.first { it.selectedScope == SpaceScope.Flat } }
+                assertEquals(listOf(option), missing.groups.first().sessions)
+            }
+        }
+
+    @Test
+    fun terminalLabelMoveClearsScopedPiSelectionDuringLayoutFailure() =
+        runBlocking {
+            fun labeledRecord(space: String) = record("t1", 42).replace("\"labels\":{}", "\"labels\":{\"herdr.space\":\"$space\"}")
+            val core = DiscoveryCore(listOf(labeledRecord("a")))
+            core.document = """{"spaces":[{"id":"a","name":"Alpha","tabs":[]},{"id":"b","name":"Beta","tabs":[]}]}"""
+            withSessions(core, setOf(42)) { client ->
+                val option = resolved(client).single()
+                withTimeout(2_000) { client.layout.first { it != null } }
+                val controller = chatController(client)
+                val state = controller.state
+                val alpha = state.value.groups.single { it.name == "Alpha" }
+                controller.selectScope(SpaceScope.Flat, alpha)
+                controller.select(alpha, option)
+                val selection = withTimeout(2_000) { state.first { it.option == option && it.selectedScope == alpha.scope } }
+
+                core.records = listOf(labeledRecord("b"))
+                core.documentUnavailable = true
+                refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
+                assertFalse(
+                    "The moved Pi should no longer be selected in Alpha",
+                    controller.isSelection(selection.selectionEpoch, alpha.scope, option),
+                )
+                val moved = withTimeout(2_000) { state.first { it.selectedScope == alpha.scope && it.option == null } }
+                val beta = moved.groups.single { it.name == "Beta" }
+                assertEquals(live("t1", 42), beta.sessions.single().chat)
+            }
+        }
+
+    @Test
+    fun initialLayoutFailureKeepsAllTerminalsUsable() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.documentUnavailable = true
+            withSessions(core, setOf(42)) { client ->
+                val option = resolved(client).single()
+                val controller = chatController(client)
+                val state = controller.state
+                val all = state.value.groups.single()
+                assertEquals(SpaceScope.Flat, all.scope)
+                controller.select(all, option)
+                val selected = withTimeout(2_000) { state.first { it.option == option } }
+                assertEquals(live("t1", 42), selected.option?.chat)
+            }
+        }
+
+    @Test
+    fun missingLayoutKeepsLiveTerminalOptions() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            withSessions(core, setOf(42)) { client ->
+                assertEquals(live("t1", 42), resolved(client).single().chat)
+                withTimeout(2_000) { client.layout.first { it != null } }
+                assertEquals(
+                    listOf("t1"),
+                    client.layout.value
+                        ?.unplaced
+                        ?.map { it.address },
+                )
+            }
+        }
+
     @Test
     fun discoversDirectAndForegroundPiProcesses() =
         runBlocking {
@@ -471,7 +665,7 @@ class DynamicCoreSessionsTest {
         identityTerminal: (Int) -> String = { core.terminalFor(it) },
         identityLeaf: (Int) -> String = { "leaf" },
         openDelay: suspend (Int) -> Unit = {},
-        test: suspend (SessionClient) -> Unit,
+        test: suspend CoroutineScope.(SessionClient) -> Unit,
     ) {
         val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
         try {
@@ -481,12 +675,28 @@ class DynamicCoreSessionsTest {
                     openDelay(pid)
                     if (pid !in available) throw IOException("no socket")
                     IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
-                }.withCore { connected -> test(connected.sessions(background)) }
+                }.withCore { connected -> background.test(connected.sessions(background)) }
             }
         } finally {
             background.cancel()
         }
     }
+
+    private suspend fun CoroutineScope.refreshAndAwaitLayoutRead(client: DynamicCoreSessions) {
+        val background = coroutineContext.job
+        val existingJobs = background.children.toSet()
+        client.refresh()
+        val refreshJobs = background.children.toSet() - existingJobs
+        withTimeout(2_000) { refreshJobs.joinAll() }
+    }
+
+    private fun CoroutineScope.chatController(client: SessionClient): ChatController =
+        ChatController(
+            client,
+            DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined, false),
+            this,
+            MutableStateFlow(HostTrustState.Snapshot()),
+        )
 
     private fun promptWrites(writes: List<String>): List<String> =
         writes.filter {
@@ -525,6 +735,15 @@ private class DiscoveryCore(
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
     private var framed = false
+    var document = "null"
+    var documentUnavailable = false
+    var documentHangs = false
+    val documentHeld = CompletableDeferred<Unit>()
+    private var heldDocument: ByteArray? = null
+
+    suspend fun releaseDocument() {
+        replies.send(checkNotNull(heldDocument))
+    }
 
     fun terminalFor(pid: Int): String =
         records.firstNotNullOf { record ->
@@ -562,6 +781,17 @@ private class DiscoveryCore(
             }
         val request = Json.parseToJsonElement(payload).jsonObject
         val method = request.getValue("method").jsonPrimitive.content
+        if (method == "doc.get" && documentHangs) {
+            val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"result":{"value":$document,"version":1}}"""
+            heldDocument = codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray()))
+            documentHeld.complete(Unit)
+            return length
+        }
+        if (method == "doc.get" && documentUnavailable) {
+            val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"error":{"code":-32000,"message":"unavailable"}}"""
+            replies.send(codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray())))
+            return length
+        }
         val result =
             when (method) {
                 "hello" -> {
@@ -570,6 +800,10 @@ private class DiscoveryCore(
 
                 "terminal.list" -> {
                     """{"terminals":[${records.joinToString(",")}],"hidden_finished":0,"machines":[]}"""
+                }
+
+                "doc.get" -> {
+                    """{"value":$document,"version":1}"""
                 }
 
                 "terminal.get" -> {

@@ -7,6 +7,9 @@
     <string name="preview_label">Message preview</string>
     <string name="chat_title">Chat</string>
     <string name="chat_select_session">Select a session</string>
+    <string name="chat_all_terminals">All terminals</string>
+    <string name="chat_unplaced_terminals">Unplaced</string>
+    <string name="chat_space_selector">Space: %1$s</string>
     <string name="chat_selected_session">%1$s (selected)</string>
     <string name="chat_open_terminal">Open terminal</string>
     <string name="chat_terminal_only">Chat is unavailable for this session. Use the terminal.</string>

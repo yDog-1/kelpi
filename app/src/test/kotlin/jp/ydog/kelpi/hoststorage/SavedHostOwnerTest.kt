@@ -384,7 +384,14 @@ class SavedHostOwnerTest {
     fun `replacement UI shares the live chat and restoring after EOF never opens again`() =
         ownerTest {
             val transports = mutableListOf<CoreReplies>()
-            val owner = owner { _, _ -> CoreReplies().also(transports::add) }
+            val owner =
+                owner { _, command ->
+                    when (command) {
+                        Command.CORE -> CoreReplies().also(transports::add)
+                        is Command.VerifyPiSocketPath -> throw IOException("The test terminal has no Pi socket")
+                        is Command.PiSocket -> error("No verified Pi socket in this fixture")
+                    }
+                }
             val (id) = create(owner)
             val observer = checkNotNull(owner.observe(id))
             assertEquals(Status.DISCONNECTED, observer.first().summary.status)

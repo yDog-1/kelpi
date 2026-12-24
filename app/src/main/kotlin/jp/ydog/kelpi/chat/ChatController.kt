@@ -37,16 +37,44 @@ internal class ChatController(
     private val scope: CoroutineScope,
     private val trust: StateFlow<HostTrustState>,
 ) {
+    private data class SelectedTerminal(
+        val id: TerminalId,
+        val chat: ChatSessionKey?,
+    ) {
+        fun matches(option: SessionOption): Boolean =
+            id == option.terminal.id && (chat == null || option.chat == null || chat == option.chat.key)
+    }
+
     private data class Local(
-        val selected: TerminalId? = null,
+        val selected: SelectedTerminal? = null,
+        val selectedScope: SpaceScope = SpaceScope.Flat,
+        val selectionEpoch: Long = 0,
         val attempts: Map<ChatSessionKey, Attempt> = emptyMap(),
         val reconnecting: Set<ChatSessionKey> = emptySet(),
-    )
+    ) {
+        fun navigate(
+            scope: SpaceScope,
+            option: SessionOption? = null,
+        ): Local {
+            val chat = option?.chat?.key?.takeUnless { scope == SpaceScope.Flat }
+            val terminal = option?.let { SelectedTerminal(it.terminal.id, chat) }
+            if (scope == selectedScope && terminal == selected) return this
+            return copy(selected = terminal, selectedScope = scope, selectionEpoch = selectionEpoch + 1)
+        }
+
+        fun selectedOption(group: BrowserGroup?): SessionOption? =
+            selected?.let { terminal -> group?.sessions?.firstOrNull(terminal::matches) }
+    }
 
     private val local = MutableStateFlow(Local())
     val state =
-        combine(local, client.sessions, client.runs, drafts.drafts, trust, ::view)
-            .stateIn(scope, SharingStarted.Eagerly, currentView())
+        combine(
+            local,
+            combine(client.sessions, client.layout, ::Pair),
+            client.runs,
+            drafts.drafts,
+            trust,
+        ) { _, _, _, _, _ -> currentView() }.stateIn(scope, SharingStarted.Eagerly, currentView())
 
     init {
         scope.launch {
@@ -58,7 +86,39 @@ internal class ChatController(
     }
 
     fun select(terminal: TerminalId) {
-        local.value = local.value.copy(selected = terminal)
+        val flat = currentView().groups.first()
+        val option = flat.sessions.firstOrNull { it.terminal.id == terminal } ?: return
+        local.value = local.value.navigate(flat.scope, option)
+    }
+
+    fun selectScope(
+        previous: SpaceScope,
+        group: BrowserGroup,
+        epoch: Long = local.value.selectionEpoch,
+    ) {
+        val view = currentView()
+        if (view.selectionEpoch != epoch || view.selectedScope != previous || previous == group.scope) return
+        if (view.groups.any { it.scope == group.scope }) local.value = local.value.navigate(group.scope)
+    }
+
+    fun select(
+        group: BrowserGroup,
+        option: SessionOption,
+        epoch: Long = local.value.selectionEpoch,
+    ) {
+        val view = currentView()
+        if (view.selectionEpoch != epoch || view.selectedScope != group.scope) return
+        val visible = view.groups.first { it.scope == view.selectedScope }
+        if (option in visible.sessions) local.value = local.value.navigate(visible.scope, option)
+    }
+
+    fun isSelection(
+        epoch: Long,
+        scope: SpaceScope,
+        option: SessionOption?,
+    ): Boolean {
+        val view = currentView()
+        return option != null && view.selectionEpoch == epoch && view.selectedScope == scope && view.option == option
     }
 
     fun editDraft(
@@ -155,17 +215,32 @@ internal class ChatController(
         drafts.clearIfUnchanged(attempt.session.session, attempt.draft.text, attempt.draft.revision)
     }
 
-    private fun currentView() = view(local.value, client.sessions.value, client.runs.value, drafts.drafts.value, trust.value)
+    private fun currentView(): ChatViewState {
+        val sessions = client.sessions.value
+        val groups = browserGroups(client.layout.value, sessions)
+        val previous = local.value
+        val group = groups.firstOrNull { it.scope == previous.selectedScope }
+        val option = previous.selectedOption(group)
+        val selection =
+            if (option == null || previous.selected?.chat == null) {
+                previous.navigate(group?.scope ?: SpaceScope.Flat, option)
+            } else {
+                previous
+            }
+        local.value = selection
+        return view(selection, sessions, groups, option, client.runs.value, drafts.drafts.value, trust.value)
+    }
 
     private fun view(
         local: Local,
         sessions: List<SessionOption>,
+        groups: List<BrowserGroup>,
+        option: SessionOption?,
         runs: Map<ChatSessionKey, ChatRun>,
         drafts: Map<PiSessionId, DraftState>,
         trust: HostTrustState,
     ): ChatViewState {
         val trustFailure = trust.trustFailure
-        val option = sessions.firstOrNull { it.terminal.id == local.selected }
         val chat = option?.chat
         val selectedAttempt = chat?.let { local.attempts[it.key] }
         val run = chat?.let { runs[it.key] }
@@ -181,6 +256,9 @@ internal class ChatController(
         val draft = drafts[chat?.session]
         return ChatViewState(
             sessions = sessions,
+            groups = groups,
+            selectedScope = local.selectedScope,
+            selectionEpoch = local.selectionEpoch,
             option = option,
             draft = draft?.let { DraftView(it.text, it.status(draftsPersistent = this.drafts.persistent)) },
             phase = phase,
@@ -197,6 +275,9 @@ internal class ChatController(
 
 internal data class ChatViewState(
     val sessions: List<SessionOption>,
+    val groups: List<BrowserGroup>,
+    val selectedScope: SpaceScope,
+    val selectionEpoch: Long,
     val option: SessionOption?,
     val draft: DraftView?,
     val phase: Phase,
