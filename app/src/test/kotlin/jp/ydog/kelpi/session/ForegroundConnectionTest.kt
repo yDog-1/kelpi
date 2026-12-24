@@ -1,7 +1,9 @@
 package jp.ydog.kelpi.session
 
+import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.DraftStatus
+import jp.ydog.kelpi.hoststorage.SavedHostOpenException
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.ForegroundConnection.Phase
@@ -436,7 +438,7 @@ class ForegroundConnectionTest {
         }
 
     @Test
-    fun coreEofInterruptsTheOldClientAndAllowsExplicitFreshConnectWithoutReplay() =
+    fun coreEofInterruptsTheOldClientAndReconnectsWithoutReplay() =
         foregroundTest {
             val messages = mutableListOf<String>()
             val sent = CompletableDeferred<Unit>()
@@ -492,7 +494,7 @@ class ForegroundConnectionTest {
                 first.transportClosed.await()
                 assertNull(ready.live.terminal)
                 val phase = withTimeoutOrNull(3_000) { owner.state.first { it.phase != ready }.phase }
-                assertEquals("phase after Core closed", Phase.Disconnecting, phase ?: owner.state.value.phase)
+                assertEquals("phase after Core closed", Phase.Reconnecting, phase ?: owner.state.value.phase)
                 assertFalse(terminal.ownerScope.isActive)
                 cleaning.await()
                 owner.connect()
@@ -501,18 +503,198 @@ class ForegroundConnectionTest {
                 releaseCleanup.complete(Unit)
             }
 
-            owner.state.first { it.phase == Phase.Failed }
             assertEquals(SendOutcome.Unknown, result.await())
             assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.runs.value[session.key])
             assertEquals(1, cores.size)
             assertEquals(listOf("identity", "prompt-v4"), messages)
 
-            owner.connect()
             val fresh = owner.ready()
             assertEquals(2, cores.size)
             assertTrue(checkNotNull(fresh.live.terminal).ownerScope.isActive)
+            assertEquals(
+                session.key,
+                fresh.client.sessions.value
+                    .single()
+                    .chat
+                    ?.key,
+            )
+            assertNull(fresh.live.chat.state.value.option)
             assertNull(fresh.client.runs.value[session.key])
             assertEquals(listOf("identity", "prompt-v4", "identity"), messages)
+            owner.close()
+        }
+
+    @Test
+    fun silentCoreWaitsForProbeDeadlineThenReconnects() =
+        foregroundTest {
+            val first = CoreReplies()
+            val probes = mutableListOf<String>()
+            val silent =
+                object : ByteStreamTransport by first {
+                    override suspend fun write(
+                        source: ByteArray,
+                        offset: Int,
+                        length: Int,
+                    ): Int {
+                        if (source[offset] != '{'.code.toByte()) {
+                            val frame = BinaryFrameCodec().feed(source, offset, length).single()
+                            val method = Json.parseToJsonElement(frame.payload.decodeToString()).jsonObject.field("method")
+                            if (method == "server.status") {
+                                probes += method
+                                return length
+                            }
+                        }
+                        return first.write(source, offset, length)
+                    }
+                }
+            var opens = 0
+            val owner =
+                owner(structuredTarget = null, liveness = CoreLiveness(10, 100)) {
+                    if (++opens == 1) silent else CoreReplies()
+                }
+
+            owner.connect()
+            owner.ready()
+            owner.state.first { it.phase == Phase.Reconnecting }
+            assertEquals(listOf("server.status", "server.status"), probes)
+            owner.ready()
+            assertEquals(2, opens)
+            assertTrue(first.closed)
+            owner.close()
+        }
+
+    @Test
+    fun replacementPiIsNotSelectedAndCannotReceiveTheOldSessionSend() =
+        foregroundTest {
+            val first = CoreReplies()
+            var opens = 0
+            val operations = mutableListOf<String>()
+            val owner =
+                owner { command ->
+                    when (command) {
+                        Command.CORE -> {
+                            if (++opens == 1) first else CoreReplies()
+                        }
+
+                        Command.BRIDGE -> {
+                            BridgeReply { message ->
+                                operations += message.field("op")
+                                if (opens == 1) identityResponse() else identityResponse().replace("100", "101")
+                            }
+                        }
+                    }
+                }
+
+            owner.connect()
+            val oldSession =
+                checkNotNull(
+                    owner
+                        .ready()
+                        .client.sessions.value
+                        .single()
+                        .chat,
+                )
+            first.endInput()
+            owner.state.first { it.phase == Phase.Reconnecting }
+            val fresh = owner.ready()
+            val replacement =
+                checkNotNull(
+                    fresh.client.sessions.value
+                        .single()
+                        .chat,
+                )
+            assertFalse(oldSession.key == replacement.key)
+            assertNull(fresh.live.chat.state.value.option)
+            assertEquals(SendOutcome.Stale, fresh.client.send(oldSession, request, "not for replacement"))
+            assertEquals(listOf("identity", "identity"), operations)
+            owner.close()
+        }
+
+    @Test
+    fun firstOpenFailureRequiresExplicitConnect() =
+        foregroundTest {
+            var opens = 0
+            val owner =
+                owner(structuredTarget = null) {
+                    opens++
+                    throw SavedHostOpenException(SavedHostOpenException.Reason.CONNECTION_FAILED)
+                }
+
+            owner.connect()
+            owner.state.first { it.phase == Phase.Failed }
+            assertEquals(1, opens)
+            owner.close()
+        }
+
+    @Test
+    fun retriesTransientOpenButStopsOnAuthenticationFailure() =
+        foregroundTest {
+            val core = CoreReplies()
+            var opens = 0
+            val owner =
+                owner(structuredTarget = null) {
+                    when (++opens) {
+                        1 -> core
+                        2 -> throw SavedHostOpenException(SavedHostOpenException.Reason.OPEN_TIMEOUT)
+                        3 -> throw SavedHostOpenException(SavedHostOpenException.Reason.AUTHENTICATION_FAILED)
+                        else -> error("unexpected retry")
+                    }
+                }
+
+            owner.connect()
+            owner.ready()
+            core.endInput()
+            owner.state.first { it.phase == Phase.Reconnecting }
+            owner.state.first { it.phase == Phase.Failed }
+            assertEquals(3, opens)
+            owner.close()
+        }
+
+    @Test
+    fun disconnectWhileReconnectingPreventsFreshOpenUntilExplicitConnect() =
+        foregroundTest {
+            val first = CoreReplies()
+            val freshOpen = CompletableDeferred<Unit>()
+            val owner =
+                owner(structuredTarget = null) {
+                    if (!first.closed) {
+                        first
+                    } else {
+                        freshOpen.complete(Unit)
+                        CoreReplies()
+                    }
+                }
+
+            owner.connect()
+            owner.ready()
+            first.endInput()
+            owner.state.first { it.phase == Phase.Reconnecting }
+            owner.disconnect()
+            assertEquals(Phase.Disconnected, owner.state.value.phase)
+            assertNull(withTimeoutOrNull(750) { freshOpen.await() })
+
+            owner.connect()
+            owner.ready()
+            assertTrue(freshOpen.isCompleted)
+            owner.close()
+        }
+
+    @Test
+    fun reconnectHostKeyRejectionRemainsBlocked() =
+        foregroundTest {
+            val core = CoreReplies()
+            var opens = 0
+            val owner =
+                owner(structuredTarget = null) {
+                    if (++opens == 1) core else throw HostTrustFailure(CHANGED)
+                }
+
+            owner.connect()
+            owner.ready()
+            core.endInput()
+            val blocked = owner.state.first { it.phase == Phase.Disconnected && it.trustFailure == CHANGED }
+            assertEquals(CHANGED, blocked.trustFailure)
+            assertEquals(2, opens)
             owner.close()
         }
 
@@ -557,6 +739,7 @@ class ForegroundConnectionTest {
     private fun CoroutineScope.owner(
         structuredTarget: TerminalTarget? = target,
         chatDispatcher: CoroutineDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
+        liveness: CoreLiveness = CoreLiveness(),
         open: suspend (Command) -> ByteStreamTransport,
     ) = ForegroundConnection(
         profileId,
@@ -568,6 +751,7 @@ class ForegroundConnectionTest {
                 structuredTarget,
                 { guarded(ForegroundConnection.Command.CORE) },
                 { guarded(ForegroundConnection.Command.PiSocket("/test.sock")) },
+                liveness,
             )
         },
     ) { actualId, command ->

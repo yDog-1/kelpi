@@ -14,7 +14,9 @@ import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -615,6 +618,138 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
+    fun coreReplacementRecoversOriginalPiTurnWithoutReplayingAndKeepsEditedDraft() = recoverAfterReplacement(streamed = true)
+
+    @Test
+    fun coreReplacementChecksAnUnacknowledgedTurnAndClearsItsDraftOnlyAfterStatus() = recoverAfterReplacement(streamed = false)
+
+    private fun recoverAfterReplacement(streamed: Boolean) =
+        runBlocking {
+            val drafts = DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined)
+            val commands = mutableListOf<JsonObject>()
+            val writes = mutableListOf<String>()
+            val promptWritten = CompletableDeferred<Unit>()
+            val originalIdentity = """{"pid":42,"startTicks":"100","sessionId":"pi-42","leafId":"leaf"}"""
+            val settledIdentity = originalIdentity.replace("\"leaf\"", "\"advanced\"")
+            val reply: (JsonObject) -> String = { request ->
+                commands += request
+                val correlation = """"version":4,"requestId":${request["requestId"]},"token":${request["token"]}"""
+                if (request.getValue("op").jsonPrimitive.content == "prompt-v4") {
+                    promptWritten.complete(Unit)
+                    if (streamed) {
+                        """{"kind":"accepted",$correlation}""" + "\n" +
+                            """{"kind":"delta",$correlation,"text":"partial"}""" + "\n"
+                    } else {
+                        ""
+                    }
+                } else {
+                    """{"kind":"settled",$correlation,"acceptedIdentity":$originalIdentity,""" +
+                        """"settledIdentity":$settledIdentity,"text":"partial result"}""" + "\n"
+                }
+            }
+
+            val identities =
+                listOf(
+                    Triple("100", "pi-42", "leaf"),
+                    Triple("101", "pi-42", "leaf"),
+                    Triple("100", "other-session", "leaf"),
+                    Triple("100", "pi-42", "advanced"),
+                )
+            val cores = identities.map { DiscoveryCore(listOf(record("t1", 42))) }
+            var index = 0
+            val connection =
+                ForegroundConnection(
+                    java.util.UUID.randomUUID(),
+                    this,
+                    Dispatchers.Unconfined,
+                    { drafts },
+                    connectionFactory = { open ->
+                        CoreConnection({ open(ForegroundConnection.Command.CORE) }) { pid ->
+                            open(ForegroundConnection.Command.PiSocket(pid.toString()))
+                        }
+                    },
+                ) { _, command ->
+                    when (command) {
+                        ForegroundConnection.Command.CORE -> {
+                            cores[index]
+                        }
+
+                        is ForegroundConnection.Command.PiSocket -> {
+                            val (ticks, sessionId, leaf) = identities[index]
+                            IdentityReply(command.path.toInt(), writes, ticks, "t1", leaf, sessionId, index == 0, reply)
+                        }
+
+                        is ForegroundConnection.Command.VerifyPiSocketPath -> {
+                            error("This fixture takes the socket path directly")
+                        }
+                    }
+                }
+            var previous: ChatController? = null
+
+            suspend fun generation(action: suspend (ChatController, LiveSession) -> Unit) {
+                withTimeout(5_000) {
+                    val chat = checkNotNull(connection.access.first { it.live?.chat?.let { chat -> chat !== previous } == true }.live).chat
+                    val pi =
+                        checkNotNull(
+                            chat.state
+                                .first { it.sessions.singleOrNull()?.chat != null }
+                                .sessions
+                                .single()
+                                .chat,
+                        )
+                    previous = chat
+                    action(chat, pi)
+                }
+                if (index < cores.lastIndex) cores[index++].close()
+            }
+            try {
+                connection.connect()
+                generation { chat, pi ->
+                    chat.select(pi.terminal.id)
+                    chat.state.first { it.draft?.editable == true }
+                    assertTrue(chat.editDraft(pi, "original prompt"))
+                    chat.send(pi)
+                    promptWritten.await()
+                    if (streamed) {
+                        chat.state.first { it.phase == Phase.Receiving("partial") }
+                        assertTrue(chat.editDraft(pi, "new draft"))
+                    }
+                }
+                repeat(2) {
+                    generation { chat, pi ->
+                        val discovered = chat.state.first { it.sessions.singleOrNull()?.chat == pi }
+                        assertNull(discovered.option)
+                        assertFalse(discovered.canReconnect)
+                    }
+                }
+                generation { chat, pi ->
+                    val restored = chat.state.first { it.canReconnect && it.draft?.editable == true }
+                    assertEquals(pi, restored.option?.chat)
+                    assertEquals(if (streamed) Phase.Interrupted("partial") else Phase.Unknown, restored.phase)
+                    assertEquals(if (streamed) "new draft" else "original prompt", restored.draft?.text)
+                    assertFalse(restored.canSend)
+                    assertEquals(listOf("prompt-v4"), commands.map { it.getValue("op").jsonPrimitive.content })
+                    chat.reconnect(pi)
+                    val settled = chat.state.first { !it.reconnecting && it.phase is Phase.Settled }
+                    assertEquals(Phase.Settled("partial result", TextCompleteness.Unknown), settled.phase)
+                    assertEquals(if (streamed) "new draft" else "", settled.draft?.text)
+                }
+                val (prompt, status) = commands
+                assertEquals(2, commands.size)
+                assertEquals(
+                    setOf("op", "version", "requestId", "token"),
+                    status.keys,
+                )
+                assertEquals("status", status.getValue("op").jsonPrimitive.content)
+                assertEquals(prompt["requestId"], status["requestId"])
+                assertEquals(prompt["token"], status["token"])
+            } finally {
+                connection.disconnect()
+                coroutineContext.job.children.forEach { it.cancel() }
+            }
+        }
+
+    @Test
     fun interruptedRunDoesNotBlockUnrelatedSessionWithDiscoveryCollision() =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50), record("t3", 60), record("t4", 60)))
@@ -1016,16 +1151,18 @@ private class IdentityReply(
     startTicks: String,
     terminal: String,
     leaf: String = "leaf",
+    sessionId: String = "pi-$pid",
+    private val holdTurnOpen: Boolean = false,
+    private val turnReply: ((JsonObject) -> String)? = null,
 ) : ByteStreamTransport {
-    private val bytes =
+    private var bytes =
         (
             """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,""" +
-                """"terminal":${JsonPrimitive(
-                    terminal,
-                )},"identity":{"pid":$pid,"startTicks":"$startTicks","sessionId":"pi-$pid","leafId":${JsonPrimitive(leaf)}}}""" +
-                "\n"
+                """"terminal":${JsonPrimitive(terminal)},"identity":{"pid":$pid,"startTicks":"$startTicks",""" +
+                """"sessionId":${JsonPrimitive(sessionId)},"leafId":${JsonPrimitive(leaf)}}}""" + "\n"
         ).encodeToByteArray()
     private var index = 0
+    private var turn = false
 
     override suspend fun write(
         source: ByteArray,
@@ -1036,6 +1173,9 @@ private class IdentityReply(
         val request = Json.parseToJsonElement(source.decodeToString(offset, offset + length).trim())
         if (request.jsonObject["op"]?.jsonPrimitive?.content == "identity") {
             assertEquals(Json.parseToJsonElement("""{"op":"identity","version":4}"""), request)
+        } else if (turnReply != null) {
+            turn = true
+            bytes = turnReply(request.jsonObject).encodeToByteArray()
         }
         return length
     }
@@ -1045,7 +1185,10 @@ private class IdentityReply(
         offset: Int,
         length: Int,
     ): Int {
-        if (index == bytes.size) return -1
+        if (index == bytes.size) {
+            if (turn && holdTurnOpen) awaitCancellation()
+            return -1
+        }
         val count = minOf(length, bytes.size - index)
         bytes.copyInto(destination, offset, index, index + count)
         index += count

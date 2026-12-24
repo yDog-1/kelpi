@@ -8,6 +8,7 @@ import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.PiTurnCheckpoints
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
@@ -29,8 +30,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+internal class ChatRecovery {
+    data class Selection(
+        val scope: SpaceScope,
+        val key: ChatSessionKey,
+    )
+
+    val turns = PiTurnCheckpoints()
+    var selection: Selection? = null
+    var attempts = emptyMap<ChatSessionKey, Attempt>()
+}
+
 /**
- * Keep one controller and its drafts per live client. Call it on the same main thread as [scope].
+ * Keep one controller per live client. Call it on the same main thread as [scope].
  * The client owner publishes pin rejections to [trust] before throwing [HostTrustFailure].
  */
 internal class ChatController(
@@ -38,6 +50,7 @@ internal class ChatController(
     private val drafts: DraftController,
     private val scope: CoroutineScope,
     private val trust: StateFlow<HostTrustState>,
+    private val recovery: ChatRecovery? = null,
 ) {
     private data class SelectedTerminal(
         val id: TerminalId,
@@ -68,7 +81,30 @@ internal class ChatController(
             selected?.let { terminal -> group?.sessions?.firstOrNull(terminal::matches) }
     }
 
-    private val local = MutableStateFlow(Local())
+    private var pendingSelection = recovery?.selection
+    private val local = MutableStateFlow(Local(attempts = interruptedAttempts()))
+
+    private fun interruptedAttempts(): Map<ChatSessionKey, Attempt> {
+        val checkpoint = recovery ?: return emptyMap()
+        return checkpoint.attempts
+            .filter { (key, attempt) -> checkpoint.turns[key]?.run?.request == attempt.request }
+            .mapValues { (_, attempt) -> attempt.copy(phase = if (attempt.phase == Phase.Awaiting) Phase.Awaiting else Phase.Unknown) }
+    }
+
+    private fun updateAttempts(attempts: Map<ChatSessionKey, Attempt>) {
+        recovery?.attempts = attempts
+        local.value = local.value.copy(attempts = attempts)
+    }
+
+    private fun navigate(
+        scope: SpaceScope,
+        option: SessionOption? = null,
+    ) {
+        pendingSelection = null
+        recovery?.selection = option?.chat?.let { ChatRecovery.Selection(scope, it.key) }
+        local.value = local.value.navigate(scope, option)
+    }
+
     val state =
         combine(
             local,
@@ -90,7 +126,7 @@ internal class ChatController(
     fun select(terminal: TerminalId) {
         val flat = currentView().groups.first()
         val option = flat.sessions.firstOrNull { it.terminal.id == terminal } ?: return
-        local.value = local.value.navigate(flat.scope, option)
+        navigate(flat.scope, option)
     }
 
     fun selectScope(
@@ -100,7 +136,7 @@ internal class ChatController(
     ) {
         val view = currentView()
         if (view.selectionEpoch != epoch || view.selectedScope != previous || previous == group.scope) return
-        if (view.groups.any { it.scope == group.scope }) local.value = local.value.navigate(group.scope)
+        if (view.groups.any { it.scope == group.scope }) navigate(group.scope)
     }
 
     fun select(
@@ -111,7 +147,7 @@ internal class ChatController(
         val view = currentView()
         if (view.selectionEpoch != epoch || view.selectedScope != group.scope) return
         val visible = view.groups.first { it.scope == view.selectedScope }
-        if (option in visible.sessions) local.value = local.value.navigate(visible.scope, option)
+        if (option in visible.sessions) navigate(visible.scope, option)
     }
 
     fun isSelection(
@@ -154,7 +190,7 @@ internal class ChatController(
                     phase is Phase.Settled || phase is Phase.Rejected
                 }.keys
         completed.take((attempts.size - MAX_RETAINED_ATTEMPTS).coerceAtLeast(0)).forEach(attempts::remove)
-        local.value = local.value.copy(attempts = attempts)
+        updateAttempts(attempts)
         scope.launch {
             val outcome =
                 try {
@@ -167,7 +203,7 @@ internal class ChatController(
                 } catch (_: HostTrustFailure) {
                     val attempts = local.value.attempts.toMutableMap()
                     if (previous == null) attempts.remove(key) else attempts[key] = previous
-                    local.value = local.value.copy(attempts = attempts)
+                    updateAttempts(attempts)
                     return@launch
                 } catch (_: Exception) {
                     SendOutcome.Unknown
@@ -191,7 +227,7 @@ internal class ChatController(
                         Phase.Rejected(outcome.reason)
                     }
                 }
-            local.value = local.value.copy(attempts = local.value.attempts + (key to attempt.copy(phase = phase)))
+            updateAttempts(local.value.attempts + (key to attempt.copy(phase = phase)))
         }
     }
 
@@ -218,13 +254,14 @@ internal class ChatController(
 
     private fun clearDraft(attempt: Attempt) {
         drafts.clearIfUnchanged(attempt.session.session, attempt.draft.text, attempt.draft.revision)
+        recovery?.turns?.draftHandled(attempt.session.key, attempt.request)
     }
 
     private fun currentView(): ChatViewState {
         val sessions = client.sessions.value
         val layout = client.layout.value
         val groups = browserGroups(layout.snapshot, sessions)
-        val previous = local.value
+        val previous = restoreSelection(groups, local.value)
         val group = groups.firstOrNull { it.scope == previous.selectedScope }
         val option = previous.selectedOption(group)
         val selection =
@@ -235,6 +272,17 @@ internal class ChatController(
             }
         local.value = selection
         return view(selection, sessions, groups, option, layout, client.runs.value, drafts.drafts.value, trust.value)
+    }
+
+    private fun restoreSelection(
+        groups: List<BrowserGroup>,
+        previous: Local,
+    ): Local {
+        val wanted = pendingSelection ?: return previous
+        val group = groups.firstOrNull { it.scope == wanted.scope } ?: return previous
+        val option = group.sessions.firstOrNull { it.chat?.key == wanted.key } ?: return previous
+        pendingSelection = null
+        return previous.navigate(group.scope, option).copy(selected = SelectedTerminal(option.terminal.id, wanted.key))
     }
 
     private fun view(

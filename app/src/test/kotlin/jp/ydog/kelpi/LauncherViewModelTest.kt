@@ -58,13 +58,33 @@ class LauncherViewModelTest {
 
             launcher.retryLoad()
             assertTrue(launcher.state.value.loading)
-            launcher.connect()
+            launcher.connect { owner.connect(it) != null }
             launcher.settled()
             assertEquals(Status.DISCONNECTED, checkNotNull(owner.summary(replacement)).first().status)
             assertTrue(opens.isEmpty())
-            launcher.connect()
+            launcher.connect { owner.connect(it) != null }
             launcher.state.first { it.access?.summary?.status == Status.READY }
             assertEquals(listOf(replacement), opens)
+        }
+
+    @Test
+    fun `a denied service start leaves the host disconnected until a new connect`() =
+        launcherTest {
+            val id = saveHost()
+            val launcher = launcher()
+            assertEquals(id, launcher.settled().id)
+
+            launcher.connect { false }
+
+            val denied = launcher.state.first { it.error != null }
+            assertEquals(Status.DISCONNECTED, denied.access?.summary?.status)
+            assertTrue(opens.isEmpty())
+
+            launcher.connect { owner.connect(it) != null }
+
+            val connected = launcher.state.first { it.access?.summary?.status == Status.READY }
+            assertNull(connected.error)
+            assertEquals(listOf(id), opens)
         }
 
     @Test

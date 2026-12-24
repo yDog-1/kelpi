@@ -381,7 +381,7 @@ class SavedHostOwnerTest {
         }
 
     @Test
-    fun `replacement UI shares the live chat and restoring after EOF never opens again`() =
+    fun `replacement UI observes the same live chat until the Core transport is replaced`() =
         ownerTest {
             val transports = mutableListOf<CoreReplies>()
             val owner =
@@ -410,13 +410,9 @@ class SavedHostOwnerTest {
             assertEquals(Status.READY, observer.first().summary.status)
 
             transports.single().endInput()
-            observer.first { it.summary.status == Status.FAILED }
+            val reconnecting = observer.first { it.summary.status == Status.RECONNECTING }
+            assertNull(reconnecting.live)
             assertNull(live.terminal)
-            val afterEof = checkNotNull(owner.observe(id)).first()
-            assertEquals(Status.FAILED, afterEof.summary.status)
-            assertNull(afterEof.live)
-            assertEquals(1, transports.size)
-            owner.connect(id)
             val next = checkNotNull(observer.first { it.live != null }.live)
             assertNotEquals(live.chat, next.chat)
             assertNull(next.chat.state.value.option)

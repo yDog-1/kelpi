@@ -1,0 +1,97 @@
+# Verify one SSH host across Android background and exit
+
+Run [issue #114](https://github.com/yDog-1/kelpi/issues/114) on a fresh emulator and an explicitly approved physical device. Neither run substitutes for the other. The device in the original report disconnected in the background, but the cause is unknown.
+
+## Prepare the test
+
+1. Follow [manual test isolation](../test-isolation.md). Build the ordinary launcher with `./gradlew :app:assembleDebug` in the development shell. Record the revision, dirty state, and `sha256sum app/build/outputs/apk/debug/app-debug.apk`. Use `jp.ydog.kelpi`, not the fixture launcher. The optional terminal renderer is not needed for chat and host observation.
+2. Use a fresh AVD and a private ADB server. The [K02 AVD creation and namespace recipe](../k02/saved-connection/production/README.md#create-fresh-avds) and [owned emulator launcher](../k02/saved-connection/emulator-shell.sh) are reusable with `k02saved` and API 36. Run your operator shell in place of the K02 probe command. Use the K02 port and namespace checks, but not its historical APK build, publication step, or instrumentation. For a visible manual run, use a dedicated AVD with the standard tools in the isolation guide. Do not attach to an emulator from another issue. In all device commands below, `device` is an `adb` command array or shell function with the selected server **and** `-s "$SERIAL"` fixed. Verify the serial and build before installing or rebooting.
+3. Follow the [relay-free Pi setup](../r01/relay-free-pi.md) and [current host guide](../../../host/README.md). Use a disposable Linux account, private Core runtime, and private key-only `sshd` listener with `LogLevel VERBOSE`. Use ordinary `hc connect` and allow local Unix socket forwarding. Do not use the A02, S07, or R01 relay SSH wrappers as the host for the current app. A02 provides an SSH-only probe; the S07 model handler and A03 TCP cut proxy can be reused separately. Start Core under the dedicated SSH account with its default endpoint. Start interactive Pi in one Core terminal under that account, with this checkout's bridge and a named session file. Keep Core and Pi running during every test, including the Android reboot.
+4. On the emulator use `10.0.2.2` for a host loopback listener in the same network namespace. On approved hardware use a dedicated, reachable test LAN endpoint. A USB `adb reverse` mapping is useful for setup, but bypasses Wi-Fi and cellular loss and can vanish on reboot. Do not use it for radio or reboot evidence. Keep the host observer outside the Android network path. Install with `device install app/build/outputs/apk/debug/app-debug.apk`. Verify the fixture host key independently, then save and connect from the visible Kelpi UI with the synthetic client key. Verify a successful baseline prompt before starting the matrix.
+
+### Use a local model with a hold point
+
+On the disposable host, set `WORK` to a private scratch directory and run this from the checkout root. It starts only the synthetic model, not the S07 SSH fixture. Keep it running in its own terminal.
+
+```sh
+python3 -B - "$WORK" <<'PY'
+import importlib.util, json, sys, threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+spec = importlib.util.spec_from_file_location("s07_model", "docs/evidence/s07/serve.py")
+s07 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s07)
+with ThreadingHTTPServer(("127.0.0.1", 0), s07.Model) as server:
+    server.root, server.calls, server.call_lock = root, 0, threading.Lock()
+    provider = {"baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+                "api": "openai-completions", "apiKey": "synthetic",
+                "models": [{"id": "p05-synthetic"}]}
+    (root / "models.json").write_text(json.dumps({"providers": {"p05-loopback": provider}}))
+    server.serve_forever()
+PY
+```
+
+Start Pi with `PI_CODING_AGENT_DIR="$WORK"`, `--offline --no-extensions`, `-e /absolute/path/to/host/pi/kelpi-bridge.ts`, `--provider p05-loopback --model p05-synthetic`, and `--session "$WORK/session.jsonl"`. Set that environment in the Core terminal or pass `env PI_CODING_AGENT_DIR=...` to `hc run`. The model writes `model-calls` and `fragment-N` in `WORK`. It sends a first fragment and waits for `touch "$WORK/release-$N"`. Read `N` from the model log, not from the number of taps. Release within the fixture's 300-second limit. If the fragment did not appear, the held-response case did not run.
+
+## Collect three independent views
+
+- **Android:** Record action times in UTC. Run `device logcat -v epoch -s KelpiConnection` and capture a new segment after reboot. Use `device shell dumpsys activity services jp.ydog.kelpi` and the notification UI to witness service start and stop. Look for `activity visible` or `activity hidden`, service start and stop, and numbered `SSH attempt` events. A `CORE_SSH_STREAM_LOST` or `CORE_STATUS_TIMEOUT` event is a local observation, not proof that the network or Pi stopped. Capture the build fingerprint, API, notification permission, battery saver, charging state, screen lock, and network. Note any OEM battery restrictions. Do not clear shared logs.
+- **SSH:** Keep the listener log and sample `ss -Htnp state established "( sport = :$PORT )"` on the disposable host. Record the Core transport's peer tuple and server connection identity, not just the number of sockets. Pi and discovery can use separate SSH connections. Correlate with client transport events and an authenticated `hc connect` in the server log or channel trace. If you cannot attribute the connection, mark survival **unknown**. The same notification or cached chat does not prove the same transport. Keep other SSH clients off the listener during measurement.
+- **Pi:** Attach a separate local Core client with `hc attach --observe "$TERMINAL"`. Using the same Core endpoint and account, record `hc get --json "$TERMINAL"`, Pi PID, field 22 of `/proc/PID/stat` after parsing past `(comm)`, and the session ID in the first JSONL record of `session.jsonl`. Repeat after each action. The terminal address alone cannot distinguish a replaced process. After exit and reboot, use an interactive local `hc attach "$TERMINAL"` to send a unique peer prompt and observe its reply on the original Pi. Do not send from the peer during the phone's held turn.
+
+For each phone turn, send a fresh exact marker such as `B02-<run>-network` once. Count it in **user message records** in the Pi journal before and after recovery. In the synthetic model log, count calls where it is the **latest user message**. Later requests can carry the marker in conversation history, so a raw text search over all model messages overcounts. Expect one journal entry and one model invocation for the accepted held turn. A second entry or invocation fails. These sources show no duplicate execution, not whether a duplicate submission was rejected before reaching Pi. If available, correlate a send and status-only recovery in connection diagnostics; mark wire-level no-replay unverified without request evidence. Do not tap **Send** to recover an uncertain response.
+
+## Run the matrix
+
+Use a fresh marker for each row. Reestablish the baseline between rows that end the connection. Record actual dwell and observation times; for negative checks, observe for at least two minutes and longer than the implementation's longest retry interval if known. Do not report indefinite survival or absence of retries.
+
+| Action | What to verify |
+| --- | --- |
+| Switch apps. | Leave Kelpi for a different app with a held turn. Release while Kelpi is hidden, then return. Check whether the original transport survived or was replaced, the same Pi settled the turn, and the result is available. |
+| Turn off the screen and lock. | Verify the screen is off and the device is locked. Release a held turn while locked, then unlock and return. Record the same checks as for app switching. An emulator with no configured lock covers screen off only. Keep a separate result for forced Doze. |
+| Interrupt Android networking. | After the first response fragment, leave Kelpi running and disable all active device routes. On hardware, use airplane mode and check that Wi-Fi did not stay on. Confirm Android lost the route while Core and Pi stayed usable locally. Release the response while offline, restore the original network, and observe reconnection before interacting with Kelpi if Android permits it. Verify the original host pin and Pi identity, fresh data, and no duplicate turn. If transport never actually dropped, report survival and repeat with a deterministic cut. If the UI requires **Reconnect** to check an uncertain turn, record that separately from transport reconnection. |
+| Disconnect or exit explicitly. | Use the product's control, not Home, Recents, force-stop, or Android's **Active apps** stop button. If Disconnect and Exit are separate controls, test both. Verify that Kelpi closes its SSH sockets, removes its foreground service and notification, and does not reconnect after restoring network or reopening the UI without **Connect**. The local client must still be able to use the original Pi. |
+| Reboot Android while connected. | Start from an active connection again. Read `device shell cat /proc/sys/kernel/random/boot_id` before and after `device reboot`. Keep the test host up and its endpoint reachable after reboot. Observe SSH, service state, and notification before launching Kelpi, including after the first unlock. Reboot must not start Kelpi's connection. Launch from the saved profile and note whether it stays idle before intentional **Connect**. Verify the original Pi still works and no previous turn replays. |
+
+For a deterministic emulator transport loss, place [the A03 loopback proxy](../a03/proxy.py) in front of the disposable SSH listener: `Proxy(PORT, "normal")`, then `controller(proxy)`. Point the saved profile at `10.0.2.2:<proxy.port>` and pin the real server key. Send `cut\n` to the local control socket, require `cut:N` with `N > 0`, and record `proxy.events`; send `restore\n` to allow new connections. Label this a TCP cut, not Android network loss. Never stop Core, Pi, or the shared `sshd` to simulate it.
+
+Record one row per device and action with dwell, Android service state, original or replacement SSH transport, Pi identity, journal and model counts, outcome, and limits. Separate **blocked** from **failed**. Remove only the assigned test profile or app, fixture keys, reverse mappings, and owned processes and AVD. Preserve a redacted summary, not private keys, fixture JSON, or raw captures.
+
+## Android rules to check against the build
+
+- On Android 12 and later, apps targeting API 31 or higher generally cannot [start a foreground service from the background](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start). Start it from the visible user-initiated connect flow and [promote it with a notification](https://developer.android.com/develop/background-work/services/fgs/launch). Check a reconnect within an already running service separately from starting a new service.
+- For a target of API 34 or higher, [declare the service type and permissions](https://developer.android.com/develop/background-work/services/fgs/service-types). The app targets API 36. If the build uses `specialUse`, check `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and the `android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation. Play reviews special use. Do not label an interactive SSH session `dataSync` just to obtain a service. Android 15 applies a [time limit to background data sync](https://developer.android.com/develop/background-work/services/fgs/timeout).
+- On API 33 and later, [`POST_NOTIFICATIONS`](https://developer.android.com/about/versions/13/changes/notification-permission) is not required to launch a foreground service. The service still supplies a notification. If permission is denied, look in **Active apps**, not just the drawer. Android's [Task Manager Stop](https://developer.android.com/develop/background-work/services/fgs/handle-user-stopping) stops the whole process without callbacks. It is not the app's explicit disconnect action.
+- [Doze can suspend network access](https://developer.android.com/training/monitoring-device-state/doze-standby). Screen off is not evidence of Doze, and a foreground service does not guarantee a live socket. For a separate idle test on the assigned device, record `dumpsys deviceidle` and use the official force-idle and reset procedure. Verify recovery after idle ends. Do not add a battery exemption just to pass.
+- Android's boot-start exceptions are not product requirements. Kelpi does not rely on them to restart SSH. Record what the installed build does after a real Android reboot, not just after an activity relaunch.
+
+## Verification so far
+
+On 2026-12-24, an early debug build ran on an isolated API 36 x86-64 emulator with a key-only OpenSSH fixture and a disposable Core shell. Appium drove the ordinary launcher. The independent observer compared the established Core SSH tuple and shell PID.
+
+| Action | Observation |
+| --- | --- |
+| Home for 4 seconds, then screen off for 5 seconds | The foreground service and the same Core SSH tuple survived both checkpoints. The shell was still live with the original PID. This run did not use a secure screen lock or force Doze. |
+| TCP cut while hidden | The proxy closed the established stream. When the proxy accepted connections again, Kelpi established a different SSH connection without returning to the app. The shell PID was unchanged. This was not a device radio test. |
+| In-app Disconnect | The foreground service and SSH sockets were gone. Neither returned during the next 12 seconds. The shell stayed live. Unit tests separately cover cancellation during a pending retry. |
+| Android reboot | The service was absent after the boot ID changed. The emulator lost its route to the test host, so this did not verify the no-restart case with a reachable host. |
+
+This fixture did not run interactive Pi. The `coreReplacement*` unit tests exercise the production connection owner with scripted Core and Pi streams. They verify status-only recovery of the original turn, rejection of a replacement Pi with reused terminal or PID, and preservation of edits to the draft. A physical Android device was visible on USB but unavailable to ADB. The physical-device and live Pi acceptance checks are pending.
+
+Recovery is limited to the current mobile connection. If Pi can no longer confirm the old turn, Kelpi keeps it unconfirmed and does not send it again. Disconnect ends that recovery state. A fresh Connect starts a new mobile connection.
+
+### PR #115: notification permission and Disconnect
+
+On 2026-12-24, Appium UiAutomator2 drove the ordinary debug APK built from the sources in `9663001`. The tested APK SHA-256 was `638e3bf601a5df12cf2d5fc56d1969db2b840507a57cfad0537b7f913cb98c99`.
+
+The test used a fresh API 36 x86-64 AVD with private ADB in a loopback-only namespace with USB devices hidden. The saved profile used an ADB reverse mapping and a cut proxy in front of the disposable [A02 SSH fixture](../a02/fixture.py). Kelpi generated the client key, and the operator verified and pinned the fixture host key. The independent host observer used `ss`, the OpenSSH listener log, and a local `hc` client. This fixture ran a Core shell, not Pi. The reverse mapping tests deterministic TCP loss, not radio loss.
+
+| Action | Observation |
+| --- | --- |
+| Grant on a fresh install with SSH already connected. | No Android prompt appeared on launch or **Save & Connect**. **Connection notification** → **Allow notifications** opened the Android prompt. After **Allow**, the drawer showed Kelpi's **Disconnect** action. The same Core SSH peer tuple and foreground service remained active. The earlier APK without the repost still had no drawer notification 12 seconds after grant. |
+| Cut TCP, then tap **Disconnect** in the drawer while Kelpi shows **Reconnecting…**. | The proxy closed one established stream. Appium tapped the System UI action during retry attempt 3. The app log recorded cancellation and service stop. Kelpi returned to **Disconnected**, and the drawer notification disappeared. After the proxy reopened, a two-minute watch found no established SSH socket, new listener connection, new Android attempt, or foreground service. The fixture shell stayed live. |
+| Deny on a separate clean install, then use the app to connect and disconnect. | Android recorded the denial. With permission still denied, **Connect** established SSH and ran the foreground service. The drawer had no Kelpi action. In-app **Disconnect** closed the sockets and removed the service within one second. A private ADB transport interruption required reattaching UiAutomator2 and restoring the reverse mapping before this successful **Connect** and **Disconnect** check. |
+
+The operator removed the reverse mapping, AVD, private ADB, proxy, and SSH fixture. This focused check does not replace the full matrix, the physical-device run, or live Pi verification.

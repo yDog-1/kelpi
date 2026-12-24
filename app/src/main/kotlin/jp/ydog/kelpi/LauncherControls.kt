@@ -21,9 +21,10 @@ internal fun launcherControls(
     val ready = status == ForegroundConnection.Status.READY
     val idle = !busy && !removalPending
     val available = idle
+    val connecting = status == ForegroundConnection.Status.CONNECTING || status == ForegroundConnection.Status.RECONNECTING
     return LauncherControls(
         connect = available && (status == ForegroundConnection.Status.DISCONNECTED || status == ForegroundConnection.Status.FAILED),
-        disconnect = available && ready,
+        disconnect = available && (ready || connecting),
         refreshTrust = available && ready && trustFailure != null,
         showConnected = available && ready && hasBinding && trustFailure == null,
         remove = idle,
