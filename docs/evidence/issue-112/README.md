@@ -24,4 +24,10 @@ The terminal's last line displayed a marker that redrew at the bottom of the PTY
 | Portrait | 29 rows, 49 columns | 12 rows, 49 columns | 29 rows, 49 columns |
 | Landscape | 11 rows, 109 columns | 2 rows, 109 columns | 11 rows, 109 columns |
 
-Physical-device verification is pending. ADB reported `no permissions` for the attached USB device. This run did not cover other keyboards, Android versions, or Japanese conversion in landscape.
+## Short portrait window follow-up
+
+On a dedicated API 36 emulator at 420 dpi, set the portrait size to 1080 by 1540 px with `adb shell wm size 1080x1540`. Open Chat with a seven-line draft. Show and dismiss Gboard without rotating. Use `adb shell wm size reset` to restore the display when finished.
+
+With the keyboard open, its top was at y=731 px. The first fix (`6eb7440`) left only 7 px of the Send label visible. The follow-up APK (SHA-256 `bb0e4c8f73b3836b4e5993e50719f3f38783727a5d7b240c9235961a450951a5`) placed the full Send action beside the editor. The active line stayed visible, and Android Back restored the stacked composer without losing editor focus or the draft. With the compact editor open, Gboard Return added a line break, and confirming `日本` did not submit the draft. Dismissing the keyboard preserved the confirmed text. In landscape at 1540 by 1080 px, both controls also cleared the keyboard.
+
+Physical-device verification is pending. ADB reported `no permissions` for the attached USB device. These runs did not cover other keyboards, Android versions, Japanese conversion in landscape, or a height change while Japanese text was still unconfirmed.
