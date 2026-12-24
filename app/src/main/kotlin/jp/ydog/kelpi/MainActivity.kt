@@ -1,6 +1,7 @@
 package jp.ydog.kelpi
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.session.ForegroundConnection
@@ -46,14 +48,33 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colors) { LauncherScreen(model) }
+            MaterialTheme(colorScheme = colors) { LauncherScreen(model, ::startConnection) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Log.i("KelpiConnection", "activity visible")
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Log.i("KelpiConnection", "activity hidden")
+    }
+
+    private fun startConnection(id: UUID): Boolean {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
+        return SshConnectionService.start(this, id)
     }
 }
 
 @Composable
-private fun LauncherScreen(model: LauncherViewModel) {
+private fun LauncherScreen(
+    model: LauncherViewModel,
+    startConnection: (UUID) -> Boolean,
+) {
     val state = model.state.collectAsState().value
+    val canStart = SshConnectionService.canStart.collectAsState(initial = false).value
     val pendingRemoval = state.pendingRemoval
     val savedHostId = state.id
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
@@ -83,7 +104,7 @@ private fun LauncherScreen(model: LauncherViewModel) {
                 }
 
                 savedHostId == null -> {
-                    SetupScreen(saving = state.busy, onSubmit = model::save)
+                    SetupScreen(saving = state.busy, onSubmit = { model.save(it, startConnection) })
                 }
 
                 else -> {
@@ -117,6 +138,7 @@ private fun LauncherScreen(model: LauncherViewModel) {
                             when (status) {
                                 ForegroundConnection.Status.DISCONNECTED -> "Disconnected"
                                 ForegroundConnection.Status.CONNECTING -> "Connecting…"
+                                ForegroundConnection.Status.RECONNECTING -> "Reconnecting…"
                                 ForegroundConnection.Status.DISCONNECTING -> "Disconnecting…"
                                 ForegroundConnection.Status.FAILED -> "Connection failed"
                                 ForegroundConnection.Status.CLOSED -> "Host removed"
@@ -139,13 +161,16 @@ private fun LauncherScreen(model: LauncherViewModel) {
                         when (status) {
                             ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED -> {
                                 Button(
-                                    onClick = model::connect,
-                                    enabled = controls.connect,
+                                    onClick = { model.connect(startConnection) },
+                                    enabled = controls.connect && canStart,
                                     modifier = Modifier.testTag("connect"),
                                 ) { Text("Connect") }
                             }
 
-                            ForegroundConnection.Status.READY -> {
+                            ForegroundConnection.Status.CONNECTING,
+                            ForegroundConnection.Status.RECONNECTING,
+                            ForegroundConnection.Status.READY,
+                            -> {
                                 Button(
                                     onClick = model::disconnect,
                                     enabled = controls.disconnect,

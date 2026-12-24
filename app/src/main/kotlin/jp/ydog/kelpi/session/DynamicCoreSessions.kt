@@ -35,6 +35,7 @@ internal class DynamicCoreSessions private constructor(
     private val openSocket: suspend (Int) -> ByteStreamTransport,
     initial: List<TerminalTarget>,
     private val nowMillis: () -> Long,
+    private val turns: PiTurnCheckpoints?,
 ) : SessionClient {
     private val stateLock = Mutex()
     private val targetLocks = mutableMapOf<TerminalTarget, Mutex>()
@@ -93,16 +94,24 @@ internal class DynamicCoreSessions private constructor(
             core: HerdrSession,
             scope: CoroutineScope,
             openSocket: suspend (Int) -> ByteStreamTransport,
-        ): DynamicCoreSessions = create(core, scope, { System.nanoTime() / 1_000_000 }, openSocket)
+        ): DynamicCoreSessions = create(core, scope, nowMillis = { System.nanoTime() / 1_000_000 }, openSocket = openSocket)
+
+        suspend fun create(
+            core: HerdrSession,
+            scope: CoroutineScope,
+            turns: PiTurnCheckpoints?,
+            openSocket: suspend (Int) -> ByteStreamTransport,
+        ): DynamicCoreSessions = create(core, scope, nowMillis = { System.nanoTime() / 1_000_000 }, turns = turns, openSocket = openSocket)
 
         suspend fun create(
             core: HerdrSession,
             scope: CoroutineScope,
             nowMillis: () -> Long,
+            turns: PiTurnCheckpoints? = null,
             openSocket: suspend (Int) -> ByteStreamTransport,
         ): DynamicCoreSessions {
             val targets = liveTerminals(core).targets()
-            return DynamicCoreSessions(core, scope, openSocket, targets, nowMillis).also { client ->
+            return DynamicCoreSessions(core, scope, openSocket, targets, nowMillis, turns).also { client ->
                 scope.launch {
                     while (true) {
                         try {
@@ -295,7 +304,13 @@ internal class DynamicCoreSessions private constructor(
                     if (attachment == null) {
                         SessionOption(discovery.candidate.target, null, discovery.reason)
                     } else {
-                        val binding = bindingFor(discovery)
+                        val key = attachment.session.key
+                        val restored = turns?.get(key)?.takeIf { key !in clients }
+                        val binding = bindingFor(discovery, restored)
+                        if (restored != null) {
+                            clients[key] = binding.client
+                            runs.value = runs.value + (key to restored.run)
+                        }
                         next[discovery.candidate.target] = binding
                         SessionOption(discovery.candidate.target, attachment.session)
                     }
@@ -326,7 +341,10 @@ internal class DynamicCoreSessions private constructor(
         session != null && session.key in clients && runs.value[session.key] !is ChatRun.Settled
 
     // Called with stateLock held. A client with an interrupted run must survive replacement discovery.
-    private fun bindingFor(discovery: Discovery): Binding {
+    private fun bindingFor(
+        discovery: Discovery,
+        restored: PiTurnCheckpoint? = null,
+    ): Binding {
         val attachment = checkNotNull(discovery.attachment)
         val foreground = attachment.session.process.pid != discovery.candidate.terminalPid
         val previous = bindings[discovery.candidate.target]
@@ -338,10 +356,12 @@ internal class DynamicCoreSessions private constructor(
                 ?.singleOrNull()
                 ?.chat
         val client =
-            if (previous != null && current == attachment.session && previous.requireForeground == foreground) {
+            if (restored == null && previous != null && current == attachment.session && previous.requireForeground == foreground) {
                 previous.client
             } else {
-                PiSessionClient(attachment, scope, requireForeground = foreground) { openSocket(attachment.session.process.pid) }
+                PiSessionClient(attachment, scope, requireForeground = foreground, turns = turns, restoredTurn = restored) {
+                    openSocket(attachment.session.process.pid)
+                }
             }
         return Binding(attachment, client, foreground)
     }

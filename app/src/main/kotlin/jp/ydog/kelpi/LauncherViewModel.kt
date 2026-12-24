@@ -85,7 +85,10 @@ internal class LauncherViewModel(
         viewModelScope.launch { reload() }
     }
 
-    fun save(input: SetupInput) {
+    fun save(
+        input: SetupInput,
+        start: suspend (UUID) -> Boolean,
+    ) {
         val current = state.value
         if (current.loading || current.busy) return
         val save = submit ?: return
@@ -95,7 +98,7 @@ internal class LauncherViewModel(
             try {
                 val id = save(input)
                 reload()
-                if (id != null && state.value.id == id) connect()
+                if (id != null && state.value.id == id) connect(start)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -105,11 +108,24 @@ internal class LauncherViewModel(
         }
     }
 
-    fun connect() {
+    fun connect(start: suspend (UUID) -> Boolean) {
         val current = state.value
         val id = current.id ?: return
         if (current.loading || current.busy || current.pendingRemoval != null) return
-        viewModelScope.launch { owner.connect(id) }
+        mutableState.value = current.copy(error = null)
+        viewModelScope.launch {
+            val started =
+                try {
+                    start(id)
+                } catch (_: IllegalStateException) {
+                    false
+                } catch (_: SecurityException) {
+                    false
+                }
+            if (!started && state.value.id == id) {
+                mutableState.value = state.value.copy(error = "Could not start the SSH connection. Open Kelpi and tap Connect to retry.")
+            }
+        }
     }
 
     fun retryTrust() {

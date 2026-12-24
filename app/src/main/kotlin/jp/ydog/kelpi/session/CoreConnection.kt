@@ -4,14 +4,17 @@ import jp.ydog.herdr.kt.rpc.generated.OptionalNullable
 import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
 import jp.ydog.herdr.kt.rpc.generated.TerminalListRpc
 import jp.ydog.herdr.kt.session.HerdrSession
+import jp.ydog.herdr.kt.session.RpcException
 import jp.ydog.herdr.kt.session.SessionException
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.kelpi.pi.PiSessionClient
 import jp.ydog.kelpi.pi.discoverPiAttachment
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
@@ -25,7 +28,12 @@ internal interface ConnectedCore {
 
     suspend fun awaitClosure(): Nothing
 
-    suspend fun sessions(scope: CoroutineScope): SessionClient
+    suspend fun monitorLiveness(): Nothing
+
+    suspend fun sessions(
+        scope: CoroutineScope,
+        turns: PiTurnCheckpoints? = null,
+    ): SessionClient
 }
 
 internal class CoreConnection private constructor(
@@ -33,22 +41,26 @@ internal class CoreConnection private constructor(
     private val openCore: suspend () -> ByteStreamTransport,
     private val openBridge: suspend () -> ByteStreamTransport,
     private val openSocket: (suspend (Int) -> ByteStreamTransport)?,
+    private val liveness: CoreLiveness,
 ) {
     constructor(
         structuredTarget: TerminalTarget?,
         openCore: suspend () -> ByteStreamTransport,
         openBridge: suspend () -> ByteStreamTransport,
-    ) : this(structuredTarget, openCore, openBridge, null)
+        liveness: CoreLiveness = CoreLiveness(),
+    ) : this(structuredTarget, openCore, openBridge, null, liveness)
 
     constructor(
         openCore: suspend () -> ByteStreamTransport,
         openSocket: suspend (Int) -> ByteStreamTransport,
-    ) : this(null, openCore, { error("legacy bridge unavailable") }, openSocket)
+    ) : this(null, openCore, { error("legacy bridge unavailable") }, openSocket, CoreLiveness())
 
     suspend fun withCore(use: suspend (ConnectedCore) -> Unit) {
         val transport = openCore()
         try {
-            val core = checkNotNull(withTimeoutOrNull(10_000) { HerdrSession.connect(transport, framed = true) })
+            val core =
+                withTimeoutOrNull(10_000) { HerdrSession.connect(ObservedCoreTransport(transport), framed = true) }
+                    ?: throw CoreHelloTimedOut()
             try {
                 use(SdkConnectedCore(core))
             } finally {
@@ -75,8 +87,28 @@ internal class CoreConnection private constructor(
             }
         }
 
-        override suspend fun sessions(scope: CoroutineScope): SessionClient {
-            if (openSocket != null) return DynamicCoreSessions.create(core, scope, openSocket)
+        override suspend fun monitorLiveness(): Nothing {
+            while (true) {
+                delay(liveness.intervalMillis)
+                if (!statusResponded() && !statusResponded()) throw CoreProbeTimedOut()
+            }
+        }
+
+        private suspend fun statusResponded(): Boolean =
+            withTimeoutOrNull(liveness.deadlineMillis) {
+                try {
+                    core.call("server.status")
+                    true
+                } catch (_: RpcException) {
+                    true
+                }
+            } ?: false
+
+        override suspend fun sessions(
+            scope: CoroutineScope,
+            turns: PiTurnCheckpoints?,
+        ): SessionClient {
+            if (openSocket != null) return DynamicCoreSessions.create(core, scope, turns, openSocket)
             val targets =
                 TerminalListRpc
                     .list(core)
@@ -110,9 +142,53 @@ internal class CoreConnection private constructor(
     }
 }
 
+internal data class CoreLiveness(
+    val intervalMillis: Long = 30_000,
+    val deadlineMillis: Long = 8_000,
+)
+
 internal class CoreClosed(
     cause: Throwable,
 ) : Exception("Core connection closed", cause)
+
+internal class CoreHelloTimedOut : Exception("Core hello did not respond")
+
+internal class CoreProbeTimedOut : Exception("Core status did not respond")
+
+internal class CoreTransportLost(
+    cause: Throwable? = null,
+) : Exception("Core SSH stream ended", cause)
+
+// The SDK reports both stream loss and protocol errors as SessionException. Tag observable stream
+// loss at the byte boundary; do not infer it from SDK messages or compete with the SDK reader.
+private class ObservedCoreTransport(
+    private val transport: ByteStreamTransport,
+) : ByteStreamTransport by transport {
+    override suspend fun read(
+        destination: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int =
+        observe {
+            transport.read(destination, offset, length).also { if (it == -1 && length != 0) throw CoreTransportLost() }
+        }
+
+    override suspend fun write(
+        source: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int =
+        observe {
+            transport.write(source, offset, length)
+        }
+
+    private inline fun observe(operation: () -> Int): Int =
+        try {
+            operation()
+        } catch (closed: SshTransportException.SessionClosed) {
+            throw CoreTransportLost(closed)
+        }
+}
 
 private class CoreSessions(
     options: List<SessionOption>,

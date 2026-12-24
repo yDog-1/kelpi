@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_connection_channel">SSH connection</string>
+    <string name="ssh_connection_notification">Keeping your SSH session available</string>
+    <string name="ssh_connection_disconnect">Disconnect</string>
+</resources>

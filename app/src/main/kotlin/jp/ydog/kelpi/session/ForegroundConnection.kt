@@ -2,6 +2,8 @@ package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.ChatRecovery
+import jp.ydog.kelpi.hoststorage.SavedHostOpenException
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
@@ -16,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +30,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.logging.Logger
 
 /**
  * Keep one instance per saved profile ID in a scope that outlives view recreation.
@@ -57,6 +61,8 @@ internal class ForegroundConnection(
 
         data object Connecting : Phase
 
+        data object Reconnecting : Phase
+
         data object Disconnecting : Phase
 
         data object Failed : Phase
@@ -76,7 +82,7 @@ internal class ForegroundConnection(
         override val trustFailure: HostTrustFailure.Reason? = null,
     ) : HostTrustState
 
-    enum class Status { DISCONNECTED, CONNECTING, READY, DISCONNECTING, FAILED, CLOSED }
+    enum class Status { DISCONNECTED, CONNECTING, RECONNECTING, READY, DISCONNECTING, FAILED, CLOSED }
 
     data class Summary(
         val status: Status,
@@ -133,6 +139,7 @@ internal class ForegroundConnection(
                     when (current.phase) {
                         Phase.Disconnected -> Status.DISCONNECTED
                         Phase.Connecting -> Status.CONNECTING
+                        Phase.Reconnecting -> Status.RECONNECTING
                         is Phase.Ready -> Status.READY
                         Phase.Disconnecting -> Status.DISCONNECTING
                         Phase.Failed -> Status.FAILED
@@ -153,7 +160,7 @@ internal class ForegroundConnection(
                 lifetime
                     .launch(start = CoroutineStart.LAZY) {
                         try {
-                            runConnection()
+                            runConnections()
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
@@ -210,6 +217,7 @@ internal class ForegroundConnection(
                 if (connection != null && state.value.phase != Phase.Closed) setPhase(Phase.Disconnecting)
                 connection
             }
+        if (job != null) log.info("SSH stop requested by connection owner")
         withContext(NonCancellable) { job?.cancelAndJoin() }
     }
 
@@ -224,12 +232,46 @@ internal class ForegroundConnection(
         disconnect()
     }
 
-    private suspend fun runConnection() {
-        connectionFactory(::openTransport).withCore { core ->
-            coroutineScope {
-                launch(start = CoroutineStart.UNDISPATCHED) { watchCoreClosure(core) }
-                val client = checkNotNull(withTimeoutOrNull(15_000) { core.sessions(this@coroutineScope) })
-                publishReady(core, client, this)
+    private suspend fun runConnections() {
+        val recovery = ChatRecovery()
+        var attempt = 0
+        var retries = 0
+        while (true) {
+            attempt++
+            val starting = state.value.phase
+            currentCoroutineContext().ensureActive()
+            if (starting != Phase.Connecting && starting != Phase.Reconnecting) throw CancellationException()
+            log.info("SSH attempt=$attempt starting phase=$starting")
+            try {
+                connectionFactory(::openTransport).withCore { core ->
+                    coroutineScope {
+                        launch(start = CoroutineStart.UNDISPATCHED) { watchCore(attempt) { core.awaitClosure() } }
+                        val client =
+                            withTimeoutOrNull(15_000) { core.sessions(this@coroutineScope, recovery.turns) }
+                                ?: throw CoreSessionsTimedOut()
+                        if (!publishReady(core, client, this, starting, recovery)) return@coroutineScope
+                        retries = 0
+                        log.info("SSH attempt=$attempt ready")
+                        launch { watchCore(attempt) { core.monitorLiveness() } }
+                    }
+                }
+                return
+            } catch (cancelled: CancellationException) {
+                log.info("SSH attempt=$attempt cancelled")
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                val reason = classify(failure)
+                val retry =
+                    synchronized(lock) {
+                        val current = state.value
+                        val eligible = current.phase == Phase.Reconnecting || current.phase is Phase.Ready
+                        (eligible && reason.retryable && current.trustFailure == null && retries < RETRY_DELAYS.size)
+                            .also { if (it) setPhase(Phase.Reconnecting) }
+                    }
+                log.info("SSH attempt=$attempt failed reason=${reason.label} retry=$retry")
+                if (!retry) throw failure
+                delay(RETRY_DELAYS[retries++])
             }
         }
     }
@@ -238,23 +280,37 @@ internal class ForegroundConnection(
         core: ConnectedCore,
         client: SessionClient,
         scope: CoroutineScope,
-    ) = withContext(chatDispatcher) {
-        synchronized(lock) {
-            ensureActive()
-            if (state.value.phase != Phase.Connecting) throw CancellationException()
-            check(!core.isClosed)
-            val guarded = guarded(client, scope)
-            val chat = ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state)
-            setPhase(Phase.Ready(core, guarded, scope, Live(chat, core, scope)))
-        }
-    }
-
-    private suspend fun watchCoreClosure(core: ConnectedCore) {
-        try {
-            core.awaitClosure()
-        } catch (failure: CoreClosed) {
+        starting: Phase,
+        recovery: ChatRecovery,
+    ): Boolean =
+        withContext(chatDispatcher) {
             synchronized(lock) {
-                if (state.value.phase is Phase.Ready) setPhase(Phase.Disconnecting)
+                ensureActive()
+                if (state.value.phase != starting) throw CancellationException()
+                if (core.isClosed) return@synchronized false
+                val guarded = guarded(client, scope)
+                val chat = ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state, recovery)
+                setPhase(Phase.Ready(core, guarded, scope, Live(chat, core, scope)))
+                true
+            }
+        }
+
+    private suspend fun watchCore(
+        attempt: Int,
+        watch: suspend () -> Nothing,
+    ): Nothing {
+        try {
+            watch()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            synchronized(lock) {
+                val current = state.value
+                if (current.phase is Phase.Ready) {
+                    val reason = classify(failure)
+                    log.info("SSH attempt=$attempt ready connection lost reason=${reason.label}")
+                    setPhase(if (reason.retryable && current.trustFailure == null) Phase.Reconnecting else Phase.Disconnecting)
+                }
             }
             throw failure
         }
@@ -304,6 +360,7 @@ internal class ForegroundConnection(
             context.ensureActive()
             when (state.value.phase) {
                 Phase.Connecting, is Phase.Ready -> if (command != Command.CORE) checkTrust()
+                Phase.Reconnecting -> checkTrust()
                 else -> throw CancellationException()
             }
         }
@@ -345,3 +402,48 @@ internal class ForegroundConnection(
         if (next.trustFailure != null || (next.phase as? Phase.Ready)?.live !== previousLive) previousLive?.revokeTerminal()
     }
 }
+
+private val log = Logger.getLogger("KelpiConnection")
+private val RETRY_DELAYS = longArrayOf(500, 1_000, 2_000, 4_000, 8_000)
+
+private class CoreSessionsTimedOut : Exception("Core did not return a session list")
+
+private data class ConnectionFailure(
+    val label: String,
+    val retryable: Boolean = false,
+)
+
+private fun classify(failure: Exception): ConnectionFailure =
+    when (failure) {
+        is HostTrustFailure -> {
+            ConnectionFailure("HOST_KEY_${failure.reason}")
+        }
+
+        is SavedHostOpenException -> {
+            ConnectionFailure(
+                failure.reason.name,
+                failure.reason == SavedHostOpenException.Reason.OPEN_TIMEOUT ||
+                    failure.reason == SavedHostOpenException.Reason.CONNECTION_FAILED,
+            )
+        }
+
+        is CoreHelloTimedOut -> {
+            ConnectionFailure("CORE_HELLO_TIMEOUT", retryable = true)
+        }
+
+        is CoreSessionsTimedOut -> {
+            ConnectionFailure("CORE_SESSIONS_TIMEOUT", retryable = true)
+        }
+
+        is CoreProbeTimedOut -> {
+            ConnectionFailure("CORE_STATUS_TIMEOUT", retryable = true)
+        }
+
+        else -> {
+            if (generateSequence<Throwable>(failure) { it.cause }.any { it is CoreTransportLost }) {
+                ConnectionFailure("CORE_SSH_STREAM_LOST", retryable = true)
+            } else {
+                ConnectionFailure("CORE_OR_PROTOCOL_FAILED")
+            }
+        }
+    }

@@ -10,7 +10,12 @@ class LauncherControlsTest {
     fun disconnectedHostRequiresExplicitConnect() {
         assertEquals(LauncherControls(true, false, false, false), controls(Status.DISCONNECTED))
         assertEquals(LauncherControls(true, false, false, false), controls(Status.FAILED))
-        assertEquals(LauncherControls(false, false, false, false), controls(Status.CONNECTING))
+    }
+
+    @Test
+    fun disconnectRemainsAvailableWhileConnectingOrReconnecting() {
+        assertEquals(LauncherControls(false, true, false, false), controls(Status.CONNECTING))
+        assertEquals(LauncherControls(false, true, false, false), controls(Status.RECONNECTING))
     }
 
     @Test
@@ -27,7 +32,7 @@ class LauncherControlsTest {
                 controls(Status.READY, binding = true, trust = reason),
             )
             assertEquals(LauncherControls(false, true, true, false), controls(Status.READY, trust = reason))
-            assertEquals(LauncherControls(false, false, false, false), controls(Status.CONNECTING, trust = reason))
+            assertEquals(LauncherControls(false, true, false, false), controls(Status.CONNECTING, trust = reason))
         }
     }
 

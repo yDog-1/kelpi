@@ -15,6 +15,8 @@ import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.PiTurnCheckpoint
+import jp.ydog.kelpi.session.PiTurnCheckpoints
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
@@ -88,6 +90,8 @@ class PiSessionClient internal constructor(
     initialPermit: String? = null,
     private val requireProductionIdentity: Boolean = false,
     private val requireForeground: Boolean = false,
+    private val turns: PiTurnCheckpoints? = null,
+    restoredTurn: PiTurnCheckpoint? = null,
     private val open: suspend () -> ByteStreamTransport,
 ) : SessionClient {
     constructor(endpoint: PiSshEndpoint, scope: CoroutineScope) : this(endpoint.session, scope, open = endpoint::open)
@@ -96,13 +100,15 @@ class PiSessionClient internal constructor(
         attachment: PiAttachment,
         scope: CoroutineScope,
         requireForeground: Boolean = false,
+        turns: PiTurnCheckpoints? = null,
+        restoredTurn: PiTurnCheckpoint? = null,
         open: suspend () -> ByteStreamTransport,
-    ) : this(attachment.session, scope, attachment.permit, attachment.production, requireForeground, open)
+    ) : this(attachment.session, scope, attachment.permit, attachment.production, requireForeground, turns, restoredTurn, open)
 
     private val lock = Mutex()
     private val sessionState = MutableStateFlow(listOf(SessionOption(expected.terminal, expected)))
     override val sessions = sessionState.asStateFlow()
-    private val runState = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
+    private val runState = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(restoredTurn?.let { mapOf(expected.key to it.run) }.orEmpty())
     override val runs = runState.asStateFlow()
     private var currentRun: ChatRun?
         get() = runState.value[expected.key]
@@ -110,7 +116,7 @@ class PiSessionClient internal constructor(
             runState.value = if (run == null) emptyMap() else mapOf(expected.key to run)
         }
     private var worker: Job? = null
-    private var submission: Submission? = null
+    private var submission: Submission? = restoredTurn?.let { Submission(it.run.request, it.token) }
     private var cursor = expected
     private var predecessor: String? = null
     private var attachPermit = initialPermit
@@ -141,6 +147,7 @@ class PiSessionClient internal constructor(
                 }
             if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
             submission = pending
+            turns?.start(session, request, pending.token)
             currentRun = null
             worker =
                 scope.launch {
@@ -177,7 +184,9 @@ class PiSessionClient internal constructor(
                                     val previous = (currentRun as? ChatRun.Receiving ?: error("run not receiving")).text.value
                                     val combined = previous + message.string("text")
                                     check(combined.length <= MAX_TEXT)
-                                    currentRun = ChatRun.Receiving(session, request, ChatText(combined))
+                                    val partial = ChatText(combined)
+                                    turns?.recordText(expected.key, partial)
+                                    currentRun = ChatRun.Receiving(session, request, partial)
                                 }
 
                                 "settled" -> {
@@ -228,11 +237,13 @@ class PiSessionClient internal constructor(
                                 val untrusted = trustFailure
                                 when {
                                     untrusted != null -> {
+                                        turns?.forget(expected.key)
                                         currentRun = null
                                         result.completeExceptionally(untrusted)
                                     }
 
                                     rejected != null -> {
+                                        turns?.forget(expected.key)
                                         refreshed?.let {
                                             predecessor = null
                                             attachPermit = it.permit
@@ -327,6 +338,7 @@ class PiSessionClient internal constructor(
         pending: Submission,
         receipt: Settlement,
     ) {
+        turns?.settle(expected.key)
         predecessor = pending.token
         attachPermit = null
         currentRun = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
@@ -453,9 +465,8 @@ private fun JsonObject.string(key: String): String {
 
 private class Submission(
     private val request: RequestId,
+    val token: String = UUID.randomUUID().toString(),
 ) {
-    val token = UUID.randomUUID().toString()
-
     fun encode(
         op: String,
         fields: JsonObjectBuilder.() -> Unit = {},
