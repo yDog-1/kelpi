@@ -1,6 +1,16 @@
 # Kelpi compatibility
 
-## Kelpi 0.2.0
+## Kelpi 0.3.0
+
+On one foreground SSH host, Kelpi can browse existing Herdr App Spaces and switch between live Pi chats while another agent is responding. Chat activity in the terminal list reflects prompts sent from Kelpi, not work started in another client. Space browsing is read-only. Kelpi cannot create Spaces or start agents in them. Push notifications are not available. The [notification fixture](evidence/n03/README.md) only posts synthetic events and is not part of the signed APK.
+
+The [Space browsing](evidence/w01/README.md) and [parallel Pi chat](evidence/hc02/README.md) checks used separate debug APKs on an Android 16 (API 36) x86_64 emulator with Herdr App 0.1.21, Core 0.1.23, OpenSSH 10.6p2, and herdr-kt 0.3.0. The chat check used Pi 1.10.0, a synthetic model, and a renderer-enabled build. It verified overlapping responses, separate drafts, and terminal fallback. A separate [saved SSH host check](evidence/r01/saved-host-key-rotation.md) verified that Kelpi blocked a changed host key before authentication.
+
+Use the [SSH host setup guide](../host/README.md). Structured chat requires SSH Unix socket forwarding and the matching Kelpi Pi extension. Signed release builds include the terminal renderer. Standard debug and PR preview builds exclude it.
+
+These debug checks do not verify the signed v0.3.0 APK, in-place upgrades, API 26, or physical-device behavior.
+
+## Kelpi 0.2.0 (historical)
 
 Kelpi uses `hc connect` over SSH to list and attach to existing Core terminals without the Python relay. Structured chat requires SSH Unix socket forwarding and the Kelpi Pi extension from this version. Without an eligible Pi socket, Core remains available. Terminal access requires a renderer-enabled build; standard debug and PR preview builds exclude the renderer. See the [host setup and migration guide](../host/README.md).
 
