@@ -6,9 +6,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +65,7 @@ private fun LauncherScreen(model: LauncherViewModel) {
     val savedHostId = state.id
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
     Scaffold { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when {
                 state.loading -> {
                     Text("Loading saved host…", Modifier.padding(24.dp))
@@ -106,65 +113,79 @@ private fun LauncherScreen(model: LauncherViewModel) {
                             terminal != null,
                             trust,
                         )
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Saved host", style = MaterialTheme.typography.titleLarge)
-                        state.profile?.let {
-                            Text("${it.username}@${it.host}:${it.port}", Modifier.testTag("saved-host"))
-                            Text("Host fingerprint: ${it.fingerprint}", Modifier.testTag("saved-fingerprint"))
-                        }
-                        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        Text(
-                            when (status) {
-                                ForegroundConnection.Status.DISCONNECTED -> "Disconnected"
-                                ForegroundConnection.Status.CONNECTING -> "Connecting…"
-                                ForegroundConnection.Status.DISCONNECTING -> "Disconnecting…"
-                                ForegroundConnection.Status.FAILED -> "Connection failed"
-                                ForegroundConnection.Status.CLOSED -> "Host removed"
-                                ForegroundConnection.Status.READY -> "Connected"
-                            },
-                        )
-                        if (trust != null) {
-                            Text(
-                                "SSH host key ${trust.name.lowercase()}. Connection blocked. Verify the saved fingerprint through a trusted channel.",
-                                Modifier.testTag("trust-warning"),
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            if (controls.refreshTrust) {
-                                Button(
-                                    onClick = model::retryTrust,
-                                    modifier = Modifier.testTag("refresh-trust"),
-                                ) { Text("Refresh same pin") }
+                    BoxWithConstraints(if (controls.showConnected) Modifier.fillMaxSize().imePadding() else Modifier) {
+                        val compact = controls.showConnected && maxHeight < 480.dp
+                        val hostControls =
+                            if (compact) {
+                                Modifier.fillMaxWidth().heightIn(max = maxHeight / 4).verticalScroll(rememberScrollState())
+                            } else {
+                                Modifier
                             }
-                        }
-                        when (status) {
-                            ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED -> {
-                                Button(
-                                    onClick = model::connect,
-                                    enabled = controls.connect,
-                                    modifier = Modifier.testTag("connect"),
-                                ) { Text("Connect") }
-                            }
+                        Column {
+                            Column(
+                                hostControls.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Saved host", style = MaterialTheme.typography.titleLarge)
+                                state.profile?.let {
+                                    Text("${it.username}@${it.host}:${it.port}", Modifier.testTag("saved-host"))
+                                    Text("Host fingerprint: ${it.fingerprint}", Modifier.testTag("saved-fingerprint"))
+                                }
+                                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                Text(
+                                    when (status) {
+                                        ForegroundConnection.Status.DISCONNECTED -> "Disconnected"
+                                        ForegroundConnection.Status.CONNECTING -> "Connecting…"
+                                        ForegroundConnection.Status.DISCONNECTING -> "Disconnecting…"
+                                        ForegroundConnection.Status.FAILED -> "Connection failed"
+                                        ForegroundConnection.Status.CLOSED -> "Host removed"
+                                        ForegroundConnection.Status.READY -> "Connected"
+                                    },
+                                )
+                                if (trust != null) {
+                                    Text(
+                                        "SSH host key ${trust.name.lowercase()}. Connection blocked. Verify the saved fingerprint through a trusted channel.",
+                                        Modifier.testTag("trust-warning"),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    if (controls.refreshTrust) {
+                                        Button(
+                                            onClick = model::retryTrust,
+                                            modifier = Modifier.testTag("refresh-trust"),
+                                        ) { Text("Refresh same pin") }
+                                    }
+                                }
+                                when (status) {
+                                    ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED -> {
+                                        Button(
+                                            onClick = model::connect,
+                                            enabled = controls.connect,
+                                            modifier = Modifier.testTag("connect"),
+                                        ) { Text("Connect") }
+                                    }
 
-                            ForegroundConnection.Status.READY -> {
-                                Button(
-                                    onClick = model::disconnect,
-                                    enabled = controls.disconnect,
-                                    modifier = Modifier.testTag("disconnect"),
-                                ) { Text("Disconnect") }
-                            }
+                                    ForegroundConnection.Status.READY -> {
+                                        Button(
+                                            onClick = model::disconnect,
+                                            enabled = controls.disconnect,
+                                            modifier = Modifier.testTag("disconnect"),
+                                        ) { Text("Disconnect") }
+                                    }
 
-                            else -> {
-                                Unit
+                                    else -> {
+                                        Unit
+                                    }
+                                }
+                                Button(
+                                    onClick = { removalSubject = savedHostId },
+                                    enabled = controls.remove,
+                                    modifier = Modifier.testTag("remove"),
+                                ) { Text("Remove host") }
+                            }
+                            if (live != null && terminal != null && controls.showConnected) {
+                                OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope)
                             }
                         }
-                        Button(
-                            onClick = { removalSubject = savedHostId },
-                            enabled = controls.remove,
-                            modifier = Modifier.testTag("remove"),
-                        ) { Text("Remove host") }
-                    }
-                    if (live != null && terminal != null && controls.showConnected) {
-                        OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope)
                     }
                 }
             }

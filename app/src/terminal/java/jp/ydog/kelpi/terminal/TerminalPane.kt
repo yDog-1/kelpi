@@ -69,7 +69,7 @@ internal fun TerminalPane(
             )
         }
 
-    Box(modifier.onSizeChanged { pixels = it }) {
+    Box(modifier.onSizeChanged { if (it.width > 0 && it.height > 0) pixels = it }) {
         val initial = viewport() ?: return@Box
         val pane = remember(attach, target) { PaneAttachment(initial) }
         DisposableEffect(pane) {
