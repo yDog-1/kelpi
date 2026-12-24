@@ -117,6 +117,6 @@ with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as db:
     assert db.execute('select host, session, body from drafts order by host, session').fetchall() == [
         ('host-a', 'session-2', 'draft c'), ('host-b', 'session-1', 'draft b')
     ]
-    assert db.execute('select name, value from settings').fetchall() == [('notification_disclosure', 'Content')]
+    assert db.execute('select name, value from settings').fetchall() == [('notification_disclosure', 'v2:content')]
 print('Private database contains only the expected synthetic settings and drafts')
 PY

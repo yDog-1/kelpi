@@ -89,14 +89,15 @@ class DraftStore(
 
     fun notificationDisclosure(): NotificationDisclosure =
         database.rawQuery("SELECT value FROM settings WHERE name = ?", arrayOf("notification_disclosure")).use { cursor ->
-            if (cursor.moveToFirst()) NotificationDisclosure.valueOf(cursor.getString(0)) else NotificationDisclosure.Hidden
+            val value = if (cursor.moveToFirst()) cursor.getString(0) else null
+            parseNotificationDisclosure(value)
         }
 
     fun setNotificationDisclosure(disclosure: NotificationDisclosure) {
         val values =
             ContentValues().apply {
                 put("name", "notification_disclosure")
-                put("value", disclosure.name)
+                put("value", encodeNotificationDisclosure(disclosure))
             }
         database
             .insertWithOnConflict("settings", null, values, SQLiteDatabase.CONFLICT_REPLACE)
