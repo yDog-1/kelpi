@@ -29,3 +29,27 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
           if-no-files-found: error
+
+  unit-tests:
+    name: Debug JVM unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run debug JVM unit tests
+        id: tests
+        run: ./gradlew :app:testDebugUnitTest
+      - name: Upload unit test report
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: kelpi-pr-${{ github.event.pull_request.number }}-debug-unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14
+          if-no-files-found: warn
