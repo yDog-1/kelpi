@@ -43,17 +43,24 @@ class DynamicCoreSessionsTest {
             core.document = """{"spaces":[{"id":"s1","name":"First","tabs":[]}]}"""
             withSessions(core, setOf(42)) { client ->
                 resolved(client)
-                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "First" } }
+                withTimeout(2_000) {
+                    client.layout.first {
+                        it.snapshot
+                            ?.spaces
+                            ?.singleOrNull()
+                            ?.name == "First"
+                    }
+                }
                 assertEquals(
                     "First",
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.spaces
                         ?.single()
                         ?.name,
                 )
                 assertEquals(
                     listOf("t1"),
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.spaces
                         ?.single()
                         ?.labelOnlyTerminals
@@ -62,17 +69,24 @@ class DynamicCoreSessionsTest {
                 core.document = """{"spaces":[{"id":"s1","name":"Changed","tabs":[]}]}"""
                 core.records = listOf(record("t2", 50))
                 (client as DynamicCoreSessions).refresh()
-                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "Changed" } }
+                withTimeout(2_000) {
+                    client.layout.first {
+                        it.snapshot
+                            ?.spaces
+                            ?.singleOrNull()
+                            ?.name == "Changed"
+                    }
+                }
                 assertEquals(
                     "Changed",
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.spaces
                         ?.single()
                         ?.name,
                 )
                 assertEquals(
                     emptyList<String>(),
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.spaces
                         ?.single()
                         ?.labelOnlyTerminals
@@ -80,7 +94,7 @@ class DynamicCoreSessionsTest {
                 )
                 assertEquals(
                     listOf("t2"),
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.unplaced
                         ?.map { it.address },
                 )
@@ -94,7 +108,7 @@ class DynamicCoreSessionsTest {
             core.documentHangs = true
             withSessions(core, setOf(42)) { client ->
                 assertEquals(live("t1", 42), withTimeout(1_000) { resolved(client) }.single().chat)
-                assertNull(client.layout.value)
+                assertNull(client.layout.value.snapshot)
             }
         }
 
@@ -110,12 +124,19 @@ class DynamicCoreSessionsTest {
                 core.documentHangs = false
                 core.document = """{"spaces":[{"id":"s1","name":"New","tabs":[]}]}"""
                 (client as DynamicCoreSessions).refresh()
-                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "New" } }
+                withTimeout(2_000) {
+                    client.layout.first {
+                        it.snapshot
+                            ?.spaces
+                            ?.singleOrNull()
+                            ?.name == "New"
+                    }
+                }
                 core.releaseDocument()
                 delay(100)
                 assertEquals(
                     "New",
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.spaces
                         ?.single()
                         ?.name,
@@ -133,7 +154,7 @@ class DynamicCoreSessionsTest {
             val writes = mutableListOf<String>()
             withSessions(core, setOf(42), writes = writes) { client ->
                 val option = resolved(client).single()
-                withTimeout(2_000) { client.layout.first { it != null } }
+                withTimeout(2_000) { client.layout.first { it.snapshot != null } }
                 val session = live("t1", 42)
                 assertEquals(session, option.chat)
                 val controller = chatController(client)
@@ -148,6 +169,12 @@ class DynamicCoreSessionsTest {
 
                 core.documentUnavailable = true
                 refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
+                val unverified = withTimeout(2_000) { state.first { it.membershipUnverified } }
+                assertFalse(unverified.canSend)
+                assertEquals("draft before parking", unverified.draft?.text)
+                assertTrue(unverified.draft?.editable == true)
+                controller.send(session)
+                assertEquals(emptyList<String>(), promptWrites(writes))
                 assertTrue("The same Pi should stay selected in Work", controller.isSelection(selection.selectionEpoch, work.scope, option))
 
                 core.documentUnavailable = false
@@ -191,7 +218,7 @@ class DynamicCoreSessionsTest {
             withSessions(core, setOf(42), writes = writes) { client ->
                 val session = live("t1", 42)
                 val option = resolved(client).single()
-                withTimeout(2_000) { client.layout.first { it != null } }
+                withTimeout(2_000) { client.layout.first { it.snapshot != null } }
                 val controller = chatController(client)
                 val state = controller.state
                 val work = state.value.groups.single { it.name == "Work" }
@@ -203,8 +230,11 @@ class DynamicCoreSessionsTest {
                 assertTrue(controller.editDraft(session, draft))
                 withTimeout(2_000) { state.first { it.canSend } }
                 if (changedDocument == null) {
+                    core.documentHangs = true
+                    (client as DynamicCoreSessions).refresh()
+                    withTimeout(2_000) { core.documentHeld.await() }
+                    core.documentHangs = false
                     core.documentUnavailable = true
-                    refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
                 } else {
                     core.document = changedDocument
                 }
@@ -214,9 +244,23 @@ class DynamicCoreSessionsTest {
                 assertTrue((finished.phase as? Phase.Rejected)?.reason.orEmpty().contains("All terminals"))
                 assertEquals(draft, finished.draft?.text)
                 assertTrue(finished.draft?.editable == true)
+                assertTrue(finished.membershipUnverified)
+                assertFalse(finished.canSend)
+                controller.send(session)
+                assertTrue(promptWrites(writes).isEmpty())
+                if (changedDocument == null) {
+                    core.releaseDocument()
+                    delay(100)
+                    assertFalse(state.value.canSend)
+                    assertTrue(state.value.membershipUnverified)
+                }
 
                 core.documentUnavailable = false
                 core.document = inWork
+                (client as DynamicCoreSessions).refresh()
+                val ready = withTimeout(2_000) { state.first { it.canSend } }
+                assertFalse(ready.membershipUnverified)
+                assertEquals(draft, ready.draft?.text)
                 controller.send(session)
                 // The identity-only fake records the prompt but does not acknowledge it.
                 withTimeout(2_000) { state.first { it.phase == Phase.Unknown } }
@@ -233,7 +277,7 @@ class DynamicCoreSessionsTest {
             core.document = """{"spaces":[{"id":"a","name":"Alpha","tabs":[]},{"id":"b","name":"Beta","tabs":[]}]}"""
             withSessions(core, setOf(42)) { client ->
                 val option = resolved(client).single()
-                withTimeout(2_000) { client.layout.first { it != null } }
+                withTimeout(2_000) { client.layout.first { it.snapshot != null } }
                 val controller = chatController(client)
                 val state = controller.state
                 val alpha = state.value.groups.single { it.name == "Alpha" }
@@ -251,6 +295,51 @@ class DynamicCoreSessionsTest {
                 val moved = withTimeout(2_000) { state.first { it.selectedScope == alpha.scope && it.option == null } }
                 val beta = moved.groups.single { it.name == "Beta" }
                 assertEquals(live("t1", 42), beta.sessions.single().chat)
+            }
+        }
+
+    @Test
+    fun labelOnlySelectionAllowsDraftAndRefreshEnablesScopedSend() =
+        runBlocking {
+            val labeled = record("t1", 42).replace("\"labels\":{}", "\"labels\":{\"herdr.space\":\"s1\"}")
+            val core = DiscoveryCore(listOf(labeled))
+            core.document = """{"spaces":[{"id":"s1","name":"Work","tabs":[]}]}"""
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42), writes = writes) { client ->
+                val option = resolved(client).single()
+                withTimeout(2_000) { client.layout.first { it.snapshot != null } }
+                val session = live("t1", 42)
+                val controller = chatController(client)
+                val state = controller.state
+                val work = state.value.groups.single { it.name == "Work" }
+                controller.selectScope(SpaceScope.Flat, work)
+                controller.select(work, option)
+                withTimeout(2_000) { state.first { it.option == option && it.draft?.editable == true } }
+                assertTrue(controller.editDraft(session, "keep this draft"))
+                val blocked = withTimeout(2_000) { state.first { it.draft?.text == "keep this draft" } }
+                assertTrue(blocked.membershipUnverified)
+                assertFalse(blocked.canSend)
+                controller.send(session)
+                assertTrue(promptWrites(writes).isEmpty())
+
+                core.document =
+                    """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                    {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+                (client as DynamicCoreSessions).refresh()
+                val ready = withTimeout(2_000) { state.first { it.canSend } }
+                assertFalse(ready.membershipUnverified)
+                assertEquals(option, ready.option)
+                assertEquals("keep this draft", ready.draft?.text)
+                controller.send(session)
+                withTimeout(2_000) { state.first { it.phase == Phase.Unknown } }
+                assertEquals(
+                    "keep this draft",
+                    Json
+                        .parseToJsonElement(promptWrites(writes).single())
+                        .jsonObject
+                        .getValue("text")
+                        .jsonPrimitive.content,
+                )
             }
         }
 
@@ -283,10 +372,10 @@ class DynamicCoreSessionsTest {
             val core = DiscoveryCore(listOf(record("t1", 42)))
             withSessions(core, setOf(42)) { client ->
                 assertEquals(live("t1", 42), resolved(client).single().chat)
-                withTimeout(2_000) { client.layout.first { it != null } }
+                withTimeout(2_000) { client.layout.first { it.snapshot != null } }
                 assertEquals(
                     listOf("t1"),
-                    client.layout.value
+                    client.layout.value.snapshot
                         ?.unplaced
                         ?.map { it.address },
                 )

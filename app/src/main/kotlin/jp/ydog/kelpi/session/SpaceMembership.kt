@@ -1,8 +1,17 @@
 package jp.ydog.kelpi.session
 
+import jp.ydog.herdr.kt.compat.herdrapp.DocumentSource
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutNode
+import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutSpace
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutTab
+
+internal fun LayoutSnapshot.hasPaneMembership(
+    spaceId: String,
+    address: String,
+): Boolean =
+    source == DocumentSource.SUPPORTED &&
+        spaces.singleOrNull { it.id == spaceId }?.tabs?.any { address in it.paneAddresses() } == true
 
 internal fun LayoutSpace.terminalAddresses(): List<String> =
     tabs.flatMap { it.paneAddresses() + it.labelOnlyTerminals.map { terminal -> terminal.address } } +

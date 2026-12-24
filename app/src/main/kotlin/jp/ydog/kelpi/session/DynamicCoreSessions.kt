@@ -1,8 +1,6 @@
 package jp.ydog.kelpi.session
 
-import jp.ydog.herdr.kt.compat.herdrapp.DocumentSource
 import jp.ydog.herdr.kt.compat.herdrapp.HerdrAppLayout
-import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
 import jp.ydog.herdr.kt.rpc.generated.DocGetRpc
 import jp.ydog.herdr.kt.rpc.generated.OptionalNullable
 import jp.ydog.herdr.kt.rpc.generated.Terminal
@@ -41,7 +39,7 @@ internal class DynamicCoreSessions private constructor(
     private val stateLock = Mutex()
     private val targetLocks = mutableMapOf<TerminalTarget, Mutex>()
     private val probeLimit = Semaphore(4)
-    override val layout = MutableStateFlow<LayoutSnapshot?>(null)
+    override val layout = MutableStateFlow(LayoutState())
     override val sessions = MutableStateFlow(initial.map { SessionOption(it, null, ChatUnavailableReason.CHECKING) })
     override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
     private var bindings = emptyMap<TerminalTarget, Binding>()
@@ -50,6 +48,7 @@ internal class DynamicCoreSessions private constructor(
     private val negativeUntil = linkedMapOf<Int, Long>()
     private var positive = emptyMap<TerminalTarget, PositiveDiscovery>()
     private var generation = 0L
+    private var layoutGeneration = 0L
     private var lastLayoutDocument: JsonElement? = null
 
     private data class Binding(
@@ -202,24 +201,37 @@ internal class DynamicCoreSessions private constructor(
         }
 
     internal suspend fun refresh() {
+        val (version, layoutVersion) = stateLock.withLock { ++generation to ++layoutGeneration }
         try {
-            refreshSample()
+            refreshSample(version, layoutVersion)
         } catch (failure: HostTrustFailure) {
             stateLock.withLock { positive = emptyMap() }
             throw failure
         }
     }
 
-    private suspend fun refreshSample() {
-        val version = stateLock.withLock { ++generation }
-        val terminals = liveTerminals(core)
+    private suspend fun refreshSample(
+        version: Long,
+        layoutVersion: Long,
+    ) {
+        val terminals =
+            try {
+                liveTerminals(core)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                stateLock.withLock {
+                    if (layoutVersion == layoutGeneration) layout.value = layout.value.copy(current = false)
+                }
+                throw failure
+            }
         scope.launch {
             val document = readLayoutDocument()
             stateLock.withLock {
-                if (version != generation) return@withLock
+                if (layoutVersion != layoutGeneration) return@withLock
                 val currentDocument = document ?: lastLayoutDocument ?: return@withLock
                 lastLayoutDocument = currentDocument
-                layout.value = HerdrAppLayout.resolve(terminals, currentDocument)
+                layout.value = LayoutState(HerdrAppLayout.resolve(terminals, currentDocument), current = document != null)
             }
         }
         val candidates = sample(terminals.targets())
@@ -388,8 +400,7 @@ internal class DynamicCoreSessions private constructor(
                 if (terminal.address != target.id.value || terminal.state != "live") return@withTimeoutOrNull false
                 val document = DocGetRpc.get(core, "herdr-app").value
                 val layout = HerdrAppLayout.resolve(listOf(terminal), document)
-                val space = layout.spaces.singleOrNull { it.id == spaceId }
-                layout.source == DocumentSource.SUPPORTED && space?.tabs?.any { terminal.address in it.paneAddresses() } == true
+                layout.hasPaneMembership(spaceId, terminal.address)
             } == true
         } catch (failure: HostTrustFailure) {
             throw failure
@@ -465,6 +476,10 @@ internal class DynamicCoreSessions private constructor(
                 }
             if (discovery.attachment?.session != session || selectedBinding == null) return@withLock SendOutcome.Stale
             if (spaceId != null && !verifySpaceMembership(spaceId, session.terminal)) {
+                stateLock.withLock {
+                    layoutGeneration++
+                    layout.value = layout.value.copy(current = false)
+                }
                 return@withLock SendOutcome.Rejected("Space membership unverified. To send directly, select the agent in All terminals.")
             }
             val binding =
