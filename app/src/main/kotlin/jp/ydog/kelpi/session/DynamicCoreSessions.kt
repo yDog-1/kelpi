@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 
 /** Bind only terminals local to the Core reached through this SSH connection. */
 internal class DynamicCoreSessions private constructor(
@@ -48,6 +49,7 @@ internal class DynamicCoreSessions private constructor(
     private val negativeUntil = linkedMapOf<Int, Long>()
     private var positive = emptyMap<TerminalTarget, PositiveDiscovery>()
     private var generation = 0L
+    private var lastLayoutDocument: JsonElement? = null
 
     private data class Binding(
         val attachment: PiAttachment,
@@ -127,12 +129,9 @@ internal class DynamicCoreSessions private constructor(
             targets.map { target -> async { candidates(target) } }.awaitAll()
         }
 
-    private suspend fun readLayout(terminals: List<Terminal>): LayoutSnapshot? =
+    private suspend fun readLayoutDocument(): JsonElement? =
         try {
-            withTimeoutOrNull(5_000) {
-                val document = DocGetRpc.get(core, "herdr-app").value
-                HerdrAppLayout.resolve(terminals, document)
-            }
+            withTimeoutOrNull(5_000) { DocGetRpc.get(core, "herdr-app").value }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -214,9 +213,12 @@ internal class DynamicCoreSessions private constructor(
         val version = stateLock.withLock { ++generation }
         val terminals = liveTerminals(core)
         scope.launch {
-            val snapshot = readLayout(terminals)
+            val document = readLayoutDocument()
             stateLock.withLock {
-                if (version == generation) layout.value = snapshot
+                if (version != generation) return@withLock
+                val currentDocument = document ?: lastLayoutDocument ?: return@withLock
+                lastLayoutDocument = currentDocument
+                layout.value = HerdrAppLayout.resolve(terminals, currentDocument)
             }
         }
         val candidates = sample(terminals.targets())

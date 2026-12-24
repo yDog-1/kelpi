@@ -4,13 +4,22 @@ import jp.ydog.herdr.kt.protocol.BinaryFrame
 import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.SpaceScope
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -18,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -113,17 +123,83 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
-    fun unavailableLayoutKeepsLiveTerminalOptions() =
+    fun transientLayoutFailurePreservesScopedPiSelectionUntilSuccessfulRemoval() =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42)))
-            core.document = """{"spaces":[{"id":"s1","name":"Available","tabs":[]}]}"""
+            core.document =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
             withSessions(core, setOf(42)) { client ->
-                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "Available" } }
-                assertEquals(live("t1", 42), resolved(client).single().chat)
+                val option = resolved(client).single()
+                withTimeout(2_000) { client.layout.first { it != null } }
+                assertEquals(live("t1", 42), option.chat)
+                val controller = chatController(client)
+                val state = controller.state
+                val work = state.value.groups.single { it.name == "Work" }
+                controller.selectScope(SpaceScope.Flat, work)
+                controller.select(work, option)
+                val selection = withTimeout(2_000) { state.first { it.option == option && it.selectedScope == work.scope } }
+
                 core.documentUnavailable = true
-                (client as DynamicCoreSessions).refresh()
-                withTimeout(2_000) { client.layout.first { it == null } }
-                assertEquals(live("t1", 42), resolved(client).single().chat)
+                refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
+                assertTrue("The same Pi should stay selected in Work", controller.isSelection(selection.selectionEpoch, work.scope, option))
+
+                core.documentUnavailable = false
+                core.document = """{"spaces":[{"id":"s1","name":"Work","tabs":[]}]}"""
+                client.refresh()
+                val removed = withTimeout(2_000) { state.first { it.selectedScope == work.scope && it.option == null } }
+                assertEquals(listOf(option), removed.groups.first().sessions)
+
+                core.document = "null"
+                client.refresh()
+                val missing = withTimeout(2_000) { state.first { it.selectedScope == SpaceScope.Flat } }
+                assertEquals(listOf(option), missing.groups.first().sessions)
+            }
+        }
+
+    @Test
+    fun terminalLabelMoveClearsScopedPiSelectionDuringLayoutFailure() =
+        runBlocking {
+            fun labeledRecord(space: String) = record("t1", 42).replace("\"labels\":{}", "\"labels\":{\"herdr.space\":\"$space\"}")
+            val core = DiscoveryCore(listOf(labeledRecord("a")))
+            core.document = """{"spaces":[{"id":"a","name":"Alpha","tabs":[]},{"id":"b","name":"Beta","tabs":[]}]}"""
+            withSessions(core, setOf(42)) { client ->
+                val option = resolved(client).single()
+                withTimeout(2_000) { client.layout.first { it != null } }
+                val controller = chatController(client)
+                val state = controller.state
+                val alpha = state.value.groups.single { it.name == "Alpha" }
+                controller.selectScope(SpaceScope.Flat, alpha)
+                controller.select(alpha, option)
+                val selection = withTimeout(2_000) { state.first { it.option == option && it.selectedScope == alpha.scope } }
+
+                core.records = listOf(labeledRecord("b"))
+                core.documentUnavailable = true
+                refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
+                assertFalse(
+                    "The moved Pi should no longer be selected in Alpha",
+                    controller.isSelection(selection.selectionEpoch, alpha.scope, option),
+                )
+                val moved = withTimeout(2_000) { state.first { it.selectedScope == alpha.scope && it.option == null } }
+                val beta = moved.groups.single { it.name == "Beta" }
+                assertEquals(live("t1", 42), beta.sessions.single().chat)
+            }
+        }
+
+    @Test
+    fun initialLayoutFailureKeepsAllTerminalsUsable() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.documentUnavailable = true
+            withSessions(core, setOf(42)) { client ->
+                val option = resolved(client).single()
+                val controller = chatController(client)
+                val state = controller.state
+                val all = state.value.groups.single()
+                assertEquals(SpaceScope.Flat, all.scope)
+                controller.select(all, option)
+                val selected = withTimeout(2_000) { state.first { it.option == option } }
+                assertEquals(live("t1", 42), selected.option?.chat)
             }
         }
 
@@ -589,7 +665,7 @@ class DynamicCoreSessionsTest {
         identityTerminal: (Int) -> String = { core.terminalFor(it) },
         identityLeaf: (Int) -> String = { "leaf" },
         openDelay: suspend (Int) -> Unit = {},
-        test: suspend (SessionClient) -> Unit,
+        test: suspend CoroutineScope.(SessionClient) -> Unit,
     ) {
         val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
         try {
@@ -599,12 +675,28 @@ class DynamicCoreSessionsTest {
                     openDelay(pid)
                     if (pid !in available) throw IOException("no socket")
                     IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
-                }.withCore { connected -> test(connected.sessions(background)) }
+                }.withCore { connected -> background.test(connected.sessions(background)) }
             }
         } finally {
             background.cancel()
         }
     }
+
+    private suspend fun CoroutineScope.refreshAndAwaitLayoutRead(client: DynamicCoreSessions) {
+        val background = coroutineContext.job
+        val existingJobs = background.children.toSet()
+        client.refresh()
+        val refreshJobs = background.children.toSet() - existingJobs
+        withTimeout(2_000) { refreshJobs.joinAll() }
+    }
+
+    private fun CoroutineScope.chatController(client: SessionClient): ChatController =
+        ChatController(
+            client,
+            DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined, false),
+            this,
+            MutableStateFlow(HostTrustState.Snapshot()),
+        )
 
     private fun promptWrites(writes: List<String>): List<String> =
         writes.filter {
