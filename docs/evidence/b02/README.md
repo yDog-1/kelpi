@@ -81,3 +81,17 @@ On 2026-12-24, an early debug build ran on an isolated API 36 x86-64 emulator wi
 This fixture did not run interactive Pi. The `coreReplacement*` unit tests exercise the production connection owner with scripted Core and Pi streams. They verify status-only recovery of the original turn, rejection of a replacement Pi with reused terminal or PID, and preservation of edits to the draft. A physical Android device was visible on USB but unavailable to ADB. The physical-device and live Pi acceptance checks are pending.
 
 Recovery is limited to the current mobile connection. If Pi can no longer confirm the old turn, Kelpi keeps it unconfirmed and does not send it again. Disconnect ends that recovery state. A fresh Connect starts a new mobile connection.
+
+### PR #115: notification permission and Disconnect
+
+On 2026-12-24, Appium UiAutomator2 drove the ordinary debug APK built from the sources in `9663001`. The tested APK SHA-256 was `638e3bf601a5df12cf2d5fc56d1969db2b840507a57cfad0537b7f913cb98c99`.
+
+The test used a fresh API 36 x86-64 AVD with private ADB in a loopback-only namespace with USB devices hidden. The saved profile used an ADB reverse mapping and a cut proxy in front of the disposable [A02 SSH fixture](../a02/fixture.py). Kelpi generated the client key, and the operator verified and pinned the fixture host key. The independent host observer used `ss`, the OpenSSH listener log, and a local `hc` client. This fixture ran a Core shell, not Pi. The reverse mapping tests deterministic TCP loss, not radio loss.
+
+| Action | Observation |
+| --- | --- |
+| Grant on a fresh install with SSH already connected. | No Android prompt appeared on launch or **Save & Connect**. **Connection notification** → **Allow notifications** opened the Android prompt. After **Allow**, the drawer showed Kelpi's **Disconnect** action. The same Core SSH peer tuple and foreground service remained active. The earlier APK without the repost still had no drawer notification 12 seconds after grant. |
+| Cut TCP, then tap **Disconnect** in the drawer while Kelpi shows **Reconnecting…**. | The proxy closed one established stream. Appium tapped the System UI action during retry attempt 3. The app log recorded cancellation and service stop. Kelpi returned to **Disconnected**, and the drawer notification disappeared. After the proxy reopened, a two-minute watch found no established SSH socket, new listener connection, new Android attempt, or foreground service. The fixture shell stayed live. |
+| Deny on a separate clean install, then use the app to connect and disconnect. | Android recorded the denial. With permission still denied, **Connect** established SSH and ran the foreground service. The drawer had no Kelpi action. In-app **Disconnect** closed the sockets and removed the service within one second. A private ADB transport interruption required reattaching UiAutomator2 and restoring the reverse mapping before this successful **Connect** and **Disconnect** check. |
+
+The operator removed the reverse mapping, AVD, private ADB, proxy, and SSH fixture. This focused check does not replace the full matrix, the physical-device run, or live Pi verification.
