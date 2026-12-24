@@ -1,5 +1,7 @@
 # R03 signed APK distribution
 
+For the independently downloaded v0.3.0 asset, see the [v0.3.0 verification record](v0.3.0.md). The record below covers v0.1.0.
+
 The [public v0.1.0 prerelease](https://github.com/yDog-1/kelpi/releases/tag/v0.1.0) contains [`kelpi-v0.1.0.apk`](https://github.com/yDog-1/kelpi/releases/download/v0.1.0/kelpi-v0.1.0.apk). The [Release APK workflow run](https://github.com/yDog-1/kelpi/actions/runs/51268514523) succeeded for tag `v0.1.0` at commit `f49d0c9bbeee9c7cdfd158119a17d242511d7df1`.
 
 ## Download verification

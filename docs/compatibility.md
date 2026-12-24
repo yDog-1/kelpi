@@ -8,7 +8,7 @@ The [Space browsing](evidence/w01/README.md) and [parallel Pi chat](evidence/hc0
 
 Use the [SSH host setup guide](../host/README.md). Structured chat requires SSH Unix socket forwarding and the matching Kelpi Pi extension. Signed release builds include the terminal renderer. Standard debug and PR preview builds exclude it.
 
-These debug checks do not verify the signed v0.3.0 APK, in-place upgrades, API 26, or physical-device behavior.
+A separate [signed v0.3.0 APK check](evidence/r03/v0.3.0.md) verified installation and launch to SSH setup on a fresh API 36 x86_64 emulator. It did not test SSH or chat. These checks do not establish in-place upgrades, API 26, or physical-device behavior.
 
 ## Kelpi 0.2.0 (historical)
 
