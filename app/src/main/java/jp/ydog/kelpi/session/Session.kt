@@ -105,10 +105,16 @@ sealed interface ChatRun {
     ) : ChatRun
 }
 
-private val noLayout = MutableStateFlow<LayoutSnapshot?>(null)
+/** Current means the latest completed layout read succeeded, not that membership is unchanged since that read. */
+data class LayoutState(
+    val snapshot: LayoutSnapshot? = null,
+    val current: Boolean = false,
+)
+
+private val noLayout = MutableStateFlow(LayoutState())
 
 interface SessionClient {
-    val layout: StateFlow<LayoutSnapshot?> get() = noLayout
+    val layout: StateFlow<LayoutState> get() = noLayout
     val sessions: StateFlow<List<SessionOption>>
     val runs: StateFlow<Map<ChatSessionKey, ChatRun>>
 
@@ -118,6 +124,14 @@ interface SessionClient {
         request: RequestId,
         text: String,
     ): SendOutcome
+
+    /** Send only after checking current Herdr App membership. Clients without layout support fail closed. */
+    suspend fun sendInSpace(
+        spaceId: String,
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+    ): SendOutcome = SendOutcome.Stale
 
     /**
      * Check the interrupted run for this process and session without resending the prompt.

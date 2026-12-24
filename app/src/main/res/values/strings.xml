@@ -33,6 +33,7 @@
     <string name="chat_completeness_unknown">Response completeness is unknown.</string>
     <string name="chat_message">Message</string>
     <string name="chat_send">Send</string>
+    <string name="chat_space_membership_unverified">This terminal’s Space membership could not be verified. Wait for it to refresh, or open the terminal from %1$s.</string>
     <string name="chat_host_key_unknown">The SSH host key could not be verified. Sending and response checks are disabled.</string>
     <string name="chat_host_key_changed">The SSH host key has changed. Sending and response checks are disabled.</string>
     <string name="draft_storage_failed">Draft storage failed. Your changes may not be saved.</string>

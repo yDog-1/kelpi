@@ -213,6 +213,9 @@ internal fun ChatScreen(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.chat_message)) },
                 )
+                if (state.membershipUnverified) {
+                    Text(stringResource(R.string.chat_space_membership_unverified, stringResource(R.string.chat_all_terminals)))
+                }
                 Button(
                     enabled = state.canSend,
                     onClick = onSend,

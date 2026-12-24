@@ -13,6 +13,7 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
+import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
@@ -73,7 +74,7 @@ class SpaceBrowserTest {
             try {
                 val client = Client()
                 client.sessions.value = listOf(one, two)
-                client.layout.value = snapshot(listOf(space("a", "Alpha", "one"), space("b", "Beta", "two")))
+                client.layout.value = LayoutState(snapshot(listOf(space("a", "Alpha", "one"), space("b", "Beta", "two"))), current = true)
                 val controller =
                     ChatController(
                         client,
@@ -86,7 +87,7 @@ class SpaceBrowserTest {
                 controller.select(alpha, one)
                 withTimeout(5_000) { controller.state.first { it.option == one } }
                 assertEquals(one, controller.state.value.option)
-                client.layout.value = snapshot(listOf(space("a", "Alpha", null), space("b", "Beta", "one")))
+                client.layout.value = LayoutState(snapshot(listOf(space("a", "Alpha", null), space("b", "Beta", "one"))), current = true)
                 withTimeout(5_000) { controller.state.first { it.option == null } }
                 controller.select(alpha, one)
                 assertFalse(controller.isSelection(controller.state.value.selectionEpoch, alpha.scope, one))
@@ -140,7 +141,11 @@ class SpaceBrowserTest {
                 val replacementRow = one.copy(chat = replacement)
                 val client = Client()
                 client.sessions.value = listOf(one, two)
-                client.layout.value = snapshot(listOf(space("a", "Alpha", "one").copy(labelOnlyTerminals = listOf(terminal("two")))))
+                client.layout.value =
+                    LayoutState(
+                        snapshot(listOf(space("a", "Alpha", "one").copy(labelOnlyTerminals = listOf(terminal("two"))))),
+                        current = true,
+                    )
                 val controller =
                     ChatController(
                         client,
@@ -163,7 +168,8 @@ class SpaceBrowserTest {
                 controller.send(replacement)
                 val cleared =
                     withTimeout(5_000) { controller.state.first { it.option == null && it.selectionEpoch > selected.selectionEpoch } }
-                assertEquals(emptyList<LiveSession>(), client.sends)
+                assertTrue(client.scopedSends.isEmpty())
+                assertTrue(client.sends.isEmpty())
                 controller.select(alpha, originalRow, cleared.selectionEpoch)
                 assertFalse(controller.isSelection(cleared.selectionEpoch, alpha.scope, replacementRow))
 
@@ -172,7 +178,40 @@ class SpaceBrowserTest {
                 assertTrue(controller.editDraft(replacement, "fresh prompt"))
                 controller.send(replacement)
                 withTimeout(5_000) { controller.state.first { it.phase == Phase.Awaiting } }
-                assertEquals(listOf(replacement), client.sends)
+                assertEquals(listOf("a" to replacement), client.scopedSends)
+                assertTrue(client.sends.isEmpty())
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun labelOnlyMembershipKeepsDraftEditableButCannotSend() =
+        runBlocking {
+            val scope = CoroutineScope(coroutineContext + Job(coroutineContext[Job]))
+            try {
+                val session = LiveSession(one.terminal, PiProcess(42, "1"), PiSessionId("original"), null)
+                val row = one.copy(chat = session)
+                val client = Client()
+                client.sessions.value = listOf(row)
+                client.layout.value =
+                    LayoutState(snapshot(listOf(LayoutSpace("a", "Alpha", emptyList(), listOf(terminal("one"))))), current = true)
+                val controller =
+                    ChatController(
+                        client,
+                        DraftController(InMemoryDraftPersistence(), scope, Dispatchers.Unconfined, false),
+                        scope,
+                        MutableStateFlow(HostTrustState.Snapshot()),
+                    )
+                val group = controller.state.value.groups[1]
+                controller.selectScope(SpaceScope.Flat, group)
+                controller.select(group, row)
+                withTimeout(5_000) { controller.state.first { it.option == row && it.draft?.editable == true } }
+                assertTrue(controller.editDraft(session, "draft"))
+                val view = withTimeout(5_000) { controller.state.first { it.draft?.text == "draft" } }
+                assertFalse(view.canSend)
+                controller.send(session)
+                assertTrue(client.scopedSends.isEmpty())
             } finally {
                 scope.cancel()
             }
@@ -197,9 +236,10 @@ class SpaceBrowserTest {
 
     private class Client : SessionClient {
         override val sessions = MutableStateFlow<List<SessionOption>>(emptyList())
-        override val layout = MutableStateFlow<LayoutSnapshot?>(null)
+        override val layout = MutableStateFlow(LayoutState())
         override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
         val sends = mutableListOf<LiveSession>()
+        val scopedSends = mutableListOf<Pair<String, LiveSession>>()
 
         override suspend fun send(
             session: LiveSession,
@@ -207,6 +247,16 @@ class SpaceBrowserTest {
             text: String,
         ): SendOutcome {
             sends.add(session)
+            return SendOutcome.Accepted
+        }
+
+        override suspend fun sendInSpace(
+            spaceId: String,
+            session: LiveSession,
+            request: RequestId,
+            text: String,
+        ): SendOutcome {
+            scopedSends.add(spaceId to session)
             return SendOutcome.Accepted
         }
 

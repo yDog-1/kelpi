@@ -5,6 +5,7 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
+import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.RequestId
@@ -13,6 +14,7 @@ import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TextCompleteness
+import jp.ydog.kelpi.session.hasPaneMembership
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
@@ -156,7 +158,10 @@ internal class ChatController(
         scope.launch {
             val outcome =
                 try {
-                    client.send(attempt.session, attempt.request, attempt.draft.text)
+                    when (val selectedScope = view.selectedScope) {
+                        is SpaceScope.Space -> client.sendInSpace(selectedScope.id, attempt.session, attempt.request, attempt.draft.text)
+                        SpaceScope.Flat, SpaceScope.Unplaced -> client.send(attempt.session, attempt.request, attempt.draft.text)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: HostTrustFailure) {
@@ -217,7 +222,8 @@ internal class ChatController(
 
     private fun currentView(): ChatViewState {
         val sessions = client.sessions.value
-        val groups = browserGroups(client.layout.value, sessions)
+        val layout = client.layout.value
+        val groups = browserGroups(layout.snapshot, sessions)
         val previous = local.value
         val group = groups.firstOrNull { it.scope == previous.selectedScope }
         val option = previous.selectedOption(group)
@@ -228,7 +234,7 @@ internal class ChatController(
                 previous
             }
         local.value = selection
-        return view(selection, sessions, groups, option, client.runs.value, drafts.drafts.value, trust.value)
+        return view(selection, sessions, groups, option, layout, client.runs.value, drafts.drafts.value, trust.value)
     }
 
     private fun view(
@@ -236,6 +242,7 @@ internal class ChatController(
         sessions: List<SessionOption>,
         groups: List<BrowserGroup>,
         option: SessionOption?,
+        layout: LayoutState,
         runs: Map<ChatSessionKey, ChatRun>,
         drafts: Map<PiSessionId, DraftState>,
         trust: HostTrustState,
@@ -261,6 +268,9 @@ internal class ChatController(
                     stored is Phase.Settled || stored is Phase.Rejected
                 }
         val draft = drafts[chat?.session]
+        val membershipUnverified =
+            chat != null && local.selectedScope is SpaceScope.Space &&
+                (!layout.current || layout.snapshot?.hasPaneMembership(local.selectedScope.id, chat.terminal.id.value) != true)
         return ChatViewState(
             sessions = sessions,
             phases = phases,
@@ -271,9 +281,10 @@ internal class ChatController(
             draft = draft?.let { DraftView(it.text, it.status(draftsPersistent = this.drafts.persistent)) },
             phase = phase,
             canSend =
-                chat != null && trustFailure == null && !reconnecting && available && hasCapacity &&
+                chat != null && !membershipUnverified && trustFailure == null && !reconnecting && available && hasCapacity &&
                     draft != null && !draft.loading && draft.error == null && draft.text.isNotBlank() &&
                     (phase !is Phase.Settled || chat != selectedAttempt?.session),
+            membershipUnverified = membershipUnverified,
             canReconnect = trustFailure == null && canReconnect(chat, selectedAttempt, run),
             reconnecting = reconnecting,
             trustFailure = trustFailure,
@@ -291,6 +302,7 @@ internal data class ChatViewState(
     val draft: DraftView?,
     val phase: Phase,
     val canSend: Boolean,
+    val membershipUnverified: Boolean,
     val canReconnect: Boolean,
     val reconnecting: Boolean,
     val trustFailure: HostTrustFailure.Reason?,
