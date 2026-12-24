@@ -1,6 +1,6 @@
 # Kelpi product and host direction
 
-Kelpi aims to cover the built-in functions of herdr-core as a chat-first Android client. Use chat for compatible live Pi sessions and keep the same terminal within reach. The first release starts with one foreground host and sessions that already exist. It is the starting point for broader Core coverage, not the end of the product scope.
+Kelpi helps you coordinate parallel coding agents on Android. Organize the work in the same spaces you use in Herdr App. Use chat to steer compatible Pi agents, open the same terminal when chat cannot handle an interaction, and use push notifications to return to an agent that needs attention. The existing one-host connection and chat flow is the starting point.
 
 ## Choose the first connection path
 
@@ -21,20 +21,21 @@ Support sessions started independently of Kelpi on a tested host setup. If a ses
 
 Ship the one-host foreground flow first. Require strict SSH host-key verification and secure credential storage for release. After a disconnect, refresh current state and never resend input automatically. If Kelpi cannot tell whether a prompt arrived, say so.
 
-## Prioritize built-in Core operations
+## Prioritize the parallel agent workflow
 
-After the one-host baseline, make it possible to work across live sessions without leaving Kelpi. Prioritize switching between compatible Pi chats, then expose built-in terminal operations through Android controls. Keep terminal access for sessions without structured chat and for Pi actions that chat cannot handle.
+1. Verify which space and terminal membership operations Herdr App lets Kelpi share safely. Core 0.1.23 has no dedicated spaces, tabs, or panes RPCs. Check the intended supported Herdr App and Core versions. Use supported interfaces where available. If there is no safe write path, keep any verified integration read-only and record the upstream work needed. Do not present a Kelpi-only space or read-only preview as shared space management.
+2. Open existing agents from their shared spaces. Verify that chat input, responses, and drafts stay with the right live agent. Start two agents in an existing space before adding space creation. Let the user select existing working directories, such as separate Git worktrees. Defer worktree automation, full desktop layout editing, and Core operations that this workflow does not need.
+3. Notify the user when an agent finishes a task or waits for input. Open the matching space and agent when the user taps the notification. Start the push feasibility probe alongside the space work. A foreground notification and an event shown after reconnect are useful, but neither meets the push goal.
 
-Use the supported Core API to decide what Kelpi can expose. Record gaps when an operation is missing from that API or the pinned SDK. Do not treat a terminal workaround as proof of native UI coverage. Herdr App spaces, tabs, and panes are client layout state, not layout operations in herdr-core 0.1.23. Investigate sharing those layouts separately.
-
-Browsing, searching, and retrieving past Pi conversations are separate from listing live Core terminals or attaching to one. Defer the history work until after built-in Core coverage. Multi-host operation, background connectivity, and mobile notifications do not gate that coverage. Do not promise screen-off connectivity or delivery of alerts missed during disconnection.
+Keep the first workflow to one supported host. Defer general Core operation coverage, past conversation retrieval, and multi-host operation until after this milestone.
 
 ## Decide when to add a host service
 
 Add a persistent service only when a planned release needs a capability that the on-demand path fails in a real test. Prototype the smallest service that addresses that failure and rerun the same test.
 
 - **Discovery and recovery.** Compare reconnecting to the same compatible Pi after the phone and SSH helper exit. Add a supervisor only if discovery or recovery cannot meet the supported workflow using the existing Core and a fresh helper. If the failure is missing Pi access, change the Pi setup or pursue an upstream interface instead.
-- **Missed-event recovery.** If reconnect must report events that occurred while the phone was offline, test a bounded host event log. Restart the collector, reconnect the phone, and check that retained events arrive once and gaps are visible. A host log recovers events after reconnect. It does not push notifications to a sleeping or disconnected phone. Timely offline alerts need a separately approved delivery path and privacy policy.
+- **Push delivery.** Test how the host can emit agent events when Kelpi has no SSH connection. Compare an event source that runs with the agent with a separate host collector. Verify delivery on a locked physical device with network access. Review any external delivery path, payload, retention, and opt-in before adoption. Do not expose prompt or tool content in push payloads for the initial workflow.
+- **Missed-event recovery.** If reconnect must report events that occurred while the phone was offline, test a bounded host event log. Restart the collector, reconnect the phone, and check that retained events arrive once and gaps are visible. A host log recovers events after reconnect. It does not deliver push by itself.
 - **History search.** Add a persistent index only if a representative test shows an agreed search or traffic budget is missed by an on-demand search. Decide what the index stores, for how long, and how users clear it before adoption.
 
 Any proposed service should run as the SSH user without elevated privileges and expose only the operations Kelpi needs. Require explicit install and removal, a compatible version handshake, and bounded retention. Keep prompt and tool content out of service logs by default. Treat the host service as a deployment choice, not a second owner of Pi session state.

@@ -1,6 +1,6 @@
 # Kelpi roadmap
 
-The [one-host baseline](#3-after-the-prototype-first-release) is in the ordinary Android launcher. The next product milestone is [built-in Core coverage](#4-built-in-core-coverage): switch between live Pi chats and manage the underlying Core terminals. Defer retrieval of past Pi conversations. See the [product direction](direction.md) and [requirements](requirements.md) for the scope.
+The [one-host baseline](#3-after-the-prototype-first-release) is in the ordinary Android launcher. The next product milestone is [parallel implementation in Herdr App spaces](#4-parallel-implementation-in-herdr-app-spaces). Start and steer two agents on separate tasks, then return to the right agent from a push notification. See the [product direction](direction.md) and [requirements](requirements.md) for the scope.
 
 ## 1. Completed prototype
 
@@ -24,7 +24,7 @@ Use the pinned SDK and renderer. Provision the disposable test credential outsid
 
 ## Run the work in parallel
 
-- Start a packet once its prerequisites pass. Finish the one-host release notes separately from the Core operation inventory. Prioritize built-in Core work over the later Pi history features.
+- Start a packet once its prerequisites pass. Run the space and push probes in parallel. Continue one-host release verification separately. R01 does not block the probes, but keep its security and compatibility checks for releases.
 - Use one PR and one worktree per packet. Branch from main after prerequisites merge. Competing probes use separate scratch directories and synthetic sessions on hosts the developer controls.
 - A packet owns the area named in its row and its tests. Use a separate directory under `docs/evidence/` for each packet's evidence. Keep changes to shared build files or app wiring in integration PRs. If two packets need the same wiring, land it in one PR before the other uses it. Route a shared contract change through its owner before changing consumers.
 - Check behavior in tests and run the real interface named in the acceptance check. A fake is useful for parallel UI work, but does not pass a live integration checkpoint. For manual checks, [reuse an isolated test setup](evidence/test-isolation.md) and record setup failures separately from product results. For performance-sensitive work, record the baseline, workload, metric, and fail threshold before comparing implementations. Keep a rerunnable probe and its results with the packet.
@@ -70,23 +70,44 @@ Keep the release focused on one foreground host. The production credential path 
 | R02 | R01 | Release scope and compatibility notes | Publish tested versions, host setup steps, and known limitations. Verify any optional feature before advertising it. Do not describe untested behavior as supported. |
 | R03 | R02 | Official APK distribution | Publish a release-signed APK built from the approved version tag as a GitHub Release asset. Download that asset and verify its release signature and installation on a supported Android device. |
 
-## 4. Built-in Core coverage
+## 4. Parallel implementation in Herdr App spaces
 
-Keep one foreground host for this milestone. Use the supported Core version as the reference for the operation list. Classify each operation as available in Kelpi, planned, or blocked by a Core API or SDK gap. A Pi conversation archive is outside this milestone.
+Keep one supported host. Build on shared Space browsing and parallel chat, then start agents in existing Spaces and add Space creation. Probe push delivery in parallel. General Core operation coverage does not block this milestone.
+
+Herdr App 0.1.21 [syncs its layout in a versioned Core document](https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/mirror_sync.rs#L75-L111). It also [documents a label for terminal placement](https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/SKILL.md#L144-L154). Shared reads, terminal placement, and Space creation have separate evidence and acceptance checks.
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
-| HC01 | R01 | Core operation inventory | Record the supported Core's built-in operations and the API and SDK calls available for each. Mark existing Android coverage and record API and SDK gaps. Keep Herdr App layout separate from Core operations. |
-| HC02 | HC01 | Live chat switching | On one host, switch between two different live Pi processes that support structured chat. Send one prompt to each and verify that responses and unsent drafts stay with the selected sessions. Open a terminal without structured chat and verify that it offers terminal access without a composer. |
-| HC03 | HC01 | Terminal lifecycle | From the ordinary app, start a program in a new terminal with `terminal.run`. End it with `terminal.kill` and remove the finished record separately with `terminal.rm`. A second Core client observes each change. Verify that detaching or disconnecting Kelpi does not end the program or remove its record. |
+| L01 | None | Herdr App space interoperability probe | On pinned versions, test three operations separately: read existing spaces and resolve their live terminals, start a terminal in an existing space, and create a shared space. Use Herdr App and a second client. Check concurrent edits, stale references, and whether placement requires a running desktop window. Record the access path and upstream gaps for each operation. |
+| W01 | L01 read path | Browse shared spaces | Switch between two spaces created in Herdr App and list their live terminals in Kelpi. Refresh after a desktop membership change. After switching spaces or losing a selected terminal, verify that a stale selection cannot send input. |
+| HC02 | W01, D01 | Chat for parallel agents | Use two live Pi agents in one space. Send to the second while the first is still running. Verify that both receive only their own prompt and that responses and drafts stay with their original agents when switching. Show which agent is working without opening its chat. Offer the terminal without a composer for unsupported sessions. |
+| W02 | HC02, L01 placement path | Start agents in an existing space | From Kelpi, start two Pi agents in an existing space with different user-selected working directories. Herdr App shows both in the intended space. Verify each Pi's actual working directory and open its chat. An uncertain launch is not retried automatically. Detaching or disconnecting Kelpi leaves both agents running. |
+| W03 | W02, L01 creation path | Create a shared space | Create a space from Kelpi and verify that it appears in Herdr App with the same identity. Repeat with a concurrent desktop edit. No unrelated change is overwritten. If a conflict prevents creation, report it instead of retrying a stale layout. |
+| N05 | None | Push feasibility probe | Set a delivery window before the test. On a locked physical Android device with network access, verify that Kelpi is in the background with no live SSH connection. Complete a real Pi task on the host and deliver one alert within that window without prompt or tool content. Use the [N01 findings](evidence/n01/README.md) to check whether the host exposes a reliable input-wait event. Record the event source, delivery path, and limits. A local notification or a reconnect catch-up does not pass. |
+| N03 | D01, S01 | Android notification presentation and settings | Test each configured disclosure level against synthetic events. Hidden content stays hidden in the notification and on the lock screen. |
+| N06 | N05, HC02, N03 | Push and return to an agent | Approve the delivery path, payload, retention, and opt-in before adoption. On a locked physical Android device, verify delivery for both task completion and a real input wait with no live Kelpi SSH connection. Verify opt-in, opt-out, lock-screen disclosure, and duplicate suppression. Tap an alert to reconnect and open the original space and agent without replaying input. If the agent has ended or been replaced, show that the original target is unavailable. Document Android permission, force-stop, and offline limits. |
+| W04 | W03, N06 | End-to-end operator walkthrough | Use Herdr App on desktop and Kelpi on a physical Android device. Create a shared space, start two agents in separate worktrees, and assign overlapping tasks from chat. Lock the phone with Kelpi's SSH connection closed. Receive a completion or input-wait alert and return to the right agent. Verify that the other agent's work and draft stay intact. |
+
+### Current status
+
+- **L01:** [Shared reads and placement](evidence/l01/README.md) and [creation](evidence/l01/creation.md) have separate host probes. The creation probe observed a conflict and a diagnostic fresh-version write, but did not verify the desktop UI or a later desktop write. It does not establish general safe layout merging.
+- **W01:** Read-only Space browsing is merged. The [emulator check](evidence/w01/README.md) covered two Spaces, a membership refresh, and clearing a parked selection. It used shells, not live Pi prompts or a physical device. The [stale-send follow-up](https://github.com/yDog-1/kelpi/pull/111) is merged with focused regression tests, but has not had a live Android run. Replay that fix against live Pi prompts next.
+- **HC02:** Parallel chat is merged. The [emulator check](evidence/hc02/README.md) covered overlapping Pi responses, separate drafts, and terminal fallback. Activity reflects prompts sent from Kelpi, not work started by another client.
+- **W02:** Not implemented. The [placement follow-up](evidence/w02/README.md) found that launching against a deleted Space recreates it. A fresh read cannot prevent deletion before adoption. Keep launch disabled until a supported path can reject a missing target.
+- **W03:** Not implemented. The L01 creation probe is not acceptance of Space creation in Kelpi or concurrent desktop editing. [Herdr App #1800](https://github.com/herdrdev/herdr-app/issues/1800) tracks the layout write contract.
+- **N05:** Open. The [host probe](evidence/n05/README.md) sent a completion event to a loopback sink without content. It did not test a push provider, Android, or a locked phone.
+- **N03:** A [synthetic notification fixture](evidence/n03/README.md) is merged, not ordinary-launcher notification settings. Emulator display checks covered representative events, not every configured event and disclosure combination. Full acceptance remains open.
+
+If Space creation is blocked, keep W03 open and limit the release to verified operations on existing Spaces. If push is blocked, release the verified foreground workflow separately. If only completion alerts pass the N06 delivery, privacy, and return-to-agent checks for that event, describe the release as completion-only. Keep N06 and W04 open until their full checks pass. Partial releases still require R01 and R02. Do not advertise unverified capabilities.
 
 ## 5. Later features
 
-The one-host release and the Core coverage milestone do not depend on these packets. Defer Pi conversation retrieval, search, and resume UI until after Core coverage. Keep unsupported Pi actions in the terminal. Foreground evidence does not establish screen-off connectivity or delivery of missed notifications.
+Defer broad Core coverage, full tab and pane layout editing, worktree automation, and Pi conversation history. Keep unsupported Pi actions in the terminal. Multi-host connections and background SSH are not prerequisites for one-host push.
 
 | ID | Needs | Owned area | Acceptance check |
 | --- | --- | --- | --- |
-| L01 | HC01 | Herdr App layout interoperability probe | Determine how Herdr App stores spaces, tabs, and panes, and whether Kelpi can share a layout without overwriting changes made by another client. Do not assume Core exposes layout operations. |
+| HC01 | None | Core operation inventory | Refresh the historical inventory against the supported Core and SDK when expanding Core coverage. Record available operations, planned work, and API or SDK gaps. Keep Herdr App layout separate. |
+| HC03 | HC01 | General terminal lifecycle | Verify `terminal.run`, `terminal.kill`, and `terminal.rm` from the ordinary app. Ending a program and removing its finished record remain separate actions. A second Core client observes each change. Detaching or disconnecting Kelpi does neither. |
 | P06 | P05 | Pi dialog feasibility probe | In the original interactive process, open one selection, input, and confirmation dialog. Show whether a structured client can answer or cancel each once while terminal operation remains available. Record unsupported operations and the upstream interface needed. |
 | C01 | P06, S01 | Pi dialog mapping | Represent selection, input, confirmation, cancellation, and a dialog resolved by another client. Keep unsupported dialog actions out of chat until the probe finds a working path. |
 | C02 | C01 | Compose dialog view | Complete or cancel each standard dialog from chat on Android. A dialog answered in the terminal is dismissed without submitting a second reply. |
@@ -99,15 +120,15 @@ The one-host release and the Core coverage milestone do not depend on these pack
 | H03 | H02, S05 | History UI and wiring | Browse, search, and resume real host conversations from Android. Reconnect and check that the result still refers to the selected conversation without duplicate entries. |
 | N01 | P01 | Pi notification event mapping | Probe Core terminal status for task completion, an input wait, error interruption, and program exit. Record what the baseline distinguishes and what can be recovered after disconnect. Use Pi bridge events later where status alone is ambiguous. |
 | N02 | S04 | Terminal notification event mapping | Trigger BEL and OSC in a test terminal. Only supported notification events reach the notification interface. |
-| N03 | D01, S01 | Android notification presentation and settings | Test each configured disclosure level against synthetic events. Hidden content stays hidden in the notification and on the lock screen. |
-| N04 | B02, N01, N02, N03 | Multi-host notification integration | Trigger every supported event across two hosts. Reconnecting does not repeat old notifications. Document unrecoverable events. SSH failures and custom Pi extension notifications remain out of scope. |
+| N04 | B02, N01, N02, N06 | Multi-host notification integration | Trigger every supported event across two hosts. Reconnecting does not repeat old notifications. Document unrecoverable events. SSH failures and custom Pi extension notifications remain out of scope. |
 
 ## Investigation record
 
 See the [initial feasibility findings](evidence/initial-feasibility.md) for earlier observations and open checks.
 
 - [R03: signed APK distribution](evidence/r03/README.md) passed download, signature, installation, and first-launch checks for the public v0.1.0 APK on an API 36 emulator.
-- [HC01: Core operation source inventory](evidence/hc01/README.md) records the schema, SDK calls, Android coverage, and open lifecycle checks. R01 remains pending.
+- [HC01: Core operation source inventory](evidence/hc01/README.md) records the schema, SDK calls, Android coverage, and open lifecycle checks for a historical revision.
+- [Relay-free Pi chat](evidence/r01/relay-free-pi.md) verified prompts to two Pi processes and terminal fallback on an API 36 emulator. It does not establish shared spaces, overlapping runs and draft isolation, or push delivery.
 - [P01: interactive Pi fixture](evidence/p01/README.md) records same-session observation by a second local Core client.
 - [P02: first-flow operation inventory](evidence/p02/inventory.md) distinguishes documented operations from those that still need a live probe or stay in the terminal.
 - [P03: native Pi access](evidence/p03/README.md) found no documented structured access to the original interactive process and demonstrated fresh RPC as a separate process.
