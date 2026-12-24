@@ -5,6 +5,7 @@ import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.chat.SpaceScope
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
@@ -129,16 +130,21 @@ class DynamicCoreSessionsTest {
             core.document =
                 """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
                 {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
-            withSessions(core, setOf(42)) { client ->
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42), writes = writes) { client ->
                 val option = resolved(client).single()
                 withTimeout(2_000) { client.layout.first { it != null } }
-                assertEquals(live("t1", 42), option.chat)
+                val session = live("t1", 42)
+                assertEquals(session, option.chat)
                 val controller = chatController(client)
                 val state = controller.state
                 val work = state.value.groups.single { it.name == "Work" }
                 controller.selectScope(SpaceScope.Flat, work)
                 controller.select(work, option)
-                val selection = withTimeout(2_000) { state.first { it.option == option && it.selectedScope == work.scope } }
+                val selection =
+                    withTimeout(2_000) { state.first { it.option == option && it.selectedScope == work.scope && it.draft?.text == "" } }
+                assertTrue(controller.editDraft(session, "draft before parking"))
+                withTimeout(2_000) { state.first { it.canSend } }
 
                 core.documentUnavailable = true
                 refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
@@ -149,11 +155,73 @@ class DynamicCoreSessionsTest {
                 client.refresh()
                 val removed = withTimeout(2_000) { state.first { it.selectedScope == work.scope && it.option == null } }
                 assertEquals(listOf(option), removed.groups.first().sessions)
+                assertFalse(controller.isSelection(selection.selectionEpoch, work.scope, option))
+                controller.send(session)
 
                 core.document = "null"
                 client.refresh()
                 val missing = withTimeout(2_000) { state.first { it.selectedScope == SpaceScope.Flat } }
                 assertEquals(listOf(option), missing.groups.first().sessions)
+                controller.select(missing.groups.first(), option)
+                val selected = withTimeout(2_000) { state.first { it.option == option && it.draft?.text == "draft before parking" } }
+                assertTrue(selected.canSend)
+                assertEquals(emptyList<String>(), promptWrites(writes))
+            }
+        }
+
+    @Test
+    fun scopedSendRequiresFreshMembershipAndKeepsRejectedDraft() = scopedSendRejectsUntilMembershipReturns(changedDocument = null)
+
+    @Test
+    fun staleLabelCannotAuthorizeSendAfterThePaneIsRemoved() =
+        scopedSendRejectsUntilMembershipReturns("""{"spaces":[{"id":"s1","name":"Work","tabs":[]}]}""")
+
+    @Test
+    fun staleLabelCannotAuthorizeSendAfterTheSpaceIsDeleted() = scopedSendRejectsUntilMembershipReturns("""{"spaces":[]}""")
+
+    private fun scopedSendRejectsUntilMembershipReturns(changedDocument: String?) =
+        runBlocking {
+            val labeled = record("t1", 42).replace("\"labels\":{}", "\"labels\":{\"herdr.space\":\"s1\"}")
+            val core = DiscoveryCore(listOf(labeled))
+            val inWork =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+            core.document = inWork
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42), writes = writes) { client ->
+                val session = live("t1", 42)
+                val option = resolved(client).single()
+                withTimeout(2_000) { client.layout.first { it != null } }
+                val controller = chatController(client)
+                val state = controller.state
+                val work = state.value.groups.single { it.name == "Work" }
+                controller.selectScope(SpaceScope.Flat, work)
+                controller.select(work, option)
+                withTimeout(2_000) { state.first { it.option == option && it.draft?.text == "" } }
+
+                val draft = "keep my draft"
+                assertTrue(controller.editDraft(session, draft))
+                withTimeout(2_000) { state.first { it.canSend } }
+                if (changedDocument == null) {
+                    core.documentUnavailable = true
+                    refreshAndAwaitLayoutRead(client as DynamicCoreSessions)
+                } else {
+                    core.document = changedDocument
+                }
+                controller.send(session)
+                val finished = withTimeout(2_000) { state.first { it.phase is Phase.Rejected || it.phase == Phase.Unknown } }
+                assertEquals("A stale scoped action must not reach the Pi bridge", emptyList<String>(), promptWrites(writes))
+                assertTrue((finished.phase as? Phase.Rejected)?.reason.orEmpty().contains("All terminals"))
+                assertEquals(draft, finished.draft?.text)
+                assertTrue(finished.draft?.editable == true)
+
+                core.documentUnavailable = false
+                core.document = inWork
+                controller.send(session)
+                // The identity-only fake records the prompt but does not acknowledge it.
+                withTimeout(2_000) { state.first { it.phase == Phase.Unknown } }
+                val prompt = Json.parseToJsonElement(promptWrites(writes).single()).jsonObject
+                assertEquals(draft, prompt.getValue("text").jsonPrimitive.content)
             }
         }
 
@@ -191,15 +259,21 @@ class DynamicCoreSessionsTest {
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42)))
             core.documentUnavailable = true
-            withSessions(core, setOf(42)) { client ->
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42), writes = writes) { client ->
                 val option = resolved(client).single()
+                val session = live("t1", 42)
                 val controller = chatController(client)
                 val state = controller.state
                 val all = state.value.groups.single()
                 assertEquals(SpaceScope.Flat, all.scope)
                 controller.select(all, option)
-                val selected = withTimeout(2_000) { state.first { it.option == option } }
-                assertEquals(live("t1", 42), selected.option?.chat)
+                val selected = withTimeout(2_000) { state.first { it.option == option && it.draft?.text == "" } }
+                assertEquals(session, selected.option?.chat)
+                assertTrue(controller.editDraft(session, "send from All terminals"))
+                controller.send(session)
+                withTimeout(2_000) { state.first { it.phase == Phase.Unknown } }
+                assertEquals(1, promptWrites(writes).size)
             }
         }
 

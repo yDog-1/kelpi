@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.session
 
+import jp.ydog.herdr.kt.compat.herdrapp.DocumentSource
 import jp.ydog.herdr.kt.compat.herdrapp.HerdrAppLayout
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
 import jp.ydog.herdr.kt.rpc.generated.DocGetRpc
@@ -377,10 +378,45 @@ internal class DynamicCoreSessions private constructor(
             targetLocks.getOrPut(target) { Mutex() }
         }
 
+    private suspend fun verifySpaceMembership(
+        spaceId: String,
+        target: TerminalTarget,
+    ): Boolean =
+        try {
+            withTimeoutOrNull(5_000) {
+                val terminal = TerminalGetRpc.get(core, target.id.value)
+                if (terminal.address != target.id.value || terminal.state != "live") return@withTimeoutOrNull false
+                val document = DocGetRpc.get(core, "herdr-app").value
+                val layout = HerdrAppLayout.resolve(listOf(terminal), document)
+                val space = layout.spaces.singleOrNull { it.id == spaceId }
+                layout.source == DocumentSource.SUPPORTED && space?.tabs?.any { terminal.address in it.paneAddresses() } == true
+            } == true
+        } catch (failure: HostTrustFailure) {
+            throw failure
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+
     override suspend fun send(
         session: LiveSession,
         request: RequestId,
         text: String,
+    ): SendOutcome = send(session, request, text, spaceId = null)
+
+    override suspend fun sendInSpace(
+        spaceId: String,
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+    ): SendOutcome = send(session, request, text, spaceId)
+
+    private suspend fun send(
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+        spaceId: String?,
     ): SendOutcome =
         targetLock(session.terminal).withLock {
             stateLock.withLock {
@@ -428,6 +464,9 @@ internal class DynamicCoreSessions private constructor(
                     binding
                 }
             if (discovery.attachment?.session != session || selectedBinding == null) return@withLock SendOutcome.Stale
+            if (spaceId != null && !verifySpaceMembership(spaceId, session.terminal)) {
+                return@withLock SendOutcome.Rejected("Space membership unverified. To send directly, select the agent in All terminals.")
+            }
             val binding =
                 stateLock.withLock {
                     selectedBinding.also { binding ->

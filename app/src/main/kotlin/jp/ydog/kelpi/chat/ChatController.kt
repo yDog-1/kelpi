@@ -156,7 +156,10 @@ internal class ChatController(
         scope.launch {
             val outcome =
                 try {
-                    client.send(attempt.session, attempt.request, attempt.draft.text)
+                    when (val selectedScope = view.selectedScope) {
+                        is SpaceScope.Space -> client.sendInSpace(selectedScope.id, attempt.session, attempt.request, attempt.draft.text)
+                        SpaceScope.Flat, SpaceScope.Unplaced -> client.send(attempt.session, attempt.request, attempt.draft.text)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: HostTrustFailure) {

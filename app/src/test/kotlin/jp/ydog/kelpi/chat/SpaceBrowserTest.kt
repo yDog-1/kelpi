@@ -163,7 +163,8 @@ class SpaceBrowserTest {
                 controller.send(replacement)
                 val cleared =
                     withTimeout(5_000) { controller.state.first { it.option == null && it.selectionEpoch > selected.selectionEpoch } }
-                assertEquals(emptyList<LiveSession>(), client.sends)
+                assertTrue(client.scopedSends.isEmpty())
+                assertTrue(client.sends.isEmpty())
                 controller.select(alpha, originalRow, cleared.selectionEpoch)
                 assertFalse(controller.isSelection(cleared.selectionEpoch, alpha.scope, replacementRow))
 
@@ -172,7 +173,8 @@ class SpaceBrowserTest {
                 assertTrue(controller.editDraft(replacement, "fresh prompt"))
                 controller.send(replacement)
                 withTimeout(5_000) { controller.state.first { it.phase == Phase.Awaiting } }
-                assertEquals(listOf(replacement), client.sends)
+                assertEquals(listOf("a" to replacement), client.scopedSends)
+                assertTrue(client.sends.isEmpty())
             } finally {
                 scope.cancel()
             }
@@ -200,6 +202,7 @@ class SpaceBrowserTest {
         override val layout = MutableStateFlow<LayoutSnapshot?>(null)
         override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
         val sends = mutableListOf<LiveSession>()
+        val scopedSends = mutableListOf<Pair<String, LiveSession>>()
 
         override suspend fun send(
             session: LiveSession,
@@ -207,6 +210,16 @@ class SpaceBrowserTest {
             text: String,
         ): SendOutcome {
             sends.add(session)
+            return SendOutcome.Accepted
+        }
+
+        override suspend fun sendInSpace(
+            spaceId: String,
+            session: LiveSession,
+            request: RequestId,
+            text: String,
+        ): SendOutcome {
+            scopedSends.add(spaceId to session)
             return SendOutcome.Accepted
         }
 

@@ -119,6 +119,14 @@ interface SessionClient {
         text: String,
     ): SendOutcome
 
+    /** Send only after checking current Herdr App membership. Clients without layout support fail closed. */
+    suspend fun sendInSpace(
+        spaceId: String,
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+    ): SendOutcome = SendOutcome.Stale
+
     /**
      * Check the interrupted run for this process and session without resending the prompt.
      * Publish any recovered result to [runs] before returning.

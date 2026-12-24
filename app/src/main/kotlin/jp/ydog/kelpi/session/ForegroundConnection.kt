@@ -281,6 +281,16 @@ internal class ForegroundConnection(
                 return client.send(session, request, text)
             }
 
+            override suspend fun sendInSpace(
+                spaceId: String,
+                session: LiveSession,
+                request: RequestId,
+                text: String,
+            ): SendOutcome {
+                checkReady()
+                return client.sendInSpace(spaceId, session, request, text)
+            }
+
             override suspend fun reconnect(session: LiveSession) {
                 checkReady()
                 client.reconnect(session)
