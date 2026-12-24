@@ -37,7 +37,7 @@ The workflow stops if a release or draft for the tag already exists. If the run 
 
 ## Verify the downloaded APK
 
-Download `kelpi-${tag}.apk` and the recorded digest and signer fingerprint from the GitHub Release. Compare the recorded fingerprint with the independently trusted `ANDROID_SIGNER_SHA256`, not only with another value from the release. On a machine with Android SDK Build Tools and Platform Tools installed, set `tag` to the exact release tag, such as `tag=v0.2.0`. Run the following commands from the directory containing the downloaded APK:
+Download `kelpi-${tag}.apk` and the recorded digest and signer fingerprint from the GitHub Release. Compare the recorded fingerprint with the independently trusted `ANDROID_SIGNER_SHA256`, not only with another value from the release. On a machine with Android SDK Build Tools and Platform Tools installed, set `tag` to the exact release tag, such as `tag=v0.3.0`. Run the following commands from the directory containing the downloaded APK:
 
 1. Run `sha256sum "kelpi-${tag}.apk"` and compare the result with the recorded release digest.
 2. Run `apksigner verify --verbose --print-certs "kelpi-${tag}.apk"`. Confirm verification succeeds and the signer certificate SHA-256 fingerprint matches the trusted fingerprint, ignoring colons and letter case in the displayed output.

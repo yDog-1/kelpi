@@ -4,7 +4,7 @@ The probe runs Kelpi's `PiSessionClient` with the pinned herdr-kt JVM transport 
 
 ## Run the historical probe
 
-This is historical S02 evidence, not verification of v0.2.0. For the current app, see the [relay-free Pi evidence](../r01/relay-free-pi.md) and the [local Pi extension and bridge test](../../../host/README.md#verify-the-extension-locally).
+This is historical S02 evidence. It does not verify the current release. For the current app, see the [relay-free Pi evidence](../r01/relay-free-pi.md) and the [local Pi extension and bridge test](../../../host/README.md#verify-the-extension-locally).
 
 Use the S07 revision `2698583`, which records the v4 result below, for both the runner and app sources. The current runner cannot build against the current app sources: it omits the transport and the adapter and contract have changed. Do not mix the current runner or app sources with the historical checkout.
 
