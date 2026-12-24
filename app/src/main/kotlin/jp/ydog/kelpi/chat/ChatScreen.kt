@@ -9,27 +9,44 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.session.ChatUnavailableReason
-import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
+
+@Composable
+private fun BrowserGroup.label(): String =
+    when (scope) {
+        SpaceScope.Flat -> stringResource(R.string.chat_all_terminals)
+        SpaceScope.Unplaced -> stringResource(R.string.chat_unplaced_terminals)
+        is SpaceScope.Space -> name
+    }
 
 @Composable
 internal fun ChatScreen(
     state: ChatViewState,
     enableReconnect: Boolean,
     onTerminal: ((TerminalTarget) -> Unit)?,
-    onSelect: (TerminalId) -> Unit,
+    onSelect: (BrowserGroup, jp.ydog.kelpi.session.SessionOption) -> Unit,
+    onScope: (SpaceScope, BrowserGroup) -> Unit,
     onEdit: (String) -> Unit,
     onRetry: () -> Unit,
     onSend: () -> Unit,
@@ -53,8 +70,27 @@ internal fun ChatScreen(
             null -> Unit
         }
         Text(stringResource(R.string.chat_select_session))
-        state.sessions.forEach { item ->
-            TextButton(onClick = { onSelect(item.terminal.id) }) {
+        val group = state.groups.first { it.scope == state.selectedScope }
+        var expanded by remember { mutableStateOf(false) }
+        if (state.groups.size > 1) {
+            val label = group.label()
+            val description = stringResource(R.string.chat_space_selector, label)
+            TextButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = description }) { Text(label) }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                state.groups.forEach { candidate ->
+                    DropdownMenuItem(
+                        text = { Text(candidate.label()) },
+                        modifier = Modifier.semantics { selected = candidate.scope == group.scope },
+                        onClick = {
+                            expanded = false
+                            onScope(group.scope, candidate)
+                        },
+                    )
+                }
+            }
+        }
+        group.sessions.forEach { item ->
+            TextButton(onClick = { onSelect(group, item) }) {
                 Text(
                     if (option?.terminal?.id == item.terminal.id) {
                         stringResource(R.string.chat_selected_session, item.terminal.id.value)

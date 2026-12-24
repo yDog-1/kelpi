@@ -26,6 +26,124 @@ import java.io.IOException
 
 class DynamicCoreSessionsTest {
     @Test
+    fun layoutUpdatesWithExternalDocumentAndTerminalMembership() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42).replace("\"labels\":{}", "\"labels\":{\"herdr.space\":\"s1\"}")))
+            core.document = """{"spaces":[{"id":"s1","name":"First","tabs":[]}]}"""
+            withSessions(core, setOf(42)) { client ->
+                resolved(client)
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "First" } }
+                assertEquals(
+                    "First",
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.name,
+                )
+                assertEquals(
+                    listOf("t1"),
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.labelOnlyTerminals
+                        ?.map { it.address },
+                )
+                core.document = """{"spaces":[{"id":"s1","name":"Changed","tabs":[]}]}"""
+                core.records = listOf(record("t2", 50))
+                (client as DynamicCoreSessions).refresh()
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "Changed" } }
+                assertEquals(
+                    "Changed",
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.name,
+                )
+                assertEquals(
+                    emptyList<String>(),
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.labelOnlyTerminals
+                        ?.map { it.address },
+                )
+                assertEquals(
+                    listOf("t2"),
+                    client.layout.value
+                        ?.unplaced
+                        ?.map { it.address },
+                )
+            }
+        }
+
+    @Test
+    fun hangingLayoutDoesNotDelayPiDiscovery() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.documentHangs = true
+            withSessions(core, setOf(42)) { client ->
+                assertEquals(live("t1", 42), withTimeout(1_000) { resolved(client) }.single().chat)
+                assertNull(client.layout.value)
+            }
+        }
+
+    @Test
+    fun lateDocumentCannotOverwriteNewerLayout() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document = """{"spaces":[{"id":"s1","name":"Old","tabs":[]}]}"""
+            core.documentHangs = true
+            withSessions(core, setOf(42)) { client ->
+                assertEquals(live("t1", 42), withTimeout(1_000) { resolved(client) }.single().chat)
+                withTimeout(1_000) { core.documentHeld.await() }
+                core.documentHangs = false
+                core.document = """{"spaces":[{"id":"s1","name":"New","tabs":[]}]}"""
+                (client as DynamicCoreSessions).refresh()
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "New" } }
+                core.releaseDocument()
+                delay(100)
+                assertEquals(
+                    "New",
+                    client.layout.value
+                        ?.spaces
+                        ?.single()
+                        ?.name,
+                )
+            }
+        }
+
+    @Test
+    fun unavailableLayoutKeepsLiveTerminalOptions() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document = """{"spaces":[{"id":"s1","name":"Available","tabs":[]}]}"""
+            withSessions(core, setOf(42)) { client ->
+                withTimeout(2_000) { client.layout.first { it?.spaces?.singleOrNull()?.name == "Available" } }
+                assertEquals(live("t1", 42), resolved(client).single().chat)
+                core.documentUnavailable = true
+                (client as DynamicCoreSessions).refresh()
+                withTimeout(2_000) { client.layout.first { it == null } }
+                assertEquals(live("t1", 42), resolved(client).single().chat)
+            }
+        }
+
+    @Test
+    fun missingLayoutKeepsLiveTerminalOptions() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            withSessions(core, setOf(42)) { client ->
+                assertEquals(live("t1", 42), resolved(client).single().chat)
+                withTimeout(2_000) { client.layout.first { it != null } }
+                assertEquals(
+                    listOf("t1"),
+                    client.layout.value
+                        ?.unplaced
+                        ?.map { it.address },
+                )
+            }
+        }
+
+    @Test
     fun discoversDirectAndForegroundPiProcesses() =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50, 51)))
@@ -525,6 +643,15 @@ private class DiscoveryCore(
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
     private var framed = false
+    var document = "null"
+    var documentUnavailable = false
+    var documentHangs = false
+    val documentHeld = CompletableDeferred<Unit>()
+    private var heldDocument: ByteArray? = null
+
+    suspend fun releaseDocument() {
+        replies.send(checkNotNull(heldDocument))
+    }
 
     fun terminalFor(pid: Int): String =
         records.firstNotNullOf { record ->
@@ -562,6 +689,17 @@ private class DiscoveryCore(
             }
         val request = Json.parseToJsonElement(payload).jsonObject
         val method = request.getValue("method").jsonPrimitive.content
+        if (method == "doc.get" && documentHangs) {
+            val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"result":{"value":$document,"version":1}}"""
+            heldDocument = codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray()))
+            documentHeld.complete(Unit)
+            return length
+        }
+        if (method == "doc.get" && documentUnavailable) {
+            val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"error":{"code":-32000,"message":"unavailable"}}"""
+            replies.send(codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray())))
+            return length
+        }
         val result =
             when (method) {
                 "hello" -> {
@@ -570,6 +708,10 @@ private class DiscoveryCore(
 
                 "terminal.list" -> {
                     """{"terminals":[${records.joinToString(",")}],"hidden_finished":0,"machines":[]}"""
+                }
+
+                "doc.get" -> {
+                    """{"value":$document,"version":1}"""
                 }
 
                 "terminal.get" -> {

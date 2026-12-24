@@ -171,6 +171,10 @@ internal class CoreReplies(
                     terminal
                 }
 
+                "doc.get" -> {
+                    """{"value":null,"version":0}"""
+                }
+
                 "terminal.attach" -> {
                     attachParams.complete(request.getValue("params").jsonObject)
                     """{"automatic_input":false,"channel":1,"resize_notifications":true,"terminal":$terminal}"""
