@@ -8,6 +8,8 @@ python3 docs/evidence/n05/probe.py
 
 The probe reuses N01's Pi executable hash check, Core RPC helpers, and loopback model fixture. It starts a real interactive Pi in a disposable Core session with a synthetic prompt and model response. The collector subscribes over the temporary Core socket and posts to a loopback HTTP sink. There is no SSH connection. The probe stops the test Core server and removes the temporary home on exit.
 
+Run `python3 -B docs/evidence/n05/test_probe.py` to check that a `foreground` event with `data: null` between `working` and `done` still produces exactly one completion request.
+
 ## Observed on Linux x86-64
 
 - A live Pi `working` status followed by `done` produced exactly one HTTP request body. The sink compared the captured bytes against `{"id": "<random probe ID>", "kind": "completion"}`. No prompt, response, tool content, status text, or terminal address was present.

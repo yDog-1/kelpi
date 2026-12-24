@@ -83,12 +83,13 @@ class Collector:
             event = message["params"]
             if event["seq"] <= self.snapshot["seq"]:
                 continue
-            status = event["data"].get("status") or {}
-            if event["type"] == "status" and status.get("app") == "pi":
+            event_type = event["type"]
+            status = (event["data"].get("status") or {}) if event_type == "status" else {}
+            if status.get("app") == "pi":
                 if self.working and status["state"] == "done":
                     self.post_completion()
                 self.working = status["state"] == "working"
-            if event["type"] == kind and (state is None or status.get("state") == state):
+            if event_type == kind and (state is None or status.get("state") == state):
                 return event
 
     def post_completion(self):
