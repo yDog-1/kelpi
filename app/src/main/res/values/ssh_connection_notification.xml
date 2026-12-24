@@ -3,4 +3,9 @@
     <string name="ssh_connection_channel">SSH connection</string>
     <string name="ssh_connection_notification">Keeping your SSH session available</string>
     <string name="ssh_connection_disconnect">Disconnect</string>
+    <string name="ssh_connection_notification_control">Connection notification</string>
+    <string name="ssh_connection_notification_explanation">Use Disconnect from the notification drawer while SSH is active. You can always disconnect in Kelpi.</string>
+    <string name="ssh_connection_notification_allow">Allow notifications</string>
+    <string name="ssh_connection_notification_settings">Notification settings</string>
+    <string name="ssh_connection_notification_close">Close</string>
 </resources>

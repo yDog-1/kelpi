@@ -45,6 +45,14 @@ internal class SshConnectionService : Service() {
                 acceptStart(intent)
             }
 
+            ACTION_REFRESH_NOTIFICATION -> {
+                val active = session
+                if (active != null && active.request.token == intent.data) {
+                    // Android can keep an already-running service's notification hidden after a grant.
+                    startForeground(NOTIFICATION_ID, notification(active.action))
+                }
+            }
+
             ACTION_DISCONNECT -> {
                 val active = session
                 if (active != null && active.request.token == intent.data) {
@@ -184,6 +192,7 @@ internal class SshConnectionService : Service() {
         private const val TAG = "KelpiConnection"
         private const val ACTION_START = "jp.ydog.kelpi.action.START_SSH_CONNECTION"
         private const val ACTION_DISCONNECT = "jp.ydog.kelpi.action.DISCONNECT_SSH_CONNECTION"
+        private const val ACTION_REFRESH_NOTIFICATION = "jp.ydog.kelpi.action.REFRESH_SSH_NOTIFICATION"
         private const val CHANNEL_ID = "ssh_connection"
         private const val NOTIFICATION_ID = 1
         private val terminalStatuses = setOf(Status.DISCONNECTED, Status.FAILED, Status.CLOSED)
@@ -199,6 +208,18 @@ internal class SshConnectionService : Service() {
 
         val canStart = requests.map { it == null }.distinctUntilChanged()
         private var cleanup: Job? = null
+
+        @MainThread
+        fun refreshNotification(context: Context) {
+            val request = requested ?: return
+            try {
+                context.startService(
+                    Intent(context, SshConnectionService::class.java).setAction(ACTION_REFRESH_NOTIFICATION).setData(request.token),
+                )
+            } catch (_: IllegalStateException) {
+                Log.w(TAG, "Could not refresh the SSH connection notification")
+            }
+        }
 
         @MainThread
         fun start(

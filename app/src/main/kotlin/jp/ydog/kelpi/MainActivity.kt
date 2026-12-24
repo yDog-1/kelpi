@@ -1,5 +1,6 @@
 package jp.ydog.kelpi
 
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -8,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -182,11 +184,16 @@ private fun LauncherScreen(
                                 Unit
                             }
                         }
-                        Button(
-                            onClick = { removalSubject = savedHostId },
-                            enabled = controls.remove,
-                            modifier = Modifier.testTag("remove"),
-                        ) { Text("Remove host") }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { removalSubject = savedHostId },
+                                enabled = controls.remove,
+                                modifier = Modifier.testTag("remove"),
+                            ) { Text("Remove host") }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                ConnectionNotificationButton()
+                            }
+                        }
                     }
                     if (live != null && terminal != null && controls.showConnected) {
                         OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope)
