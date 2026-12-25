@@ -24,7 +24,7 @@ Use the pinned SDK and renderer. Provision the disposable test credential outsid
 
 ## Run the work in parallel
 
-- Start a packet once its prerequisites pass. Run the space and push probes in parallel. Continue one-host release verification separately. R01 does not block the probes, but keep its security and compatibility checks for releases.
+- Start a packet once its listed prerequisites pass. Run the space and push probes in parallel. R01 is a public release check, not a prerequisite for development builds, implementation, or merging feature work. Keep each packet's own acceptance checks.
 - Use one PR and one worktree per packet. Branch from main after prerequisites merge. Competing probes use separate scratch directories and synthetic sessions on hosts the developer controls.
 - A packet owns the area named in its row and its tests. Use a separate directory under `docs/evidence/` for each packet's evidence. Keep changes to shared build files or app wiring in integration PRs. If two packets need the same wiring, land it in one PR before the other uses it. Route a shared contract change through its owner before changing consumers.
 - Check behavior in tests and run the real interface named in the acceptance check. A fake is useful for parallel UI work, but does not pass a live integration checkpoint. For manual checks, [reuse an isolated test setup](evidence/test-isolation.md) and record setup failures separately from product results. For performance-sensitive work, record the baseline, workload, metric, and fail threshold before comparing implementations. Keep a rerunnable probe and its results with the packet.
