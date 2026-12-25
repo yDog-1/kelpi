@@ -2,6 +2,7 @@ package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.compat.herdrapp.HerdrAppLayout
 import jp.ydog.herdr.kt.rpc.generated.DocGetRpc
+import jp.ydog.herdr.kt.rpc.generated.Optional
 import jp.ydog.herdr.kt.rpc.generated.OptionalNullable
 import jp.ydog.herdr.kt.rpc.generated.Terminal
 import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
@@ -49,6 +50,8 @@ internal class DynamicCoreSessions private constructor(
     private val negativeUntil = linkedMapOf<Int, Long>()
     private var positive = emptyMap<TerminalTarget, PositiveDiscovery>()
     private var generation = 0L
+    private var snapshotGeneration = 0L
+    private var workingTargets = emptySet<TerminalTarget>()
     private var layoutGeneration = 0L
     private var lastLayoutDocument: JsonElement? = null
 
@@ -210,9 +213,10 @@ internal class DynamicCoreSessions private constructor(
         }
 
     internal suspend fun refresh() {
-        val (version, layoutVersion) = stateLock.withLock { ++generation to ++layoutGeneration }
+        val (version, snapshotVersion, layoutVersion) =
+            stateLock.withLock { Triple(++generation, ++snapshotGeneration, ++layoutGeneration) }
         try {
-            refreshSample(version, layoutVersion)
+            refreshSample(version, snapshotVersion, layoutVersion)
         } catch (failure: HostTrustFailure) {
             stateLock.withLock { positive = emptyMap() }
             throw failure
@@ -221,6 +225,7 @@ internal class DynamicCoreSessions private constructor(
 
     private suspend fun refreshSample(
         version: Long,
+        snapshotVersion: Long,
         layoutVersion: Long,
     ) {
         val terminals =
@@ -230,10 +235,30 @@ internal class DynamicCoreSessions private constructor(
                 throw cancelled
             } catch (failure: Exception) {
                 stateLock.withLock {
+                    if (snapshotVersion == snapshotGeneration) {
+                        workingTargets = emptySet()
+                        sessions.value = sessions.value.map { it.copy(coreWorking = false) }
+                    }
                     if (layoutVersion == layoutGeneration) layout.value = layout.value.copy(current = false)
                 }
                 throw failure
             }
+        val working =
+            terminals
+                .mapNotNull { terminal ->
+                    val status = (terminal.status as? OptionalNullable.Value)?.value
+                    if (status?.state == "working" && (status.app as? Optional.Value)?.value == "pi") {
+                        TerminalTarget(TerminalId(terminal.address))
+                    } else {
+                        null
+                    }
+                }.toSet()
+        stateLock.withLock {
+            if (snapshotVersion == snapshotGeneration) {
+                workingTargets = working
+                sessions.value = sessions.value.map { it.copy(coreWorking = it.terminal in workingTargets) }
+            }
+        }
         scope.launch {
             val document = readLayoutDocument()
             stateLock.withLock {
@@ -302,7 +327,7 @@ internal class DynamicCoreSessions private constructor(
                 discoveries.map { discovery ->
                     val attachment = discovery.attachment
                     if (attachment == null) {
-                        SessionOption(discovery.candidate.target, null, discovery.reason)
+                        SessionOption(discovery.candidate.target, null, discovery.reason, discovery.candidate.target in workingTargets)
                     } else {
                         val key = attachment.session.key
                         val restored = (turns?.get(key) as? PiTurnCheckpoint.Interrupted)?.takeIf { key !in clients }
@@ -312,7 +337,11 @@ internal class DynamicCoreSessions private constructor(
                             runs.value = runs.value + (key to restored.run)
                         }
                         next[discovery.candidate.target] = binding
-                        SessionOption(discovery.candidate.target, attachment.session)
+                        SessionOption(
+                            discovery.candidate.target,
+                            attachment.session,
+                            coreWorking = discovery.candidate.target in workingTargets,
+                        )
                     }
                 }
             bindings = next
@@ -485,7 +514,8 @@ internal class DynamicCoreSessions private constructor(
                         }
                         runs.value = runs.value - obsolete
                     }
-                    val option = SessionOption(session.terminal, discovery.attachment?.session, discovery.reason)
+                    val coreWorking = session.terminal in workingTargets
+                    val option = SessionOption(session.terminal, discovery.attachment?.session, discovery.reason, coreWorking)
                     sessions.value =
                         if (sessions.value.any { it.terminal == session.terminal }) {
                             sessions.value.map { if (it.terminal == session.terminal) option else it }

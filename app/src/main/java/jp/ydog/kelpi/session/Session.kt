@@ -55,6 +55,7 @@ data class SessionOption(
     val terminal: TerminalTarget,
     val chat: LiveSession?,
     val chatUnavailableReason: ChatUnavailableReason? = null,
+    val coreWorking: Boolean = false,
 )
 
 sealed interface SendOutcome {

@@ -21,6 +21,7 @@
     <string name="chat_remote_machine">This terminal is on a different Core machine. Connect to that machine directly to chat.</string>
     <string name="chat_idle">Ready to send</string>
     <string name="chat_local_activity">Kelpi: %1$s</string>
+    <string name="chat_core_working">Core: Pi working</string>
     <string name="chat_sending">Sending…</string>
     <string name="chat_awaiting">Sent. Waiting for response…</string>
     <string name="chat_unknown">Send outcome unknown. It may have been received; it will not be resent automatically.</string>

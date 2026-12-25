@@ -110,6 +110,9 @@ internal fun ChatScreen(
                                     item.terminal.id.value
                                 },
                             )
+                            if (item.coreWorking) {
+                                Text(stringResource(R.string.chat_core_working), style = MaterialTheme.typography.bodySmall)
+                            }
                             val status =
                                 when (phase) {
                                     Phase.Sending -> R.string.chat_sending
