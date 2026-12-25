@@ -25,7 +25,7 @@ def shell(command):
 
 
 def nodes():
-    shell('uiautomator dump /data/local/tmp/w01.xml')
+    shell('rm -f /data/local/tmp/w01.xml && uiautomator dump /data/local/tmp/w01.xml')
     xml = run('exec-out', 'cat', '/data/local/tmp/w01.xml')
     return [node.attrib for node in ET.fromstring(xml).iter('node')]
 
@@ -79,14 +79,38 @@ def input_text(text):
     shell('; '.join(commands))
 
 
-def fill(label, text, delete=False):
+def fill(label, text):
     tap(lookup('text', label))
-    if delete:
-        shell('input keycombination 113 29')
-    # The SSH public key uses characters outside the restricted message alphabet.
-    shell(f"input text {shlex.quote(text.replace(' ', '%s'))}")
+    for offset in range(0, len(text), 32):
+        chunk = text[offset:offset + 32].replace(' ', '%s')
+        shell(f"input text {shlex.quote(chunk)}")
+        if offset + 32 < len(text):
+            time.sleep(.15)
     shell('input keyevent KEYCODE_BACK')
     time.sleep(.4)
+
+
+def fill_port():
+    tap(lookup('text', 'Port'))
+    for _ in range(6):
+        field = next((n for n in nodes() if n.get('class') == 'android.widget.EditText'
+                      and n.get('focused') == 'true'), None)
+        if not field:
+            raise RuntimeError('Port field did not take focus')
+        value = field['text']
+        if value == '22222':
+            shell('input keyevent KEYCODE_BACK')
+            lookup('text', value)
+            return
+        if value:
+            if not value.isdigit() or len(value) > 8:
+                raise RuntimeError('Unexpected Port field')
+            shell('input keyevent KEYCODE_MOVE_END')
+            for _ in value:
+                shell('input keyevent KEYCODE_DEL')
+        else:
+            input_text('22222')
+    raise RuntimeError('Port did not settle at 22222')
 
 
 def load():
@@ -139,12 +163,16 @@ def draft(state, text):
     tap(lookup('text', 'Message'))
     input_text(text)
     shell('input keyevent KEYCODE_BACK')
+    previous = None
     for _ in range(20):
         ns = nodes()
         assert_context(ns, state, state['space'])
         send = enabled_send(ns)
         if find(ns, 'text', text) and send:
-            return send
+            if previous == send['bounds']:
+                return send
+            print('Waiting for stable Send bounds after keyboard dismissal:', send['bounds'])
+            previous = send['bounds']
         time.sleep(.35)
     relevant = [(n.get('text'), n.get('content-desc'), n.get('class'), n.get('enabled'), n.get('bounds'))
                 for n in ns if n.get('package') == 'jp.ydog.kelpi']
@@ -169,8 +197,7 @@ def main():
         shell('wm density 280')
         time.sleep(1)
         fill('Host', '127.0.0.1')
-        fill('Port', '22222', delete=True)
-        lookup('text', '22222')
+        fill_port()
         fill('Username', 'w01')
         pin = Path('server.pub').read_text().strip()
         fill('SSH host public key', pin)

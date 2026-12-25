@@ -127,12 +127,44 @@ def start():
         t = wait(find, 'live Pi terminal')
         address, pid = t['address'], t['pid']
         start_ticks = ticks(pid)
-        wait(lambda: address in members(space), 'desktop adoption')
+        def adopted():
+            document = rpc('doc.get', {'name': 'herdr-app'})
+            return document and document['value'] is not None and address in members(space, document)
+
+        wait(adopted, 'desktop adoption')
         wait(lambda: (Path.home() / '.kelpi-pi' / f'{pid}.sock').is_socket(), 'Pi bridge')
         spaces.append(dict(name=name, space=space, terminal=address, pid=pid, startTicks=start_ticks,
                            sessionFile=str(history)))
     STATE.write_text(json.dumps(spaces))
     print(json.dumps(spaces), flush=True)
+
+
+def reconnect():
+    import shlex
+
+    command = os.environ['SSH_ORIGINAL_COMMAND']
+    if shlex.split(command) == ['hc', 'connect']:
+        pending = ROOT / 'connection.tmp'
+        pending.write_text(os.environ['SSH_CONNECTION'])
+        pending.replace(ROOT / 'connection')
+        os.execlp('hc', 'hc', 'connect')
+    os.execlp('bash', 'bash', '-c', command)
+
+
+def completed(prompt):
+    entry, = json.loads(STATE.read_text())
+
+    def stopped():
+        last = Path(entry['sessionFile']).read_text().splitlines()[-1]
+        message = json.loads(last).get('message', {})
+        if message.get('role') == 'assistant' and message.get('stopReason') == 'stop':
+            text = ''.join(c['text'] for c in message['content'] if c['type'] == 'text')
+            return text == 'W01 reply ' + prompt
+
+    wait(stopped, 'completed assistant transcript')
+    verify(prompt, 1)
+    print('Pi assistant stop: W01 reply', prompt, 'terminal', entry['terminal'],
+          'pid', entry['pid'], 'startTicks', entry['startTicks'])
 
 
 def android():
@@ -295,6 +327,10 @@ if __name__ == '__main__':
         command, *args = sys.argv[1:]
         if command == 'android' and not args:
             android()
+        elif command == 'reconnect' and not args:
+            reconnect()
+        elif command == 'completed' and len(args) == 1:
+            completed(args[0])
         elif command == 'start' and not args:
             start()
         elif command == 'park' and len(args) == 2:
