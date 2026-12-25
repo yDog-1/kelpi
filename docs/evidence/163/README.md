@@ -22,6 +22,8 @@ The producer exports the exact Git tree and uses the [upstream local-bundle proc
 
 `test` runs the real public `HerdrAppLayout.watch` over a scripted framed peer. The tests cover independent list and document outcomes, initial failure versus empty inventory, live-only placement, retained stale reads, successful null and label fallback, in-flight invalidation, heartbeats, `missed`, and replacement while an old read is pending. The replacement test withholds the old subscription's CLOSE acknowledgment and checks that the owner already sees the retained rows as stale. The old caller-owned session still serves an unrelated RPC after retirement. See `monitoring-proof/build/test-results/test/` for the test report.
 
+The [pinned Core frame contract](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md#L47-L63) uses kind `2` for CLOSE on the channel that ends and keeps JSON-RPC on channel `0`. The [pinned SDK watcher](https://github.com/yDog-1/herdr-kt/blob/87a2567ef4a5d2d657e18ce4c573961aae09b06b/docs/herdr-app-layout.md#watch-the-local-inventory-and-layout) reports a subscription-only CLOSE as `SubscriptionEndedException`, not session loss. The fixture sends a CLOSE with a synthetic JSON reason on the channel returned by `events.subscribe`. It does not send EOF or answer a client detach. The adapter marks the retained snapshot `UNAVAILABLE` and not current. A typed `server.status` request then succeeds on channel `0` of the same session.
+
 ## Run the disposable Core smoke
 
 Run on Linux x86-64 with user, network, PID, and mount namespaces and Python 3 with `pidfd_open`. Acquire the [official Core v0.1.23 archive](https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz) separately. The source pin is `d21484342a1431b018f41e753b328ad049983649`. The runner verifies the archive SHA-256 and extracts the executable into private scratch. It never looks up `hc` on `PATH`.
@@ -39,9 +41,11 @@ The helper checks that `server start` and `server status` report the same owned 
 
 ## Local result
 
-The pinned JVM build passed all five fixture tests with no skips. The bundle manifest for the replay had SHA-256 `efe604c1474fc2d1757ae9a1bef06087ff10722f8939769b60ebaa2e36895398`. The consumer rejected a wrong manifest digest before building. Removing the live filter in a scratch copy failed the inventory assertion: expected `[t1]`, got `[t1, t2]`.
+The pinned JVM build passed all six fixture tests with no skips. The bundle manifest for the replay had SHA-256 `efe604c1474fc2d1757ae9a1bef06087ff10722f8939769b60ebaa2e36895398`. The consumer rejected a wrong manifest digest before building. Removing the live filter in a scratch copy failed the inventory assertion: expected `[t1]`, got `[t1, t2]`.
 
-The isolated Core smoke passed against the checksum-verified v0.1.23 archive. The replacement observer saw the terminal and document created in the gap. The control checks confirmed removal and the unchanged document. In a separate scratch copy, reversing the post-removal assertion made the live smoke exit 1 with `negative control: expected the removed record to remain`. Both runs confirmed `stopped: true` and observed their owned PID exit. Both unique stage directories were removed.
+For [the subscription-close review](https://github.com/yDog-1/kelpi/pull/183#discussion_r5054750982), `coreClosingOnlyTheEventChannelLeavesTheSnapshotAndRpcSessionUsable` passed against the pinned JVM JAR. Forcing the adapter to report `DISCONNECTED` in a scratch copy failed at `expected:<UNAVAILABLE> but was:<DISCONNECTED>`.
+
+The isolated Core smoke passed against the checksum-verified v0.1.23 archive. It checks whole-session loss, not the scripted subscription-only CLOSE. The replacement observer saw the terminal and document created in the gap. The control checks confirmed removal and the unchanged document. In a separate scratch copy, reversing the post-removal assertion made the live smoke exit 1 with `negative control: expected the removed record to remain`. Both runs confirmed `stopped: true` and observed their owned PID exit. Both unique stage directories were removed.
 
 ## Preserve these invariants when wiring the app
 

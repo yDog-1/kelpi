@@ -3,6 +3,7 @@ package jp.ydog.kelpi.evidence.monitoring
 import jp.ydog.herdr.kt.compat.herdrapp.DocumentSource
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutNode
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutWatchSource
+import jp.ydog.herdr.kt.rpc.generated.ServerStatusRpc
 import jp.ydog.herdr.kt.session.HerdrSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -116,6 +117,33 @@ class MonitoringAdapterFixtureTest {
         val latest = await { it.layout?.spaces?.single()?.name == "Latest" }
         assertTrue(latest.current)
         assertEquals(listOf("t1"), latest.addresses())
+    }
+
+    @Test
+    fun coreClosingOnlyTheEventChannelLeavesTheSnapshotAndRpcSessionUsable() = scenario {
+        val peer = open()
+        val session = firstSession()
+        peer.initial(inventory(terminal("t1")), document("Work", "t1"))
+        val before = await { it.current }
+        assertEquals(listOf("t1"), before.addresses())
+
+        peer.closeSubscriptionFromCore()
+        val unavailable = receive()
+        assertEquals(Feed.UNAVAILABLE, unavailable.feed)
+        assertFalse(unavailable.current)
+        assertEquals(listOf("t1"), unavailable.addresses())
+        assertEquals(before.document, unavailable.document)
+        assertEquals(before.layout, unavailable.layout)
+
+        val check = async { ServerStatusRpc.status(session) }
+        peer.result(
+            peer.request("server.status"),
+            """{"core":{"id":"c1","name":"n1"},"version":"0.1.23","pid":42,"uptime_ms":100,"holders":[],"live":1,"finished":0}""",
+        )
+        val status = check.await()
+        assertEquals("0.1.23", status.version)
+        assertEquals(42u, status.pid)
+        assertFalse(session.isClosed)
     }
 
     @Test

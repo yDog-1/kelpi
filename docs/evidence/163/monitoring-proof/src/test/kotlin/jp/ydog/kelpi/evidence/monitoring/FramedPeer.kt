@@ -29,7 +29,7 @@ internal class FramedPeer : ByteStreamTransport {
     suspend fun subscribe() {
         val request = request("events.subscribe")
         assertEquals(JsonObject(emptyMap()), request["params"])
-        result(request, """{"seq":0,"terminals":[],"channel":7}""")
+        result(request, """{"seq":0,"terminals":[],"channel":$EVENT_CHANNEL}""")
     }
 
     suspend fun initial(list: String, document: String) {
@@ -73,6 +73,8 @@ internal class FramedPeer : ByteStreamTransport {
     }
 
     fun acknowledgeRetirement() = send(EVENT_CHANNEL, CLOSE)
+
+    fun closeSubscriptionFromCore() = send(EVENT_CHANNEL, CLOSE, """{"reason":"subscription_closed"}""")
 
     private suspend fun frame(channel: UInt, kind: UByte): BinaryFrame {
         while (true) {
