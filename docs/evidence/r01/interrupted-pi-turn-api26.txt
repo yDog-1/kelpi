@@ -1,0 +1,178 @@
+API 26 | de2a604 | selected lease output in order; synthetic IDs and guest-local addresses
+APK source 5cb4094; original and lease SHA-256 matched
+system-images;android-26;default;x86_64 rev 1 | emulator 37.3.9-16863232
+system.img SHA-256 082079003418387d3c8523b6e88084bcec7cabf7568de4bba6f70ff72a195177
+Sample columns: stage terminal PID startTicks session-id prompt-id assistant-count answers hold flag SSH last-recorded-tuple
+The finished sample precedes resume. The after sample follows a six-second wait.
+
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+Fixture ready: W01-Alpha / t2, Pi PID 900
+8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf  app-debug.apk
+AVD w01private
+OK SDK 26
+x86_64
+4931640
+OSR1.180418.004
+Success
+Host fingerprint verified; generated kelpi.pub
+Connected and ready: W01-Alpha / t2
+Send: w01control1798172215755974090
+partial ['Connected', 'Receiving…', 'W01 reply w01control1798172215755974090', 't2 (selected)']
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+before t2 900 1572 b7beffec-7044-40b9-8b4b-be9c5fd20913 1cbff56d 0 answers hold True SSH 10.0.2.2 35360 10.0.2.15 22
+Relay cut requested, live: 2
+Closed both Android transports; provisioning bypasses relay
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+cut t2 900 1572 b7beffec-7044-40b9-8b4b-be9c5fd20913 1cbff56d 0 answers hold True SSH 10.0.2.2 35360 10.0.2.15 22
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+Pi assistant stop: W01 reply w01control1798172215755974090 terminal t2 pid 900 startTicks 1572
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+finished t2 900 1572 b7beffec-7044-40b9-8b4b-be9c5fd20913 1cbff56d 1 answers hold False SSH 10.0.2.2 35360 10.0.2.15 22
+Automatic new authenticated Core connection
+recover ['Connected']
+recover ['Connected', 'Reconnect', 'Response interrupted.', 'W01 reply w01control1798172215755974090', 't2 (selected)']
+Tapping turn Reconnect
+recover ['Checking response…', 'Connected', 'Response interrupted.', 'W01 reply w01control1798172215755974090', 't2 (selected)']
+recover ['Checking response…', 'Connected', 'Response interrupted.', 'W01 reply w01control1798172215755974090', 't2 (selected)']
+recover ['Checking response…', 'Connected', 'Response interrupted.', 'W01 reply w01control1798172215755974090', 't2 (selected)']
+recover ['Connected', 'Response completeness is unknown.', 'Response finished', 'W01 reply w01control1798172215755974090 FINAL', 't2 (selected)']
+Turn Reconnect used: True
+12-25 04:16:40.178  2889  2907 I KelpiConnection: SSH attempt=1 starting phase=Connecting
+12-25 04:16:41.578  2889  2909 I KelpiConnection: SSH attempt=1 ready
+12-25 04:17:15.122  2889  3761 I KelpiConnection: SSH attempt=1 ready connection lost reason=CORE_SSH_STREAM_LOST
+12-25 04:17:15.126  2889  2908 I KelpiConnection: SSH attempt=1 failed reason=CORE_SSH_STREAM_LOST retry=true
+12-25 04:17:15.627  2889  2908 I KelpiConnection: SSH attempt=2 starting phase=Reconnecting
+12-25 04:17:16.598  2889  2908 I KelpiConnection: SSH attempt=2 ready
+Android same PID 2889
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+Pi assistant stop: W01 reply w01control1798172215755974090 terminal t2 pid 900 startTicks 1572
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+after t2 900 1572 b7beffec-7044-40b9-8b4b-be9c5fd20913 1cbff56d 1 answers hold False SSH 10.0.2.2 47662 10.0.2.15 22
+Success
+STOPPED
+PRODUCT PASS: exact finished answer
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+Lease exit: 0
+
+Selected scratch probe excerpts (not log output)
+
+model.py: first chunk through stop
+            chunk(dict(role='assistant', content='W01 reply ' + token))
+            deadline = time.monotonic() + 90
+            while (root / 'hold').exists():
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(.1)
+            chunk(dict(content=' FINAL'))
+            chunk({}, 'stop')
+
+fixture.py: completed checks the full answer before printing only the prefix
+def completed(prompt):
+    entry, = json.loads(STATE.read_text())
+
+    def stopped():
+        last = Path(entry['sessionFile']).read_text().splitlines()[-1]
+        message = json.loads(last).get('message', {})
+        if message.get('role') == 'assistant' and message.get('stopReason') == 'stop':
+            text = ''.join(c['text'] for c in message['content'] if c['type'] == 'text')
+            return text == 'W01 reply ' + prompt + ' FINAL'
+
+    wait(stopped, 'completed assistant transcript')
+    verify(prompt, 1)
+
+scenario.sh: host sample and cut ordering
+sample() {
+  ssh_guest "stale-send verify '$control' 1 && cd ~/.w01-stale-send && python3 - '$1' '$control'" <<'PY'
+import sys,json,pathlib,hashlib
+P=pathlib.Path
+entry,=json.loads(P('state.json').read_text())
+rows=list(map(json.loads,P(entry['sessionFile']).read_text().splitlines()))
+header,=[r for r in rows if r['type']=='session']
+prompt,=[r for r in rows if r.get('customType')=='kelpi-s02-prompt']
+assert sys.argv[2] in str(prompt['content'])
+identity=json.dumps([header,prompt],sort_keys=True)
+if sys.argv[1]=='before':
+    P('baseline').write_text(identity)
+assert P('baseline').read_text()==identity
+answers=[r for r in rows if r.get('message',{}).get('role')=='assistant']
+print(sys.argv[1],entry['terminal'],entry['pid'],entry['startTicks'],header['id'],prompt.get('id'),len(answers),'answers', 'hold',P('hold').exists(), 'SSH',P('connection').read_text(),flush=True)
+assert len(answers)==int(sys.argv[1] not in ('before','cut'))
+assert P('hold').exists()==(not answers)
+PY
+}
+ssh_guest 'cd ~/.w01-stale-send && test -s connection && cp connection original && touch hold'
+python3 review.py send "$control"
+ssh_guest 'cd ~/.w01-stale-send && timeout 25 bash -c "until test -s requests.jsonl; do sleep .1; done"'
+python3 review.py partial "$control"
+sample before
+ssh_guest 'cd ~/.w01-stale-send && cmp original connection'
+touch cut
+kill -USR1 "$relaypid"
+timeout 10 bash -c 'until test -e cut-ok; do sleep .1; done' || { ls -l cut*; ps -p "$relaypid" -o stat,comm; exit 1; }
+sample cut
+ssh_guest "rm ~/.w01-stale-send/hold && stale-send completed '$control'"
+sample finished
+touch resume
+ssh_guest 'cd ~/.w01-stale-send && timeout 45 bash -c "while cmp -s original connection; do sleep .1; done" && test -s connection'
+echo 'Automatic new authenticated Core connection'
+result=0
+python3 review.py recover "$control" || result=$?
+sleep 6
+app_log
+[[ $pid == "$("${device[@]}" shell pidof jp.ydog.kelpi)" ]]
+echo "Android same PID $pid"
+ssh_guest "stale-send completed '$control'"
+sample after
+
+relay.py: admission gate and cut acknowledgement
+async def relay(r, w):
+    while Path("cut").exists() and not Path("resume").exists():
+        await asyncio.sleep(.05)
+    gr, gw = await asyncio.open_connection("127.0.0.1", 22222)
+
+async def main():
+    async with await asyncio.start_server(relay, "127.0.0.1", 22223):
+        import signal
+        interrupt = asyncio.Event()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, interrupt.set)
+        Path("listening").touch()
+        await interrupt.wait()
+        print("Relay cut requested, live:", len(live), flush=True)
+        assert len(live) == 2
+        for pair in list(live):
+            for w in pair:
+                w.transport.abort()
+        print("Closed both Android transports; provisioning bypasses relay", flush=True)
+        Path("cut-ok").touch()
+        await asyncio.Event().wait()
+
+review.py: additional commands in main()
+    elif command in ('partial', 'recover'):
+        from ui import tap
+        selected = state['address'] + ' (selected)'
+        prefix = 'W01 reply ' + prompt
+        answer = prefix + ' FINAL'
+        tapped = False
+        end = time.monotonic() + 35
+        while time.monotonic() < end:
+            snapshot = [n for n in nodes() if n.get('package') == 'jp.ydog.kelpi']
+            visible = {x for x in ('Connected', selected, *PHASES, prefix, answer, 'Reconnect', 'Checking response…', 'Response completeness is unknown.') if find(snapshot, 'text', x)}
+            print(command, sorted(visible), flush=True)
+            if not {'Connected', selected} <= visible:
+                continue
+            if command == 'partial':
+                if {'Receiving…', prefix} <= visible and answer not in visible:
+                    return 0
+                continue
+            if outcome(visible, selected, answer) == 0:
+                print('Turn Reconnect used:', tapped)
+                return 0
+            button = find(snapshot, 'text', 'Reconnect', enabled=True)
+            if button and 'Response interrupted.' in visible and not tapped:
+                print('Tapping turn Reconnect', flush=True)
+                tap(button)
+                tapped = True
+        return 42

@@ -2,6 +2,8 @@
 
 One API 36 run passed with **automatic SSH reconnect followed by one explicit turn check**. Kelpi displayed the exact synthetic answer without another Send. It also displayed **Response completeness is unknown.**
 
+See also the [API 26 run and host assertions](interrupted-pi-turn-api26.md).
+
 ## Replay conditions
 
 At `e769e54`, reuse the [renderer-enabled ordinary debug APK from `5cb4094`](foreground-5cb4094.md). The app sources were unchanged. The lease verified SHA-256 `8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf` before installing it. Use the [W01 private emulator and guest](../w01/stale-send/README.md) with the [#123 relay and connection recorder](automatic-ssh-reconnect.md). This run used Android build `BE2A.250530.026.D1`, Core 0.1.23 and Pi 1.10.0.
