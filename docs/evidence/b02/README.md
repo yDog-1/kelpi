@@ -43,6 +43,22 @@ Start Pi with `PI_CODING_AGENT_DIR="$WORK"`, `--offline --no-extensions`, `-e /a
 
 For each phone turn, send a fresh exact marker such as `B02-<run>-network` once. Count it in **user message records** in the Pi journal before and after recovery. In the synthetic model log, count calls where it is the **latest user message**. Later requests can carry the marker in conversation history, so a raw text search over all model messages overcounts. Expect one journal entry and one model invocation for the accepted held turn. A second entry or invocation fails. These sources show no duplicate execution, not whether a duplicate submission was rejected before reaching Pi. If available, correlate a send and status-only recovery in connection diagnostics; mark wire-level no-replay unverified without request evidence. Do not tap **Send** to recover an uncertain response.
 
+### Check a bridge dispatch audit offline
+
+The optional [checker](check-bridge-audit.py) counts operations at one bridge point during one phone turn. It supplements the independent journal and model counts; those counts do not affect its result.
+
+For a disposable fixture, copy `host/pi/kelpi-bridge.ts` to private scratch space and use that copy for Pi. Adapt the [R01 scratch audit](../r01/lost-pi-ack-1e05ca9.sh) without its lost-ack injection. Add `appendFileSync` to the `node:fs` import. Immediately before `if (request.op === "identity")`, after canonical JSON parsing and version validation, append `request.op` and a newline for every `prompt-v4` and `status` operation. Use a private absolute path. Do not filter by request ID, token, outcome, or identity. Do not log prompt content, request objects, tokens, or identifiers.
+
+Use a fresh operation file for each turn. Capture from before Send through the full recovery observation, including every bridge instance that can receive requests. After capture ends, verify the hook placement, instance coverage, and successful writes. Only then pass `--attest-complete`. Omit the flag if any check is uncertain. The flag records the operator's attestation; the checker cannot prove coverage.
+
+```sh
+python3 docs/evidence/b02/check-bridge-audit.py "$WORK/request-ops" --attest-complete
+```
+
+The file must contain only the exact byte lines `prompt-v4\n` and `status\n`. Exit 0 means one prompt in an attested complete audit. Exit 1 means more than one prompt, even without attestation. Exit 2 means unverified: missing, malformed, unattested, or no prompt. The checker never prints file contents. Run its synthetic tests with `python3 -B -m unittest discover -s docs/evidence/b02 -p 'test_*.py'`.
+
+The hook includes prompts later rejected by the bridge, but cannot see requests rejected before this point, identify the sender or turn, or establish execution counts. A pass is not a global no-wire-replay claim or B02 hardware acceptance. Record journal and model counts, connection and Pi identity, Android observations, and matrix results separately. Preserve only a redacted summary.
+
 ## Run the matrix
 
 Use a fresh marker for each row. Reestablish the baseline between rows that end the connection. Record actual dwell and observation times; for negative checks, observe for at least two minutes and longer than the implementation's longest retry interval if known. Do not report indefinite survival or absence of retries.
