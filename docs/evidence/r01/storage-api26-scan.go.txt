@@ -1,0 +1,84 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func check(e error) {
+	if e != nil {
+		panic("read failure")
+	}
+}
+func main() {
+	p, e := os.ReadFile("/data/local/tmp/ref")
+	check(e)
+	block, _ := pem.Decode(p)
+	d := block.Bytes
+	b := []byte(base64.StdEncoding.EncodeToString(d))
+	m := [][]byte{p, d, b, []byte("-----BEGIN PRIVATE KEY-----"), []byte("-----END PRIVATE KEY-----")}
+	for _, l := range bytes.Split(p, []byte("\n")) {
+		if len(l) >= 32 {
+			m = append(m, l)
+		}
+	}
+	for i := 384; i+32 <= len(d); i += 32 {
+		m = append(m, d[i:i+32])
+	}
+	hits := func(data []byte) int {
+		n := 0
+		for _, s := range m {
+			if bytes.Contains(data, s) {
+				n++
+			}
+		}
+		return n
+	}
+	if len(os.Args) > 1 {
+		f, e := os.ReadFile(os.Args[1])
+		check(e)
+		if !bytes.Equal(p, f) {
+			panic("mismatch")
+		}
+		fmt.Println("markers, PEM base64 DER hits", len(m), hits(f), hits(b), hits(d))
+		return
+	}
+	t := tar.NewReader(os.Stdin)
+	n, h, pr, k := 0, 0, 0, 0
+	for {
+		a, e := t.Next()
+		if e == io.EOF {
+			break
+		}
+		check(e)
+		if a.Typeflag == tar.TypeDir {
+			continue
+		}
+		if a.Typeflag != tar.TypeReg {
+			panic("nonregular")
+		}
+		f, e := io.ReadAll(t)
+		check(e)
+		n++
+		h += hits(f)
+		if strings.Contains(a.Name, "host-profiles-v1/") {
+			pr++
+			if !strings.Contains(a.Name, "no_backup/host-profiles-v1/") {
+				panic("location")
+			}
+		}
+		if strings.Contains(a.Name, "saved-ssh-keys-v1/") {
+			k++
+		}
+	}
+	fmt.Println("files profiles separateKeys hits", n, pr, k, h)
+	if h != 0 {
+		os.Exit(2)
+	}
+}
