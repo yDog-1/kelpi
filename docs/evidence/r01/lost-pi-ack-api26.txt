@@ -1,0 +1,63 @@
+API 26 | replay d4fe92c | selected lease output in order, synthetic identifiers
+Renderer-enabled ordinary debug APK source 5cb4094; original and lease SHA-256 matched
+system-images;android-26;default;x86_64 revision 1
+system.img SHA-256 082079003418387d3c8523b6e88084bcec7cabf7568de4bba6f70ff72a195177
+UI lists are selected Kelpi labels. Audit lists are cumulative, not additional drops.
+Host columns after live: terminal PID startTicks session-id prompt-id assistant count hold flag.
+Final sampling began after a six-second wait following the recovered host sample.
+
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+Fixture ready: W01-Alpha / t2, Pi PID 906
+8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf  app-debug.apk
+OSR1.180418.004
+Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=jp.ydog.kelpi/.MainActivity }
+Status: ok
+Activity: jp.ydog.kelpi/.MainActivity
+ThisTime: 564
+TotalTime: 564
+WaitTime: 583
+Complete
+API 26 ABI x86_64
+Host fingerprint verified; generated kelpi.pub
+Connected and ready: W01-Alpha / t2
+Android PID 2857
+Waiting for stable Send bounds after keyboard dismissal: [42,1428][182,1498]
+Send: w01control1798172946044255725
+held ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Reconnect']
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+held audit [{'event': 'drop', 'kind': 'accepted', 'phase': 'accepted', 'marker': 'w01control1798172946044255725', 'pid': 906, 'session': 'fd1ef0a9-3878-4fd9-a7fe-40f919b874af', 'entry': 'dc7f3d46', 'bytes': 0}, {'event': 'closed', 'bytes': 0}]
+held connection unchanged live t2 906 1473 fd1ef0a9-3878-4fd9-a7fe-40f919b874af dc7f3d46 assistant 0 hold True
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+Pi assistant stop: W01 reply w01control1798172946044255725 terminal t2 pid 906 startTicks 1473
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+stopped audit [{'event': 'drop', 'kind': 'accepted', 'phase': 'accepted', 'marker': 'w01control1798172946044255725', 'pid': 906, 'session': 'fd1ef0a9-3878-4fd9-a7fe-40f919b874af', 'entry': 'dc7f3d46', 'bytes': 0}, {'event': 'closed', 'bytes': 0}]
+stopped connection unchanged live t2 906 1473 fd1ef0a9-3878-4fd9-a7fe-40f919b874af dc7f3d46 assistant 1 hold False
+stopped ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Reconnect']
+Tapped Reconnect once
+recovered ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Checking response…']
+recovered ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Checking response…']
+recovered ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Checking response…']
+recovered ['Connected', 't2 (selected)', 'Response finished', 'Response completeness is unknown.', 'W01 reply w01control1798172946044255725']
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+recovered audit [{'event': 'drop', 'kind': 'accepted', 'phase': 'accepted', 'marker': 'w01control1798172946044255725', 'pid': 906, 'session': 'fd1ef0a9-3878-4fd9-a7fe-40f919b874af', 'entry': 'dc7f3d46', 'bytes': 0}, {'event': 'closed', 'bytes': 0}, {'event': 'status'}, {'event': 'settled-send', 'session': 'fd1ef0a9-3878-4fd9-a7fe-40f919b874af'}]
+recovered connection unchanged live t2 906 1473 fd1ef0a9-3878-4fd9-a7fe-40f919b874af dc7f3d46 assistant 1 hold False
+final ['Connected', 't2 (selected)', 'Response finished', 'Response completeness is unknown.', 'W01 reply w01control1798172946044255725']
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+Pi assistant stop: W01 reply w01control1798172946044255725 terminal t2 pid 906 startTicks 1473
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+final audit [{'event': 'drop', 'kind': 'accepted', 'phase': 'accepted', 'marker': 'w01control1798172946044255725', 'pid': 906, 'session': 'fd1ef0a9-3878-4fd9-a7fe-40f919b874af', 'entry': 'dc7f3d46', 'bytes': 0}, {'event': 'closed', 'bytes': 0}, {'event': 'status'}, {'event': 'settled-send', 'session': 'fd1ef0a9-3878-4fd9-a7fe-40f919b874af'}]
+final connection unchanged live t2 906 1473 fd1ef0a9-3878-4fd9-a7fe-40f919b874af dc7f3d46 assistant 1 hold False
+Final Android PID 2857
+Success
+STOPPED
+app and fixture cleanup failures=0
+PRODUCT observation result 0
+OK: killing emulator, bye bye
+OK
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+Lease exit: 0
