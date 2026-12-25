@@ -1,0 +1,42 @@
+name: One-host monitoring proof
+
+on:
+  pull_request:
+    paths:
+      - 'docs/evidence/163/**'
+      - '.github/workflows/monitoring-proof.yml'
+      - 'gradlew'
+      - 'gradle/wrapper/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test the pinned JVM watcher against the framed fixture
+        shell: bash
+        run: |
+          proof="$GITHUB_WORKSPACE/docs/evidence/163/monitoring-proof"
+          source "$proof/sdk.properties"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          export GRADLE_USER_HOME="$scratch/gradle"
+          git init -q "$scratch/sdk"
+          git -C "$scratch/sdk" fetch --depth=1 https://github.com/yDog-1/herdr-kt.git "$SDK_REVISION"
+          bash "$proof/prepare-bundle.sh" "$scratch/sdk" "$scratch/bundle"
+          sha=$(sha256sum "$scratch/bundle/manifest.json" | cut -d ' ' -f 1)
+          ./gradlew -p "$proof" --no-daemon \
+            -PmonitoringBundle="$scratch/bundle" \
+            -PmonitoringManifestSha256="$sha" \
+            test
