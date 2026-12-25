@@ -2,6 +2,7 @@ import json
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,6 +25,12 @@ class Model(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         token, = matches
+        deadline = time.monotonic() + 60
+        while (root / 'hold').exists():
+            if time.monotonic() >= deadline:
+                self.send_error(504)
+                return
+            time.sleep(.1)
         try:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')

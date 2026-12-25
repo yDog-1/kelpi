@@ -3,7 +3,12 @@ set -Eeuo pipefail
 umask 077
 ulimit -c 0
 if [[ ${1:-} != inner ]]; then
-  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk' >&2; exit 2; }
+  scenario=stale
+  if [[ $# == 2 && ( $2 == hidden || $2 == review ) ]]; then
+    scenario=$2
+    set -- "$1"
+  fi
+  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [hidden|review]' >&2; exit 2; }
   : "${W01_NIXPKGS:?}" "${W01_CORE:?}" "${W01_HERDR:?}" "${W01_PI:?}" "${W01_PYTHON:?}" "${W01_XVFB:?}" "${W01_MESA:?}" "${ANDROID_HOME:?}" "${W01_EMULATOR:?}" "${W01_IMAGE:?}"
   [[ $W01_NIXPKGS == /nix/store/* && $W01_CORE == /nix/store/* && $W01_HERDR == /nix/store/* && $W01_PI == /nix/store/* && $W01_PYTHON == /nix/store/* && $W01_XVFB == /nix/store/* && $W01_MESA == /nix/store/* ]]
   [[ $("$W01_CORE/bin/hc" --version) == 'hc 0.1.23' ]]
@@ -30,6 +35,9 @@ if [[ ${1:-} != inner ]]; then
   trap remove_scratch EXIT
   cd "$scratch"
   cp "$src"/{replay.sh,guest.nix,ui.py,vm-quit.py} .
+  if [[ $scenario != stale ]]; then
+    cp "$src"/../../r01/reconnect/{scenario.sh,relay.py,review.py} .
+  fi
   mkdir fixture
   cp "$src/../../s04-view/fixture.py" fixture/s04.py
   cp "$src"/{fixture.py,model.py} fixture/
@@ -51,7 +59,7 @@ if [[ ${1:-} != inner ]]; then
   parent_tmp=$(stat -Lc '%d:%i' /tmp)
   timeout -k 20 650 env -i PATH="$PATH" HOME="$PWD" parent_user="$parent_user" parent_net="$parent_net" \
     parent_pid="$parent_pid" parent_mnt="$parent_mnt" parent_proc="$parent_proc" parent_tmp="$parent_tmp" \
-    SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" \
+    scenario="$scenario" SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" \
     unshare -Urmnpf --propagation private --kill-child --mount-proc bash "$PWD/replay.sh" inner
   exit
 fi
@@ -100,8 +108,10 @@ stop_job() {
 cleanup() {
   local rc=$? bad=${app_cleanup_failed:-0} p listeners
   trap - EXIT ERR TERM INT
+  if [[ -z ${product:-} ]] && declare -F app_log >/dev/null; then app_log || :; fi
   printf 'PRODUCT %s\n' "${product:-NOT VERIFIED}"
   if [[ -n ${routed:-} ]]; then timeout 8 "${device[@]}" reverse --remove tcp:22222 || bad=1; fi
+  if [[ -n ${relaypid:-} ]]; then stop_job "$relaypid" || bad=1; fi
   if [[ -n ${emupid:-} ]]; then
     if [[ -n ${ready:-} ]]; then timeout 8 "${device[@]}" emu kill || bad=1; fi
     stop_job "$emupid" 25 || bad=1
@@ -177,10 +187,11 @@ qmp=/tmp/w01-qmp.sock
 ./vm/bin/run-w01-disposable-vm -qmp "unix:$qmp,server=on,wait=off" > serial.raw 2>&1 </dev/null & vm=$!
 for ((i=0;i<200;i++)); do
   kill -0 "$vm"; kill -0 "$emupid"
-  if grep -m1 -o 'W01_HOST_KEY ssh-rsa [A-Za-z0-9+/=]*' serial.raw | cut -d' ' -f2- > server.pub; then break; fi
+  if grep -m1 -o 'W01_HOST_KEY ssh-rsa [A-Za-z0-9+/=]*' serial.raw | cut -d' ' -f2- > server.pub &&
+     ssh-keygen -lf server.pub >/dev/null 2>&1; then break; fi
   sleep 1
 done
-test -s server.pub
+ssh-keygen -lf server.pub >/dev/null
 qemu_verified=0
 for p in /proc/[0-9]*; do
   comm=''; read -r comm < "$p/comm" 2>/dev/null || continue
@@ -231,10 +242,18 @@ emu_network_id=$(readlink "/proc/$emupid/ns/net")
 [[ $adb_network_id == "$network_id" && $emu_network_id == "$network_id" ]]
 reverses=$("${device[@]}" reverse --list)
 [[ -z $reverses ]]
-"${device[@]}" reverse --no-rebind tcp:22222 tcp:22222
+handler=android
+port=22222
+if [[ $scenario != stale ]]; then
+  handler=reconnect
+  port=22223
+  python3 relay.py & relaypid=$!
+  timeout 5 bash -c 'until test -e listening; do sleep .1; done'
+fi
+"${device[@]}" reverse --no-rebind tcp:22222 "tcp:$port"
 routed=1
 reverses=$("${device[@]}" reverse --list)
-[[ $reverses == *' tcp:22222 tcp:22222' && $reverses != *$'\n'* ]]
+[[ $reverses == *" tcp:22222 tcp:$port" && $reverses != *$'\n'* ]]
 packages=$("${device[@]}" shell pm list packages -u --user 0 jp.ydog.kelpi | tr -d '\r')
 [[ -z $packages ]]
 apk_size=$(stat -c %s app-debug.apk)
@@ -244,9 +263,13 @@ apk_size=$(stat -c %s app-debug.apk)
 "${device[@]}" shell am start -W -n jp.ydog.kelpi/.MainActivity
 python3 ui.py start
 fingerprint=$(ssh-keygen -lf kelpi.pub | cut -d' ' -f2)
-printf 'command="stale-send android" %s\n' "$(<kelpi.pub)" | ssh_guest 'umask 077; mkdir -p ~/.ssh; cat > ~/.ssh/authorized_keys'
+printf 'command="stale-send %s" %s\n' "$handler" "$(<kelpi.pub)" | ssh_guest 'umask 077; mkdir -p ~/.ssh; cat > ~/.ssh/authorized_keys'
 python3 ui.py connect "$address" "$space"
 control=w01control$(date +%s%N)
+if [[ $scenario != stale ]]; then
+  source ./scenario.sh
+  exit "$result"
+fi
 stale=w01stale$(date +%s%N)
 if ! python3 ui.py positive "$control"; then
   ssh_guest "date -Ins; hc ls --json; hc get '$address' --json; ps -eo pid,ppid,pgid,sid,stat,comm" || :
