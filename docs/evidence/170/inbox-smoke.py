@@ -25,6 +25,8 @@ HEADINGS = ["Needs you", "Done", "Working", "Idle", "Unknown"]
 
 
 def replay(adb, port, serial, avd):
+    if not __debug__:
+        raise SystemExit("Inbox replay requires assertions. Remove -O and unset PYTHONOPTIMIZE.")
     base = [adb, "-H", "127.0.0.1", "-P", str(port), "-s", serial]
     dump = f"/data/local/tmp/kelpi-inbox-{uuid4().hex}.xml"
 
@@ -84,7 +86,8 @@ def replay(adb, port, serial, avd):
     def write_draft(text):
         tap(**{"class": EDITOR})
         run("shell", "input", "text", text)
-        assert find(tree(), **{"class": EDITOR, "text": text}) is not None
+        nodes = tree()
+        assert find(nodes, **{"class": EDITOR, "text": text}) is not None
         windows = run("shell", "dumpsys", "window", "displays")
         if re.search(r"^\s*InsetsSource .* type=ime .* visible=true\b", windows, re.M):
             run("shell", "input", "keyevent", "KEYCODE_BACK")
@@ -95,7 +98,8 @@ def replay(adb, port, serial, avd):
     assert run("emu", "avd", "name").splitlines()[0] == avd, "Wrong AVD"
     assert run("shell", "getprop", "ro.kernel.qemu").strip() == "1", "Not an emulator"
     assert not installed(), "Refusing to replace an installed fixture"
-    assert run("install", str(APK)).strip().endswith("Success")
+    install_result = run("install", str(APK))
+    assert install_result.strip().endswith("Success"), install_result
     try:
         launcher = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"]
         activities = run("shell", "cmd", "package", "query-activities", "--components", *launcher, "-p", PACKAGE)
@@ -122,9 +126,12 @@ def replay(adb, port, serial, avd):
         open_agent("Birch", "debug:other", "birchdraft")
         print("PASS: priority groups, stale and absent status, omission, chat identity, isolated drafts")
     finally:
-        run("shell", "rm", "-f", dump)
-        assert run("uninstall", PACKAGE).strip() == "Success"
-        assert not installed(), "Fixture remained installed"
+        try:
+            run("shell", "rm", "-f", dump)
+        finally:
+            uninstall_result = run("uninstall", PACKAGE)
+            assert uninstall_result.strip() == "Success", uninstall_result
+            assert not installed(), "Fixture remained installed"
 
 
 if __name__ == "__main__":
