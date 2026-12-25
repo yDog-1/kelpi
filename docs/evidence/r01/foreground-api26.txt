@@ -1,0 +1,50 @@
+API 26 foreground | sanitized operator log (selected samples, not raw captures)
+Replay sources 6b6d1b4; ordinary renderer-enabled debug APK source 5cb409498b30ef511a7f9c7e784caa4b6e3acf43
+app-debug.apk SHA-256 8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf
+Original and lease copy matched. SDK system-images;android-26;default;x86_64 rev 1
+system.img SHA-256 082079003418387d3c8523b6e88084bcec7cabf7568de4bba6f70ff72a195177
+Emulator 37.3.9-16863232; Android 8.0.0 OSR1.180418.004/4931640 x86_64 SDK 26
+Private user/net/PID/mount namespaces, procfs and /tmp; lo only, no v4/v6 routes.
+Owned ADB listener 127.0.0.1:20738; empty then only emulator-5690 (w01private).
+Fresh NixOS VM, Core 0.1.23, Herdr App 0.1.21, Pi 1.10.0. Direct reverse 22222.
+Install Success; MAIN/LAUNCHER Status: ok; Activity: jp.ydog.kelpi/.MainActivity
+UI: SSH setup | Host | Port 22 | Username | SSH host public key | Generate key
+
+Wrong RSA pin SHA256:Y6anSs07xSI/VIR/sqo3tvSzGmPsmgTHEJOgxIDYZLs
+Generated and authorized disposable key A. UI: SSH host key changed. Connection blocked.
+Guest port 52963: com.jcraft.jsch.JSchChangedHostKeyException [preauth]
+Guest port 52963: Disconnected [preauth]
+Force-stop and launch: Disconnected, same wrong fingerprint. Removed profile.
+Real serial-console RSA pin SHA256:tqazVzd+3fLN7Him3d4EpenHx9rAMidB4QwIeQw32/0
+Generated and authorized key B SHA256:L19OFFRu3XTxhNS2LRoweC/33DiVLcgn3AOhbcc15Wk
+UI Connected; guest Accepted publickey RSA B (sample peer port 40115).
+Force-stop and launch: Disconnected, correct pin. Connect -> Connected, All terminals t1 t2.
+Guest Accepted publickey RSA B (new sample peer port 58083).
+
+t2 Pi PID 905, start ticks 1456; guest hc attach t2 PID 1093.
+Session header SHA-256 (including newline) before restart and after final disconnect:
+0b17fb87df6758e2be6ed3b12dedc715231803966fbf292a75f8343fd7b7a700
+Chat: t2 (selected) | Response finished | W01 reply w01control26041
+UI also said: Response completeness is unknown.
+Attached client and t2 renderer: W01 reply w01control26041
+t3 sh: Cannot reach the Pi chat extension. | Open terminal | no Message or Send
+Rendered t3 after guest hc send:
+sh-5.3$ echo api26marker744
+api26marker744
+sh-5.3$
+
+Established local client ports to 22222 (ss), sampled before -> after each Disconnect:
+1: adb 54457 + ssh 58534 -> ssh 58534 only; UI Disconnected.
+Connect, reselect t2: Ready to send.
+2: adb 49709 + ssh 58534 -> ssh 58534 only; UI Disconnected.
+Before #1, >=6 s after reselection and before #2, each W01 verify returned:
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+
+After #2: same SSH 58534, hc attach PID 1093, typed w01control26042.
+Attached output: W01 reply w01control26042
+Core t2 live, PID 905, start ticks 1456, same header. Final model requests: 2.
+One session header; kelpi-s02-prompt 26041 -> assistant stop with matching reply;
+ordinary user 26042 -> assistant stop with matching reply (token suffixes).
+Detach exit 0; t3 finished; uninstall Success; fixture STOPPED.
+Reverse removal and emulator/VM/ADB teardown succeeded. No remaining namespace
+processes or TCP listeners. Owned scratch removed. Lease exit 0.
