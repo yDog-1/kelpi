@@ -45,7 +45,40 @@ window.addEventListener('load', async () => {
     panels()[0].querySelector('[data-select="cedar"]').click();
     panels()[0].querySelector('[data-select="atlas"]').click();
     expect(values(), ['\\nhello!', '\\nhello!', '\\nhello!'], 'edited draft round trip');
-    await fetch('/result', { method: 'POST', body: 'PASS: Atlas textarea.value is "\\\\nhello" in all three layouts; sync and selection focus verified' });
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'width:320px;height:900px;border:0';
+    frame.src = '/viewport';
+    document.body.append(frame);
+    await new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; });
+    const win = frame.contentWindow;
+    const doc = frame.contentDocument;
+    expect(win.innerWidth, 320, 'CSS viewport width');
+    const strip = doc.querySelector('#preview');
+    const bounds = element => { const r = element.getBoundingClientRect(); return [r.left, r.right]; };
+    const within = (child, parent, label) => {
+      const inner = child.getBoundingClientRect(), outer = parent.getBoundingClientRect();
+      if (inner.left < outer.left - 1 || inner.right > outer.right + 1 || inner.top < outer.top - 1 || inner.bottom > outer.bottom + 1)
+        throw new Error(label + ': ' + JSON.stringify(inner.toJSON()) + ' outside ' + JSON.stringify(outer.toJSON()));
+    };
+    const measurements = [];
+    for (let index = 0; index < 3; index++) {
+      let panel = doc.querySelectorAll('.panel')[index];
+      strip.scrollLeft = panel.offsetLeft - strip.offsetLeft - parseFloat(win.getComputedStyle(strip).paddingLeft);
+      await new Promise(resolve => win.requestAnimationFrame(resolve));
+      const [left, right] = bounds(panel), [stripLeft, stripRight] = bounds(strip);
+      const padding = parseFloat(win.getComputedStyle(strip).paddingLeft);
+      if (Math.abs(left - stripLeft - padding) > 1 || Math.abs(right - stripRight + padding) > 1)
+        throw new Error('panel ' + index + ' does not fill the visible strip: ' + [left, right] + '; strip=' + bounds(strip) + '; columns=' + win.getComputedStyle(strip).gridTemplateColumns + '; client/scroll=' + [strip.clientWidth, strip.scrollWidth]);
+      panel.querySelector('[data-select="fjord"]').click();
+      panel = doc.querySelectorAll('.panel')[index];
+      for (const row of panel.querySelectorAll('.agent, .detail-heading')) {
+        for (const badge of row.querySelectorAll('.badge, .stale')) within(badge, row, 'panel ' + index + ' badge');
+      }
+      const stale = panel.querySelector('[data-select="fjord"]');
+      expect(stale.querySelectorAll('.badge, .stale').length, 2, 'stale row badges');
+      measurements.push({ panel: index + 1, scrollLeft: strip.scrollLeft, panelBounds: bounds(panel), rowBounds: bounds(stale), badgeBounds: [...stale.querySelectorAll('.badge, .stale')].map(bounds) });
+    }
+    await fetch('/result', { method: 'POST', body: 'PASS: Atlas textarea.value is "\\\\nhello" in all three layouts; sync and selection focus verified; 320px: ' + JSON.stringify({ innerWidth: win.innerWidth, stripClientWidth: strip.clientWidth, stripScrollWidth: strip.scrollWidth, measurements }) });
   } catch (error) {
     await fetch('/result', { method: 'POST', body: 'FAIL: ' + error.message });
   }
@@ -65,11 +98,11 @@ const server = createServer((request, response) => {
     });
     return;
   }
-  const files = { '/': 'index.html', '/preview.js': 'preview.js', '/style.css': 'style.css' };
+  const files = { '/': 'index.html', '/viewport': 'index.html', '/preview.js': 'preview.js', '/style.css': 'style.css' };
   const file = files[request.url];
   if (!file) { response.writeHead(404).end(); return; }
   let body = readFileSync(path.join(__dirname, file), 'utf8');
-  if (file === 'index.html') body = body.replace('</body>', `<script>${browserCheck}</script></body>`);
+  if (request.url === '/') body = body.replace('</body>', `<script>${browserCheck}</script></body>`);
   response.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
   response.end(body);
 });

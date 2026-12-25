@@ -33,5 +33,5 @@ textarea { display: block; width: 100%; resize: vertical; margin: .3rem 0; paddi
 footer { color: #52676e; }
 @media (max-width: 1000px) {
   .intro, footer { padding: 1rem; }
-  #preview { grid-template-columns: repeat(3, minmax(0, calc(100vw - 2rem))); overflow-x: auto; padding: 0 1rem; }
+  #preview { grid-template-columns: repeat(3, calc(100vw - 2rem)); overflow-x: auto; padding: 0 1rem; }
 }
