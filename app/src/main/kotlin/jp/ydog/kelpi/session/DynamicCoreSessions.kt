@@ -614,8 +614,7 @@ internal class DynamicCoreSessions private constructor(
             }
             val binding =
                 stateLock.withLock {
-                    val scopeChanged = spaceId != null && layoutRevision != watchedLayoutRevision
-                    if (watchesInventory && (session.terminal !in watchedTargets || scopeChanged)) return@withLock null
+                    if (!catalogAllowsSend(session.terminal, spaceId, layoutRevision)) return@withLock null
                     selectedBinding.also { binding ->
                         clients[session.key] = binding.client
                         runs.value = runs.value - session.key
@@ -632,7 +631,10 @@ internal class DynamicCoreSessions private constructor(
                             }
                     }
                 } ?: return@withLock SendOutcome.Stale
-            val result = binding.client.send(session, request, text)
+            val result =
+                binding.client.sendIf(session, request, text) {
+                    stateLock.withLock { catalogAllowsSend(session.terminal, spaceId, layoutRevision) }
+                }
             stateLock.withLock {
                 if (clients[session.key] === binding.client) {
                     runs.value = runs.value - session.key + binding.client.runs.value
@@ -644,6 +646,12 @@ internal class DynamicCoreSessions private constructor(
             }
             result
         }
+
+    private fun catalogAllowsSend(
+        terminal: TerminalTarget,
+        spaceId: String?,
+        layoutRevision: Long,
+    ): Boolean = !watchesInventory || (terminal in watchedTargets && (spaceId == null || layoutRevision == watchedLayoutRevision))
 
     override suspend fun reconnect(session: LiveSession) =
         targetLock(session.terminal).withLock {

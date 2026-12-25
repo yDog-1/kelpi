@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
@@ -435,6 +436,36 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
+    fun scheduledStatusRefreshUpdatesWorkingWithoutCatalogChanges() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val layout = LayoutState(current = true)
+            val catalog = flowOf(currentInventory("t1").copy(layout = layout))
+            withSessions(core, setOf(42), inventory = catalog, timeoutMillis = 20_000) { client ->
+                val pi = checkNotNull(resolved(client).single().chat)
+                val chat = chatController(client)
+                chat.select(pi.terminal.id)
+                val initial = chat.state.first { it.option?.chat == pi }
+                assertFalse(checkNotNull(initial.option).coreWorking)
+                assertEquals(Phase.Idle, initial.phase)
+                assertEquals(layout, client.layout.value)
+
+                core.records = listOf(recordWithStatus("t1", 42, "working", "pi"))
+                val working = chat.state.first { it.option?.coreWorking == true }
+                assertEquals(pi, working.option?.chat)
+                assertEquals(InventoryFreshness.CURRENT, working.inventoryFreshness)
+                assertEquals(Phase.Idle, working.phase)
+
+                core.records = listOf(record("t1", 42))
+                val cleared = chat.state.first { it.option?.coreWorking == false }
+                assertEquals(pi, cleared.option?.chat)
+                assertEquals(InventoryFreshness.CURRENT, cleared.inventoryFreshness)
+                assertEquals(Phase.Idle, cleared.phase)
+                assertEquals(layout, client.layout.value)
+            }
+        }
+
+    @Test
     fun coreWorkingClearsWhenPiReportsFailure() =
         runBlocking {
             val core = DiscoveryCore(listOf(recordWithStatus("t1", 42, "working", "pi")))
@@ -562,6 +593,44 @@ class DynamicCoreSessionsTest {
                     promptWrites(writes),
                 )
                 assertTrue(client.sessions.value.isEmpty())
+            }
+        }
+
+    @Test
+    fun removedWatchRowCannotDispatchFromASocketThatWasStillOpening() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                    {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            val socketOpening = CompletableDeferred<Unit>()
+            val openSocket = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                openDelay = {
+                    if (core.documentHeld.isCompleted) {
+                        socketOpening.complete(Unit)
+                        openSocket.await()
+                    }
+                },
+                inventory = catalog,
+            ) { client ->
+                val pi = checkNotNull(resolved(client).single().chat)
+                core.documentHangs = true
+                val pending = async { client.sendInSpace("s1", pi, RequestId("removed"), "do not send") }
+                withTimeout(2_000) { core.documentHeld.await() }
+                core.releaseDocument()
+                withTimeout(2_000) { socketOpening.await() }
+
+                catalog.value = currentInventory()
+                client.sessions.first { it.isEmpty() }
+                openSocket.complete(Unit)
+                assertEquals(SendOutcome.Stale, withTimeout(2_000) { pending.await() })
+                assertEquals(emptyList<String>(), promptWrites(writes))
             }
         }
 
@@ -1468,11 +1537,12 @@ class DynamicCoreSessionsTest {
         identityLeaf: (Int) -> String = { "leaf" },
         openDelay: suspend (Int) -> Unit = {},
         inventory: Flow<CoreInventory>? = null,
+        timeoutMillis: Long = 12_000,
         test: suspend CoroutineScope.(SessionClient) -> Unit,
     ) {
         val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
         try {
-            withTimeout(12_000) {
+            withTimeout(timeoutMillis) {
                 CoreConnection(
                     openCore = { core },
                     openSocket = { pid ->
@@ -1548,7 +1618,7 @@ class DynamicCoreSessionsTest {
 }
 
 private class DiscoveryCore(
-    var records: List<String>,
+    @Volatile var records: List<String>,
 ) : ByteStreamTransport {
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
