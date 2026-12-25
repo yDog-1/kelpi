@@ -53,8 +53,8 @@ Generate a different unencrypted 2048-bit RSA PKCS#8 PEM with `openssl genpkey -
 ```sh
 CGO_ENABLED=0 go build -o scan scan.go
 a push scan /data/local/tmp/scan
-a push key.pem /data/local/tmp/ref
-a shell chmod 600 /data/local/tmp/ref
+a shell -T 'umask 077; set -C; cat > /data/local/tmp/ref' < key.pem
+a shell ls -l /data/local/tmp/ref  # require shell owner and -rw-------
 a shell "run-as $p sh -c 'test ! -r /data/local/tmp/ref'"
 a push key.pem /sdcard/Download/yHyS1k.pem
 a shell /data/local/tmp/scan /sdcard/Download/yHyS1k.pem
@@ -64,7 +64,7 @@ scan() {
 }
 ```
 
-Require a shell-owned reference unreadable to the app. Use the shell builtin for the readability check: bare `run-as ... test` failed to execute in the authenticated lease. Require positive PEM, base64 and DER hits before relying on scans. The filter compares full PEM, DER, unwrapped base64, PEM delimiters, body lines of at least 32 bytes and successive 32-byte DER blocks from offset 384. It does not independently cover every possible prefix or alignment. Check pipe success, matching file totals and zero hits at each snapshot. The separate key count refers to files under `saved-ssh-keys-v1`, not Android Keystore entries. Raw app files stay on Android.
+Require a shell-owned reference at mode 0600 and unreadable to the app. Use the shell builtin for the readability check: bare `run-as ... test` failed to execute in the authenticated lease. The original run used `adb push` followed by `chmod 600` and verified only the final permissions. That check does not establish whether the reference was private between those steps or whether Kelpi ever accessed it. The revised rerun procedure creates it with restricted permissions from the start. Require positive PEM, base64 and DER hits before relying on scans. The filter compares full PEM, DER, unwrapped base64, PEM delimiters, body lines of at least 32 bytes and successive 32-byte DER blocks from offset 384. It does not independently cover every possible prefix or alignment. Check pipe success, matching file totals and zero hits at each snapshot. The separate key count refers to files under `saved-ssh-keys-v1`, not Android Keystore entries. Raw app files stay on Android.
 
 Choose **Import private key → Show roots → Downloads**. Require exactly one enabled visible row with the staged filename. Tap once. Compare the key under **Install this public key on the host** with the derived public key. Remove the Downloads file, verify absence and scan before saving. Only on the SSH guest, authorize that public key without options and check for zero prior RSA accepts.
 

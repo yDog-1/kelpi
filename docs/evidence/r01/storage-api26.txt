@@ -17,7 +17,8 @@ MAIN/LAUNCHER Status: ok, Activity: jp.ydog.kelpi/.MainActivity.
 Both imports: SSH setup; w01@127.0.0.1:22222; displayed pin matched before confirmation.
 Show roots > Downloads: one enabled yHyS1k.pem, tapped once. Install this public key
 on the host: matched derived RSA public key. Removed Downloads input before save.
-Shell reference mode 0600, unreadable to run-as. Per key: 56 markers;
+After adb push and chmod: shell reference mode 0600, unreadable to run-as.
+Permissions during the copy were not verified. Per key: 56 markers;
 positive hits staged PEM 28, unwrapped base64 26, DER 27.
 Scan columns: find count / tar regular files / profiles / separate key files / marker hits
 
