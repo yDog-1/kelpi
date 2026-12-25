@@ -20,20 +20,22 @@ scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-lic
 
 The bootstrap is offline by default. On a cold Gradle cache, add `--allow-gradle-downloads` to allow the upstream wrapper and Gradle to fetch dependency files. The script builds in an isolated clone, checks the patch hash and both resulting Git trees, verifies the original ConnectBot Apache and libvterm MIT license hashes, and publishes the AAR and notices to `.terminal-renderer/`. Gradle checks the AAR hash and the notices before configuring the `terminal` variant. If publication is invalid or obsolete, move the directory aside and re-run the script. Do not commit the AAR or APK.
 
-## Opt in to production packaging
+<a name="opt-in-to-production-packaging"></a>
 
-The normal debug and release builds do not include the renderer by default. To prepare a separate release publication, run the bootstrap command above with `--release`. It builds the upstream `lib:assembleRelease` variant into `.terminal-renderer-release/`, leaving the fixture publication in `.terminal-renderer/` untouched. Its receipt records the upstream commit, patched tree, variant, and resulting AAR SHA-256. Native debug metadata can differ between builds even when the source and toolchain pins match. Keep the receipt for the exact AAR you package. The original license files and modification notice are checked against the same pins as the fixture publication.
+## Prepare the production renderer
 
-Build with `-PkelpiProductionTerminal=true` to add the terminal pane, the renderer release AAR, and their notices to the ordinary debug and release variants. The ordinary launcher then offers terminal access after connecting to a saved SSH host. The flag does not add a launcher. The S04 verifier and S05/S06 development activities remain confined to their own variants. Follow the current [relay-free Core](../r01/relay-free-core.md) and [Pi chat](../r01/relay-free-pi.md) verification recipes to check the ordinary launcher, terminal, and chat.
+Ordinary debug and release builds require the production renderer publication. To prepare it, run the bootstrap command above with `--release` (this selects the renderer AAR variant; it does not sign the APK). It builds the upstream `lib:assembleRelease` variant into `.terminal-renderer-release/`, leaving the fixture publication in `.terminal-renderer/` untouched. Its receipt records the upstream commit, patched tree, variant, and resulting AAR SHA-256. Native debug metadata can differ between builds even when the source and toolchain pins match. Keep the receipt for the exact AAR you package. The original license files and modification notice are checked against the same pins as the fixture publication.
 
-The production option uses `app/gradle-production-terminal.lockfile` with strict dependency locking. Ordinary builds still use `app/gradle.lockfile`. When changing shared app dependencies, update both lockfiles and build both modes. To update the production lock, run:
+Build ordinary APKs with `./gradlew :app:assembleDebug` or `./gradlew :app:assembleRelease`. Both include the terminal pane, release AAR, and notices; missing or invalid renderer prerequisites fail the build without a renderer-free fallback. The ordinary launcher offers terminal access after connecting to a saved SSH host. The S04 verifier and S05/S06 development activities remain confined to their own variants. Follow the current [relay-free Core](../r01/relay-free-core.md) and [Pi chat](../r01/relay-free-pi.md) verification recipes to check the ordinary launcher, terminal, and chat.
+
+The product renderer configurations use `app/gradle-production-terminal.lockfile` with strict dependency locking. When changing shared app dependencies, review and update the affected lockfiles. To update the production lock, run:
 
 ```sh
-./gradlew -PkelpiProductionTerminal=true :app:dependencies :app:assembleDebug \
+./gradlew :app:dependencies :app:assembleDebug \
   :app:assembleRelease :app:testDebugUnitTest --write-locks
 ```
 
-To update the development renderer configurations in the production lockfile, bootstrap the development renderer AAR. Add the flags and tasks for the configurations you need to the same Gradle command:
+To update development renderer configurations, bootstrap the development renderer AAR and run the relevant flags and tasks in a separate Gradle invocation, without ordinary APK tasks:
 
 | Flag | Tasks |
 | --- | --- |
@@ -41,7 +43,7 @@ To update the development renderer configurations in the production lockfile, bo
 | `-PkelpiS05=true` | `:app:assembleS05` |
 | `-PkelpiS06=true` | `:app:assembleS06` |
 
-Build the separate [D01/S03 fixture APK](../d01/README.md) in another Gradle invocation. Gradle rejects `-PkelpiFixture=true` with any of these renderer flags or `-PkelpiProductionTerminal=true`. Run `:app:lintRelease` with the production renderer enabled before release.
+Build the separate [D01/S03 fixture APK](../d01/README.md) in another Gradle invocation. The fixture, JVM-only, and development variant invocations do not produce ordinary APKs. Run `:app:lintRelease` before release.
 
 ## Build and replay the app
 

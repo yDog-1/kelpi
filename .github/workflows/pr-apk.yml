@@ -13,16 +13,22 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Build pinned release renderer
+        run: bash scripts/prepare-ci-renderer.sh
       - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-      - run: ./gradlew :app:assembleDebug
+      - name: Build and check debug APK
+        run: |
+          set -euo pipefail
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          python3 -B docs/evidence/r01/check-apk.py --aapt2 "$ANDROID_HOME/build-tools/36.0.0/aapt2" --product-renderer .terminal-renderer-release app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: kelpi-pr-${{ github.event.pull_request.number }}-debug
@@ -44,12 +50,12 @@ jobs:
           java-version: '17'
       - name: Run debug JVM unit tests
         id: tests
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew -PkelpiJvmOnly=true :app:testJvmUnitTest
       - name: Upload unit test report
         if: ${{ failure() && steps.tests.outcome == 'failure' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: kelpi-pr-${{ github.event.pull_request.number }}-debug-unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: app/build/reports/tests/testJvmUnitTest/
           retention-days: 14
           if-no-files-found: warn

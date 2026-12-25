@@ -21,7 +21,7 @@ Supply these local inputs. If any are missing, obtain the pinned Nixpkgs source,
 
 For the exact replay, obtain a copy of the original local APK from the test operator and compare its `sha256sum` output to the default above. In this run it was supplied at `/tmp/kelpi-roadmap-sync.1Vz6M0/app/build/outputs/apk/debug/app-debug.apk`. That is a local path, not a download location. The supplying checkout was clean at `09fe418`, whose diff from `9310cd2` changes only documentation. The digest identifies the supplied bytes. It does not prove a source-to-binary match. This was not a rebuild or a release APK.
 
-To test a fresh local build instead, use a clean checkout of `9310cd2` and build the ordinary debug variant:
+To test a fresh local build instead, use a clean checkout of `9310cd2` and build the ordinary debug variant. These flags apply to that historical checkout; current builds require the [production renderer publication](../../s04-view/README.md#opt-in-to-production-packaging) and do not allow `-PkelpiProductionTerminal=false` for the ordinary debug variant:
 
 ```sh
 ./gradlew -PkelpiFixture=false -PkelpiTerminal=false -PkelpiS05=false \

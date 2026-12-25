@@ -11,7 +11,7 @@ Download signed prerelease APKs from [GitHub Releases](https://github.com/yDog-1
 
 ### Test a pull request
 
-The **PR debug APK** workflow builds an ordinary debug APK from the merge candidate when a pull request is opened, reopened, or updated with new commits. The build excludes the optional terminal renderer and test fixture. It does not use the production signing key.
+The **PR debug APK** workflow builds an ordinary debug APK from the merge candidate when a pull request is opened, reopened, or updated with new commits. The build includes the pinned production terminal renderer and excludes the test fixture. It uses no release signing material.
 
 Install previews only from pull requests you trust. Use a disposable emulator or test device with no data you need to keep. Hosted runners can use different debug keys across runs. Preview APKs share Kelpi's app ID and cannot update an installation signed with a different key, including another preview.
 
@@ -21,7 +21,7 @@ Install previews only from pull requests you trust. Use a disposable emulator or
 
 If the run is missing, check for merge conflicts. For a pull request from a fork, a maintainer may need to approve the run.
 
-For an optional local source build, follow the [development setup](AGENTS.md#set-up-and-run). The standard debug build does not include the terminal renderer.
+For an optional local source build, follow the [development setup](AGENTS.md#set-up-and-run). Ordinary debug and release builds require a separately bootstrapped production renderer publication.
 
 ## Overview
 
@@ -34,7 +34,7 @@ herdr-core over SSH using herdr-kt.
 
 ## Product priorities
 
-The one-host baseline connects to Core over SSH with `hc connect`. Structured Pi chat uses a host extension and SSH Unix socket forwarding. Use a build with the optional terminal renderer to open existing Core terminals. See the [host setup guide](host/README.md).
+The one-host baseline connects to Core over SSH with `hc connect`. Structured Pi chat uses a host extension and SSH Unix socket forwarding. The ordinary app can open existing Core terminals. See the [host setup guide](host/README.md).
 
 Kelpi can browse existing Herdr App Spaces and switch between live Pi chats while another agent is responding. Creating Spaces, starting agents in Spaces, and push notifications are not available. The [next milestone](docs/roadmap.md#4-parallel-implementation-in-herdr-app-spaces) aims to coordinate two agents in shared Spaces and return to the right agent from a push notification. See the [compatibility notes](docs/compatibility.md#kelpi-030) for tested configurations.
 

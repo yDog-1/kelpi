@@ -1,6 +1,6 @@
 # Set up a Kelpi host
 
-Kelpi connects to Core with `hc connect` over SSH. Structured Pi chat uses a Pi extension and SSH Unix socket forwarding, not the relay. A build with the [optional terminal renderer](../docs/evidence/s04-view/README.md#opt-in-to-production-packaging) can also open Core terminals.
+Kelpi connects to Core with `hc connect` over SSH. Structured Pi chat uses a Pi extension and SSH Unix socket forwarding, not the relay. The ordinary app includes the [production terminal renderer](../docs/evidence/s04-view/README.md#opt-in-to-production-packaging) to open Core terminals.
 
 ## Prepare SSH and Core
 
@@ -17,7 +17,7 @@ Do not remove restrictions from an existing key or change an existing forced-com
 
 1. Copy the [Kelpi Pi extension](pi/kelpi-bridge.ts) from the same revision as your app into the `extensions/` directory under your Pi agent directory. Restart Pi to load it.
 2. Start Pi under the SSH account in a Core terminal on the same Linux machine as Core. Pi can be the terminal's process or its foreground process-group leader. Keep Pi running in the foreground when Kelpi connects.
-3. Connect Kelpi to the host and select the live Pi terminal. If structured chat is unavailable, use the terminal instead in a renderer-enabled build.
+3. Connect Kelpi to the host and select the live Pi terminal. If structured chat is unavailable, use the terminal instead.
 
 The extension creates `.kelpi-pi/<pid>.sock` under the home directory in the SSH account's system user record. The full socket path must fit within 107 bytes, including the PID and directory separators. It does not use `$HOME` or `XDG_RUNTIME_DIR`. Kelpi verifies the path through pinned SSH before opening the socket. The home directory must belong to the account. Each parent directory must belong to the account or root and must not be writable by other users. Symlinks are not supported. The account must own the `.kelpi-pi` directory and socket, with modes `0700` and `0600` respectively. If verification fails, Core stays available without chat.
 

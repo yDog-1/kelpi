@@ -53,7 +53,7 @@
                 gradle = {
                   enable = enableGradle;
                   name = "Gradle Kotlin lint and Android unit tests";
-                  entry = "./gradlew ktlintCheck :app:testDebugUnitTest";
+                  entry = "./gradlew -PkelpiJvmOnly=true ktlintCheck :app:testJvmUnitTest";
                   pass_filenames = false;
                   always_run = true;
                 };

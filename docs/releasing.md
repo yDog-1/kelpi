@@ -6,7 +6,7 @@ Push an annotated `vMAJOR.MINOR.PATCH` tag to start the **Release APK** workflow
 
 1. Review the [Android SDK license](https://developer.android.com/studio/terms). The owner must approve its use on the hosted build runner before the workflow installs or uses the SDK.
 2. Select a commit on canonical `main` that already contains the release workflow. Record its full SHA and the exact version tag. Check that the app's version name matches the tag and that the version code permits upgrades.
-3. Review the compatibility notes and scope for that commit. For an unsigned rehearsal, follow the [production renderer build instructions](evidence/s04-view/README.md#opt-in-to-production-packaging) and run `./gradlew -PkelpiProductionTerminal=true :app:assembleRelease :app:lintRelease`. Do not push a tag for a rehearsal.
+3. Review the compatibility notes and scope for that commit. For an unsigned rehearsal, prepare the pinned release renderer publication using the [bootstrap instructions](evidence/s04-view/README.md#opt-in-to-production-packaging), then run `./gradlew :app:assembleRelease :app:lintRelease`. The renderer's `--release` selects an AAR variant and does not sign the APK. Check the unsigned APK with the [product renderer checker](evidence/r01/APK-CHECK.md#check-the-product-renderer). Do not push a tag for a rehearsal.
 
 ## Configure signing
 
@@ -31,7 +31,7 @@ Base64 is not encryption. Do not put the keystore, passwords, or base64 data in 
 
 A tag push starts the release. Obtain explicit authorization to push the exact tag and publish the APK before pushing. Create an annotated tag at the approved commit, then push only that tag to the canonical repository. Do not move or replace an existing tag.
 
-The workflow builds the tagged commit. The protected release job signs the APK, verifies its signer, and attaches `kelpi-${tag}.apk` to a draft prerelease. It does not upload the signed APK as an Actions artifact. The release notes include the APK SHA-256 digest and signer fingerprint. The job downloads and checks the asset before and after publication. Do not edit the tag, release, or assets while the run is in progress.
+The workflow builds the tagged commit with the pinned production renderer and checks the unsigned APK with the same product renderer checker used for PR debug APKs. PR debug builds do not use release signing material. The protected release job signs the APK, verifies its signer, and attaches `kelpi-${tag}.apk` to a draft prerelease. It does not upload the signed APK as an Actions artifact. The release notes include the APK SHA-256 digest and signer fingerprint. The job downloads and checks the asset before and after publication. Do not edit the tag, release, or assets while the run is in progress.
 
 The workflow stops if a release or draft for the tag already exists. If the run fails, check whether the draft is still private or the prerelease is already live. If it is live, independently download and verify the asset. Do not rerun to replace it. Obtain the owner's authorization before publishing a remaining draft or issuing a corrective release.
 

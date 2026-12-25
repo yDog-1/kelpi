@@ -1,9 +1,9 @@
 # Verify two Pi chats in one Herdr App Space
 
-Use a private Core runtime, a disposable SSH listener with test keys, and a fresh Android emulator. Follow the [test isolation guide](../test-isolation.md) and [SSH host setup](../../../host/README.md). Build the ordinary launcher with the optional terminal renderer:
+Use a private Core runtime, a disposable SSH listener with test keys, and a fresh Android emulator. Follow the [test isolation guide](../test-isolation.md) and [SSH host setup](../../../host/README.md). Prepare the [production renderer publication](../s04-view/README.md#opt-in-to-production-packaging), then build the ordinary launcher:
 
 ```sh
-./gradlew -PkelpiProductionTerminal=true :app:assembleDebug
+./gradlew :app:assembleDebug
 ```
 
 ## Prepare the agents

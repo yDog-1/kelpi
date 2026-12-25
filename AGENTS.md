@@ -1,6 +1,6 @@
 # Kelpi development
 
-Kelpi is a native Android client for herdr-core. The ordinary launcher sets up a saved SSH host and connects to Core for structured chat. Terminal view requires the optional production renderer.
+Kelpi is a native Android client for herdr-core. The ordinary launcher sets up a saved SSH host and connects to Core for structured chat. Ordinary debug and release builds include the pinned production terminal renderer.
 
 Read the [product requirements](docs/requirements.md) before changing product behavior. Use the [roadmap](docs/roadmap.md) to find the next milestone and its completion criteria.
 
@@ -8,12 +8,13 @@ Read the [product requirements](docs/requirements.md) before changing product be
 
 1. Review the [Android SDK license](https://developer.android.com/studio/terms). Enter the shell only if you accept the license.
 2. Run `nix develop` from the repository root. The shell installs the Git pre-commit hook unless you use a custom Git hooks path. Commit from inside the shell so the hook can use its tools.
-3. Start an Android emulator or connect a device with USB debugging enabled.
-4. Run `./gradlew :app:installDebug`, then open **Kelpi** on the device.
+3. Build the pinned release renderer publication using the [bootstrap instructions](docs/evidence/s04-view/README.md#opt-in-to-production-packaging). This requires a separate JDK 21 and SDK with NDK; `--release` selects the renderer AAR variant, not APK signing.
+4. Start an Android emulator or connect a device with USB debugging enabled.
+5. Run `./gradlew :app:installDebug`, then open **Kelpi** on the device.
 
 Nix provides JDK 17, Python 3, Android SDK 36, and the Git hook runner. On `aarch64-linux`, the shell does not bundle an Android SDK. Configure a working SDK and toolchain separately, or use an `x86_64-linux` host for Android builds and tests.
 
-Gradle downloads the pinned herdr-kt Android artifact from Maven Central. You do not need an SDK checkout or local Maven publication. The first Gradle run needs network access to download the wrapper distribution, plugins, and dependencies.
+Gradle downloads the pinned herdr-kt Android artifact from Maven Central. You do not need a herdr-kt SDK checkout or local herdr-kt Maven publication. The terminal renderer publication is required separately. The first Gradle run needs network access to download the wrapper distribution, plugins, and dependencies.
 
 Some older probes in `docs/evidence/` still use the local publisher to reproduce historical results. Do not run it to set up the app.
 
@@ -23,13 +24,14 @@ Some older probes in `docs/evidence/` still use the local publisher to reproduce
 | --- | --- |
 | Format Kotlin | `./gradlew ktlintFormat` |
 | Check Kotlin formatting and style | `./gradlew ktlintCheck` |
-| Run local unit tests | `./gradlew :app:testDebugUnitTest` |
+| Run product unit tests | `./gradlew :app:testDebugUnitTest` |
+| Run renderer-free JVM unit tests | `./gradlew -PkelpiJvmOnly=true :app:testJvmUnitTest` |
 | Build a debug APK | `./gradlew :app:assembleDebug` |
 | Evaluate all four Nix systems without building | `nix flake check --all-systems --no-build` |
 
-The optional [terminal development build](docs/evidence/s04-view/README.md) uses a separately bootstrapped renderer. Ordinary app builds do not need it or an NDK. Build the [fixture](docs/evidence/d01/README.md) in a separate Gradle invocation from any `kelpiTerminal`, `kelpiS05`, `kelpiS06`, or `kelpiProductionTerminal` opt-in set to `true`. Those flags may be unset or `false` in a fixture invocation. The S03 fixture simulates terminal actions without remote interaction.
+Ordinary `assembleDebug` and `assembleRelease` require a valid pinned release renderer publication; missing or invalid prerequisites fail the build, with no implicit renderer-free fallback. After publication, app builds do not need an NDK. The [terminal development variants](docs/evidence/s04-view/README.md) use a separate development renderer publication. Run the [fixture](docs/evidence/d01/README.md), JVM-only tests, and development variants in separate Gradle invocations from ordinary APK builds; these modes do not produce an ordinary APK. The S03 fixture simulates terminal actions without remote interaction.
 
-The pre-commit hook checks Nix formatting when `flake.nix` changes. It also checks Kotlin style and runs the local unit tests. The tests run once per commit, without filenames or an Android device. If you use a custom Git hooks path, run the checks above directly.
+The pre-commit hook checks Nix formatting when `flake.nix` changes. It also checks Kotlin style and runs the renderer-free JVM unit tests. The tests run once per commit, without filenames or an Android device. If you use a custom Git hooks path, run the checks above directly.
 
 On `aarch64-linux` without a working Android toolchain, use `SKIP=gradle git commit` to run the Nix hook without the Gradle checks.
 

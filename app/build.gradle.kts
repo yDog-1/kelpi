@@ -93,78 +93,88 @@ val formatKotlinSources =
 tasks.named("ktlintCheck") { dependsOn(checkKotlinSources) }
 tasks.named("ktlintFormat") { dependsOn(formatKotlinSources) }
 
+val developmentTypes =
+    buildList {
+        if (providers.gradleProperty("kelpiTerminal").orNull == "true") add("terminal")
+        if (providers.gradleProperty("kelpiS05").orNull == "true") add("s05")
+        if (providers.gradleProperty("kelpiS06").orNull == "true") add("s06")
+    }
+val fixture = providers.gradleProperty("kelpiFixture").orNull == "true"
+val jvmOnly = providers.gradleProperty("kelpiJvmOnly").orNull == "true"
+val production = !fixture && !jvmOnly && developmentTypes.isEmpty()
+check(listOf(fixture, jvmOnly, developmentTypes.isNotEmpty()).count { it } <= 1) {
+    "Run kelpiFixture, kelpiJvmOnly and development builds in separate Gradle invocations."
+}
+providers.gradleProperty("kelpiProductionTerminal").orNull?.let {
+    check(it == production.toString()) {
+        "Remove -PkelpiProductionTerminal. Ordinary debug and release builds always require the release renderer."
+    }
+}
+
+val enabledTypes =
+    when {
+        jvmOnly -> listOf("jvm")
+        fixture -> listOf("fixture")
+        production -> listOf("debug", "release")
+        else -> developmentTypes
+    }
+
+androidComponents {
+    beforeVariants { variant ->
+        variant.enable = variant.buildType in enabledTypes
+        if (variant.enable && variant.buildType in listOf("terminal", "jvm")) {
+            variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
+        }
+    }
+}
+
+dependencyLocking {
+    if (production) lockFile = file("gradle-production-terminal.lockfile")
+    if (developmentTypes.isEmpty()) lockMode = LockMode.STRICT
+}
+
 val verifySavedSshCrypto =
     tasks.register("verifySavedSshCrypto") {
         doLast {
-            val jars =
-                configurations
-                    .getByName("debugRuntimeClasspath")
-                    .incoming
-                    .artifactView {
-                        componentFilter { it is ModuleComponentIdentifier && it.group == "org.bouncycastle" }
-                    }.artifacts.artifacts
-            check(jars.size == savedSshCryptoDigests.size) { "Unexpected saved SSH crypto artifacts" }
-            for (jar in jars) {
-                val id = jar.id.componentIdentifier as ModuleComponentIdentifier
-                val digest = MessageDigest.getInstance("SHA-256").digest(jar.file.readBytes()).joinToString("") { "%02x".format(it) }
-                check(id.version == savedSshCryptoVersion && digest == savedSshCryptoDigests[id.module]) {
-                    "Saved SSH crypto checksum mismatch for $id"
+            for (type in enabledTypes) {
+                val jars =
+                    configurations
+                        .getByName("${type}RuntimeClasspath")
+                        .incoming
+                        .artifactView {
+                            componentFilter { it is ModuleComponentIdentifier && it.group == "org.bouncycastle" }
+                        }.artifacts.artifacts
+                check(jars.size == savedSshCryptoDigests.size) { "Unexpected saved SSH crypto artifacts" }
+                for (jar in jars) {
+                    val id = jar.id.componentIdentifier as ModuleComponentIdentifier
+                    val digest = MessageDigest.getInstance("SHA-256").digest(jar.file.readBytes()).joinToString("") { "%02x".format(it) }
+                    check(id.version == savedSshCryptoVersion && digest == savedSshCryptoDigests[id.module]) {
+                        "Saved SSH crypto checksum mismatch for $id"
+                    }
                 }
             }
         }
     }
 tasks.named("preBuild") { dependsOn(verifySavedSshCrypto) }
 
-if (providers.gradleProperty("kelpiFixture").orNull == "true") {
-    val incompatible =
-        listOf("kelpiTerminal", "kelpiS05", "kelpiS06", "kelpiProductionTerminal")
-            .filter { providers.gradleProperty(it).orNull == "true" }
-    check(incompatible.isEmpty()) {
-        val flags = incompatible.joinToString { "-P$it=true" }
-        "-PkelpiFixture=true cannot be combined with $flags. Run them in separate Gradle invocations."
-    }
-    dependencyLocking { lockMode = LockMode.STRICT }
-    android.buildTypes.create("fixture") {
+if (fixture || jvmOnly) {
+    val type = enabledTypes.single()
+    android.buildTypes.create(type) {
         initWith(android.buildTypes.getByName("debug"))
-        applicationIdSuffix = ".fixture"
+        applicationIdSuffix = ".$type"
         matchingFallbacks += "debug"
     }
-}
-
-val terminalBuilds =
-    buildList {
-        if (providers.gradleProperty("kelpiTerminal").orNull == "true") add("terminal")
-        if (providers.gradleProperty("kelpiS05").orNull == "true") add("s05")
-        if (providers.gradleProperty("kelpiS06").orNull == "true") add("s06")
+    android.sourceSets.getByName(type) {
+        kotlin.directories.add("src/connectedFallback/kotlin")
     }
-
-val productionTerminal = providers.gradleProperty("kelpiProductionTerminal").orNull == "true"
-android {
-    for (type in listOf("debug", "release")) {
-        sourceSets.getByName(type).kotlin.directories.add(
-            if (productionTerminal) "src/connectedTerminal/kotlin" else "src/connectedFallback/kotlin",
-        )
+    if (jvmOnly) {
+        android.sourceSets.getByName("testJvm") {
+            kotlin.directories.add("src/testDebug/kotlin")
+            kotlin.directories.add("src/fixture/kotlin/jp/ydog/kelpi/session")
+        }
     }
-    sourceSets
-        .findByName("fixture")
-        ?.kotlin
-        ?.directories
-        ?.add("src/connectedFallback/kotlin")
-}
-if (productionTerminal) {
-    dependencyLocking {
-        lockFile = file("gradle-production-terminal.lockfile")
-        lockMode = LockMode.STRICT
-    }
-}
-
-for ((localName, types) in listOf(
-    ".terminal-renderer" to terminalBuilds,
-    ".terminal-renderer-release" to if (productionTerminal) listOf("debug", "release") else emptyList(),
-)) {
-    if (types.isEmpty()) continue
-    val production = localName == ".terminal-renderer-release"
-    val local = rootProject.file(localName)
+} else {
+    val local = rootProject.file(if (production) ".terminal-renderer-release" else ".terminal-renderer")
     val renderer = local.resolve("termlib.aar")
     val pins =
         Properties().apply {
@@ -194,9 +204,11 @@ for ((localName, types) in listOf(
             sha256(notices.resolve("LIBVTERM-MIT.txt")) == pins.getProperty("mit_sha") &&
             sha256(notices.resolve("CONNECTBOT-MODIFICATIONS.txt")) == pins.getProperty("modifications_sha"),
     ) {
-        "Missing or invalid terminal renderer. Run scripts/bootstrap-terminal-renderer.sh; see docs/evidence/s04-view."
+        val release = if (production) " --release" else ""
+        "Missing or invalid terminal renderer in $local. Run " +
+            "scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-license$release; see docs/evidence/s04-view."
     }
-    for (type in types) {
+    for (type in enabledTypes) {
         android {
             if (!production) {
                 buildTypes.create(type) {
@@ -211,11 +223,9 @@ for ((localName, types) in listOf(
                 }
             }
             sourceSets.getByName(type) {
-                if (!production) {
-                    kotlin.directories.add(
-                        if (type == "terminal") "src/connectedFallback/kotlin" else "src/connectedTerminal/kotlin",
-                    )
-                }
+                kotlin.directories.add(
+                    if (type == "terminal") "src/connectedFallback/kotlin" else "src/connectedTerminal/kotlin",
+                )
                 assets.directories.add(local.resolve("assets").absolutePath)
                 if (type == "terminal") {
                     kotlin.directories.add("src/s04Verifier/kotlin")
@@ -229,9 +239,6 @@ for ((localName, types) in listOf(
         }
         androidComponents {
             val rendererVariant = selector().withBuildType(type)
-            beforeVariants(rendererVariant) { variant ->
-                if (type == "terminal") variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
-            }
             onVariants(rendererVariant) { variant ->
                 variant.packaging.jniLibs.keepDebugSymbols
                     .add("**/*.so")
@@ -249,7 +256,7 @@ for ((localName, types) in listOf(
     }
 }
 
-val herdrKtClasspaths = android.buildTypes.names.flatMap { listOf("${it}CompileClasspath", "${it}RuntimeClasspath") }
+val herdrKtClasspaths = enabledTypes.flatMap { listOf("${it}CompileClasspath", "${it}RuntimeClasspath") }
 tasks.register("verifyAndroidArtifact") {
     doLast {
         val expected = "$herdrKtGroup:herdr-kt-android:$herdrKtVersion"

@@ -6,7 +6,7 @@ On one foreground SSH host, Kelpi can browse existing Herdr App Spaces and switc
 
 The [Space browsing](evidence/w01/README.md) and [parallel Pi chat](evidence/hc02/README.md) checks used separate debug APKs on an Android 16 (API 36) x86_64 emulator with Herdr App 0.1.21, Core 0.1.23, OpenSSH 10.6p2, and herdr-kt 0.3.0. The chat check used Pi 1.10.0, a synthetic model, and a renderer-enabled build. It verified overlapping responses, separate drafts, and terminal fallback. A separate [saved SSH host check](evidence/r01/saved-host-key-rotation.md) verified that Kelpi blocked a changed host key before authentication.
 
-Use the [SSH host setup guide](../host/README.md). Structured chat requires SSH Unix socket forwarding and the matching Kelpi Pi extension. Signed release builds include the terminal renderer. Standard debug and PR preview builds exclude it.
+Use the [SSH host setup guide](../host/README.md). Structured chat requires SSH Unix socket forwarding and the matching Kelpi Pi extension. The signed v0.3.0 release includes the terminal renderer. Debug and PR preview builds at the v0.3.0 tag exclude it unless built with the renderer option. Current development builds require the renderer in ordinary debug APKs and in release APKs; this does not change the contents of older artifacts.
 
 A separate [signed v0.3.0 APK check](evidence/r03/v0.3.0.md) verified installation and launch to SSH setup on a fresh API 36 x86_64 emulator. It did not test SSH or chat. These checks do not establish in-place upgrades, API 26, or physical-device behavior.
 

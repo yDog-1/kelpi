@@ -60,13 +60,7 @@ jobs:
             echo "tag-object=$tag_object"
           } >> "$GITHUB_OUTPUT"
       - name: Build pinned release renderer
-        run: |
-          set -euo pipefail
-          source gradle/terminal-renderer.properties
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "ndk;$ndk" "cmake;$cmake"
-          git clone --no-checkout https://github.com/connectbot/termlib.git "$RUNNER_TEMP/termlib"
-          export JDK21="${JAVA_HOME_21_X64:?}"
-          scripts/bootstrap-terminal-renderer.sh "$RUNNER_TEMP/termlib" --accept-android-sdk-license --allow-gradle-downloads --release
+        run: bash scripts/prepare-ci-renderer.sh
       - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
@@ -76,15 +70,10 @@ jobs:
           TAG: ${{ steps.source.outputs.tag }}
         run: |
           set -euo pipefail
-          ./gradlew -PkelpiProductionTerminal=true :app:verifyAndroidArtifact :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          ./gradlew :app:verifyAndroidArtifact :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
           tools="$ANDROID_HOME/build-tools/36.0.0"
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          source gradle/terminal-renderer.properties
-          jq -n --arg apache "$apache_sha" --arg mit "$mit_sha" --arg changes "$modifications_sha" '{
-            abis: ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
-            notices: {"CONNECTBOT-APACHE-2.0.txt": $apache, "LIBVTERM-MIT.txt": $mit, "CONNECTBOT-MODIFICATIONS.txt": $changes}
-          }' > "$RUNNER_TEMP/renderer.json"
-          python3 -B docs/evidence/r01/check-apk.py --aapt2 "$tools/aapt2" --release --renderer "$RUNNER_TEMP/renderer.json" "$apk"
+          python3 -B docs/evidence/r01/check-apk.py --aapt2 "$tools/aapt2" --release --product-renderer .terminal-renderer-release "$apk"
           version=$("$tools/aapt2" dump badging "$apk" | awk 'NR == 1')
           [[ "$version" == *"versionName='${TAG#v}'"* ]]
           if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
