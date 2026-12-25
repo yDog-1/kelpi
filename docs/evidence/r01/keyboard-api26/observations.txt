@@ -1,0 +1,95 @@
+API 26 keyboard | selected lines from the completed lease, not the exploratory runs
+Evidence bdb9574; ordinary renderer-enabled debug APK 5cb4094 (SHA256 below)
+system-images;android-26;default;x86_64 revision 1
+system.img SHA256 082079003418387d3c8523b6e88084bcec7cabf7568de4bba6f70ff72a195177
+W01 private emulator-5690 / ADB 127.0.0.1:20738 / direct reverse 22222
+Core 0.1.23, Herdr App 0.1.21, Pi 1.10.0, synthetic loopback model
+
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+Fixture ready: W01-Alpha / t2, Pi PID 899
+8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf  app-debug.apk
+OSR1.180418.004
+Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=jp.ydog.kelpi/.MainActivity }
+Status: ok
+Activity: jp.ydog.kelpi/.MainActivity
+ThisTime: 556
+TotalTime: 556
+WaitTime: 565
+Complete
+Host fingerprint verified; generated kelpi.pub
+Connected and ready: W01-Alpha / t2
+Waiting for stable Send bounds after keyboard dismissal: [42,1428][182,1498]
+Response finished with matching answer: W01 reply w01control1798173963
+  mCurId=com.android.inputmethod.latin/.LatinIME mHaveConnect=true mBoundToMethod=true
+  mShowRequested=true mShowExplicitlyRequested=true mShowForced=true mInputShown=true
+  mActive=true mHasBeenInactive=false mBindSequence=15 mCurId=com.android.inputmethod.latin/.LatinIME
+  mServedView=org.connectbot.terminal.ImeInputView
+[Pi: LatinIME taps then injected key events]
+Terminal IME shown: true
+kelpiethzdls
+Before Return: editor token; one model request
+Terminal IME shown: false
+ [kelpi-s02-prompt]
+ kelpiethzdls
+ W01 reply kelpiethzdls
+ kelpivczvrwz
+ W01 reply kelpivczvrwz
+3 requests.jsonl
+Terminal IME shown: true
+[Fallback shell: LatinIME taps then injected key events]
+Terminal IME shown: true
+Terminal IME shown: false
+sh-5.3$ echo wyukcrq
+wyukcrq
+sh-5.3$ echo coigdrj
+coigdrj
+sh-5.3$
+Android/sdk_phone_x86_64/generic_x86_64:8.0.0/OSR1.180418.004/4931640:userdebug/test-keys
+Physical density: 420
+Override density: 280
+Physical size: 1080x1920
+[After Disconnect: UI and unmodified keyboard-api36/check.py output]
+Connect
+t2 Pi PID 899 start ticks 1470; session header SHA256 3bc66d36ad0db46e57017ed7e4965694fff0394c322610e124ff62bec74e3742
+before PASS latest user per request: w01control1798173963 | t1 standalone outputs:
+ime PASS latest user per request: w01control1798173963 kelpiethzdls | t1 standalone outputs:
+keys PASS latest user per request: w01control1798173963 kelpiethzdls kelpivczvrwz | t1 standalone outputs:
+shell PASS latest user per request: w01control1798173963 kelpiethzdls kelpivczvrwz | t1 standalone outputs: wyukcrq
+final PASS latest user per request: w01control1798173963 kelpiethzdls kelpivczvrwz | t1 standalone outputs: wyukcrq coigdrj
+detached PASS latest user per request: w01control1798173963 kelpiethzdls kelpivczvrwz | t1 standalone outputs: wyukcrq coigdrj
+end-id address/state/PID/foreground PID: [('t2', 'live', 899, 899), ('t1', 'live', 893, 901)]
+detached-id address/state/PID/foreground PID: [('t2', 'live', 899, 899), ('t1', 'live', 893, 901)]
+Pi transcript (role or customType, text); byte-identical from keys through detached:
+kelpi-s02-prompt w01control1798173963
+assistant W01 reply w01control1798173963
+user kelpiethzdls
+assistant W01 reply kelpiethzdls
+user kelpivczvrwz
+assistant W01 reply kelpivczvrwz
+hc read t1 --lines 100 (detached)
+sh-5.3$ echo wyukcrq
+wyukcrq
+sh-5.3$ echo coigdrj
+coigdrj
+sh-5.3$
+hc read t2 --lines 100 (detached; matching lines only)
+w01control1798173963
+W01 reply w01control1798173963
+kelpiethzdls
+W01 reply kelpiethzdls
+kelpivczvrwz
+W01 reply kelpivczvrwz
+PASS: exact shell history; no shell token in t2; request order, Pi turns, replies and identity matched
+CHECK_OK
+Success
+STOPPED
+PRODUCT PASS: terminal keyboard routing samples
+OK: killing emulator, bye bye
+OK
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+rc=0
