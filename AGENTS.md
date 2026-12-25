@@ -7,8 +7,8 @@ Read the [product requirements](docs/requirements.md) before changing product be
 ## Set up and run
 
 1. Review the [Android SDK license](https://developer.android.com/studio/terms). Enter the shell only if you accept the license.
-2. Run `nix develop` from the repository root. The shell installs the Git pre-commit hook unless you use a custom Git hooks path. Commit from inside the shell so the hook can use its tools.
-3. Build the pinned release renderer publication using the [bootstrap instructions](docs/evidence/s04-view/README.md#opt-in-to-production-packaging). This requires a separate JDK 21 and SDK with NDK; `--release` selects the renderer AAR variant, not APK signing.
+2. Before entering the Nix shell, prepare `.terminal-renderer-release/` on x86-64 Linux using the [renderer bootstrap instructions](docs/evidence/s04-view/README.md#prepare-the-production-renderer). Use a separately configured Android SDK with the pinned NDK and CMake, and JDK 21. Do not install SDK components into the read-only Nix SDK. The bootstrap's `--release` flag selects the renderer AAR variant; it does not sign Kelpi.
+3. Run `nix develop` from the repository root. The app build uses the prepared renderer publication. The shell installs the Git pre-commit hook unless you use a custom Git hooks path. Commit from inside the shell so the hook can use its tools.
 4. Start an Android emulator or connect a device with USB debugging enabled.
 5. Run `./gradlew :app:installDebug`, then open **Kelpi** on the device.
 
