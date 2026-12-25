@@ -19,4 +19,4 @@ Use this guide when a Kelpi check needs Android, an SSH host, or another service
 
 During K02, a smaller probe introduced a different isolation setup to check socket ownership without starting Android. That setup stopped before the probe could run. The probe passed after it reused the established two-step namespace launch and route checks. That pass established only that the probe worked in isolation. It did not show that Kelpi could save a key or exclude it from backup.
 
-That historical probe does not establish the current [K02 storage procedure](k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification). Use the [R01 operator walkthrough](r01/operator-acceptance.md) for the separate one-host flow.
+That historical probe does not establish the current [K02 storage procedure](k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification). For current one-host release verification, use the [R01 public release checks](../roadmap.md#r01-public-release-checks). The [R01 operator walkthrough](r01/operator-acceptance.md) covers the historical relay-based build.

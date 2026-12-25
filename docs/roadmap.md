@@ -66,9 +66,29 @@ Keep the release focused on one foreground host. The production credential path 
 | K02 | A02 | Host profile and credential storage | Trusted host identity and credentials survive an app restart. Changed host keys are rejected. Confirm the AAR does not require a durable plaintext copy. Private keys do not appear in logs or backups. |
 | K03 | K01, K02, S05 | SSH setup UI and wiring | Add a host in Kelpi, generate or import a key, connect, and reopen the saved connection after restart. |
 | D01 | S01 | Settings and draft storage | App settings and unsent drafts survive process death and restart. Drafts remain associated with the correct host and session. Chat history and tool results stay memory-only by default. |
-| R01 | S07, K03, D01 | First-release verification | On supported Android devices and host setups, verify the one-host flow, strict host-key checks, secure key storage, two-client coexistence, terminal fallback, reconnect without replay, and explicit disconnect. |
-| R02 | R01 | Release scope and compatibility notes | Publish tested versions, host setup steps, and known limitations. Verify any optional feature before advertising it. Do not describe untested behavior as supported. |
+| R01 | K03, D01 | One-host release verification | Run the [public release checks](#r01-public-release-checks) for the candidate's one-host baseline. |
+| R02 | R01 for publication | Release scope and compatibility notes | Draft the notes during development. Publish tested versions, host setup steps, and known limitations. Verify any optional feature before advertising it. Do not describe untested behavior as supported. |
 | R03 | R02 | Official APK distribution | Publish a release-signed APK built from the approved version tag as a GitHub Release asset. Download that asset and verify its release signature and installation on a supported Android device. |
+
+### R01 public release checks
+
+Run one smoke check through the release candidate's ordinary launcher with the [pinned production renderer](evidence/s04-view/README.md#prepare-the-production-renderer). Use a representative Android device or emulator and a controlled test host.
+
+1. Reopen a saved host after a cold start.
+2. Send one prompt to an existing Pi session and confirm that Kelpi shows the response.
+3. Select a session without structured chat and confirm that it opens in the terminal without a chat composer.
+4. Disconnect Kelpi. Confirm that Kelpi closes its connection and that a second Core client can still use the original Pi process.
+
+Require evidence for checks that the smoke check does not cover:
+
+- Reject a changed SSH host key before authenticating or running a remote command.
+- Keep private keys out of durable plaintext, logs, and backups. Verify backup exclusion with a working restore control. Use the [K02 storage procedure](evidence/k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification) to test storage with synthetic keys.
+- Interrupt a send after Pi accepts it but before Kelpi gets confirmation. Check that Kelpi shows the unknown outcome and reconnects without resending the prompt.
+- Verify that saved drafts return only to their original host and session.
+
+Run these checks separately if needed. Reuse a result when it covers the same code path, build configuration, and relevant Android and host behavior. Record why it applies and rerun affected checks when those conditions change. A relay-based result does not establish behavior on the current direct SSH path.
+
+Use isolated disposable resources. Record the commit, APK SHA-256, configuration, and observed outcome. R01 does not require a single uninterrupted test run, a custom runner, or the same full walkthrough on every device. Test differences that affect a support claim, and leave untested configurations out of that claim. If setup fails, record the check as not run.
 
 ## 4. Parallel implementation in Herdr App spaces
 
