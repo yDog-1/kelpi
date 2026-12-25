@@ -664,7 +664,7 @@ class DynamicCoreSessionsTest {
                     chat.state.first { it.draft?.editable == true }
                     assertTrue(chat.editDraft(pi, "original prompt"))
                     chat.send(pi)
-                    val accepted = chat.state.first { it.phase is Phase.Receiving && it.draft?.text == "" }
+                    val accepted = chat.state.first { it.phase == Phase.Awaiting && it.draft?.text == "" }
                     assertTrue(chat.editDraft(checkNotNull(accepted.option?.chat), "new draft"))
                     finishReply.complete(Unit)
                     val completed = chat.state.first { it.phase is Phase.Settled }

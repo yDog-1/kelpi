@@ -467,7 +467,7 @@ internal fun phaseFor(
     if (run == null || !run.matches(attempt)) return attempt.phase
     return when (run) {
         is ChatRun.Receiving -> {
-            Phase.Receiving(run.text.value)
+            if (run.text.value.isEmpty()) Phase.Awaiting else Phase.Receiving(run.text.value)
         }
 
         is ChatRun.Settled -> {
