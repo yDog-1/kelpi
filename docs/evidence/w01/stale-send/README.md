@@ -4,7 +4,7 @@ Run this check with the ordinary Kelpi debug APK, a fresh API 36 emulator, and a
 
 ## Replay
 
-Build the ordinary APK in a clean checkout. Keep the fixture, prototype, and production renderer flags off. Use the SDK and pinned dependencies from the development shell.
+Build the ordinary APK in a clean checkout. Keep the fixture and development variant flags off. Prepare the [production renderer publication](../../s04-view/README.md#opt-in-to-production-packaging), and use the SDK and pinned dependencies from the development shell.
 
 ```sh
 nix develop --offline --command ./gradlew --offline :app:assembleDebug

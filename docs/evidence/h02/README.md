@@ -14,7 +14,7 @@ The implementation has no remote transport, persistent index, UI, or resume oper
 
 ## Verification
 
-Gradle resolves the pinned herdr-kt Android AAR from Maven Central. Warm the Gradle cache first if you run the checks offline:
+Gradle resolves the pinned herdr-kt Android AAR from Maven Central. For the ordinary debug build, prepare the [production renderer publication](../s04-view/README.md#prepare-the-production-renderer) with JDK 21 and the pinned NDK first. Warm the Gradle cache if you run the checks offline:
 
 ```sh
 nix develop --command ./gradlew --offline :app:testDebugUnitTest ktlintCheck :app:assembleDebug :app:verifyAndroidArtifact

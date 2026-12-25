@@ -23,9 +23,10 @@ Pass `--product-renderer` with the release renderer publication produced by the 
 
 ```sh
 AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-APK=app/build/outputs/apk/debug/app-debug.apk
 python3 -B docs/evidence/r01/check-apk.py --aapt2 "$AAPT2" \
-  --product-renderer .terminal-renderer-release "$APK"
+  --product-renderer .terminal-renderer-release app/build/outputs/apk/debug/app-debug.apk
+python3 -B docs/evidence/r01/check-apk.py --aapt2 "$AAPT2" --release \
+  --product-renderer .terminal-renderer-release app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 The checker requires a release receipt that records the repository-pinned engine commit and patched tree, the `release` renderer variant, and the SHA-256 of `termlib.aar`. It requires exactly the four supported renderer ABIs in both archives, compares each native library byte for byte, and checks all three renderer notices against the repository pins. A matching receipt and AAR do not establish where the AAR was built: use the trusted pinned-source bootstrap. The check does not sign the APK or exercise the Android renderer.
@@ -38,7 +39,7 @@ A pass does not prove the absence of credentials, configuration, injected code, 
 
 The checker validates the package name, not the package version. Record the version separately from the APK manifest when identifying an artifact.
 
-Run the product renderer controls with an APK that passes `--product-renderer` and its matching release publication:
+Run the product renderer controls with `APK` set to an APK that passes `--product-renderer` and its matching release publication:
 
 ```sh
 python3 -B docs/evidence/r01/test-product-renderer-apk.py --aapt2 "$AAPT2" \

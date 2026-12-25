@@ -6,6 +6,6 @@ The app owns the types in `jp.ydog.kelpi.session`. Passing herdr-kt and Pi proto
 
 `FakeSessionClient` in `src/fixture` is a deterministic helper included in `testDebug` for S03 tests. Tests supply session options, select the next send outcome, and update the current run. Reconnect does not change or replay submitted inputs. The fixture does not simulate SSH or a Pi bridge. Dialogs and other unproven structured operations are intentionally absent.
 
-Run `./gradlew :app:verifyAndroidArtifact :app:assembleDebug :app:testDebugUnitTest ktlintCheck` to check artifact selection, build, tests, and style. Gradle resolves the herdr-kt Android AAR from Maven Central.
+Run `./gradlew :app:verifyAndroidArtifact :app:assembleDebug :app:testDebugUnitTest ktlintCheck` to check artifact selection, build, tests, and style. Gradle resolves the herdr-kt Android AAR from Maven Central. First prepare the [production renderer publication](evidence/s04-view/README.md#opt-in-to-production-packaging).
 
 The [pre-migration S01 instructions](https://github.com/yDog-1/kelpi/blob/aa0aacefd698125d953dbf0a6cc5808e6b6ede99/docs/s01-session.md) record the local SDK publication and receipt checks used for the original evidence.
