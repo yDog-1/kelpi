@@ -1,0 +1,89 @@
+API 26 | sanitized observations, not raw logs | checkout 3899f6b11d4eaaa43a786ce61dd6e05d19620b55
+Ordinary renderer debug APK from 5cb409498b30ef511a7f9c7e784caa4b6e3acf43
+SHA-256 8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf
+Input, both lease copies and offline reinstall input matched. check-apk.py --renderer PASS.
+AAPT2 36.0.0: jp.ydog.kelpi 0.3.0 (3), .MainActivity, allowBackup=false
+K02 control SHA-256 b3acb183e0fb0e685d4a50c3f6fcf36e8557a116e67d80fb2293d55ac5ff7709
+AAPT2: jp.ydog.kelpi.k02backup, .BackupFixture targets same, allowBackup=true
+system-images;android-26;default;x86_64 revision 1
+system.img SHA-256 082079003418387d3c8523b6e88084bcec7cabf7568de4bba6f70ff72a195177
+Emulator 37.3.9-16863232 | ADB 1.0.41 37.0.1-15733141 | no Appium/UiAutomator2 driver
+Both: private namespaces, private procfs and /tmp, lo only, no IPv4/IPv6 routes.
+Owned loopback ADB 20738: empty -> emulator-5690 device only; emu avd name matched.
+Boot complete, qemu=1, SDK 26, x86_64, no mappings or Kelpi packages before setup.
+Android/sdk_phone_x86_64/generic_x86_64:8.0.0/OSR1.180418.004/4931640:userdebug/test-keys
+All ordinary installs: Success; DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA, no ALLOW_BACKUP.
+MAIN/LAUNCHER Status: ok, Activity: jp.ydog.kelpi/.MainActivity.
+Both imports: SSH setup; w01@127.0.0.1:22222; displayed pin matched before confirmation.
+Show roots > Downloads: one enabled yHyS1k.pem, tapped once. Install this public key
+on the host: matched derived RSA public key. Removed Downloads input before save.
+After adb push and chmod: shell reference mode 0600, unreadable to run-as.
+Permissions during the copy were not verified. Per key: 56 markers;
+positive hits staged PEM 28, unwrapped base64 26, DER 27.
+Scan columns: find count / tar regular files / profiles / separate key files / marker hits
+
+R01yHyS1kauth | UID 10065 | reverse tcp:22222 tcp:22222
+Guest UID 1000, hc 0.1.23, t1 sh live; serial RSA pin
+SHA256:DCk1mhQ5Mup2JAelmKaNTjOB6qyWYAwnqzt37lYrCZc
+Imported RSA 2048, authorized fingerprint and all four SSH accepts:
+SHA256:T9FEzG3GfaURzKuSyaP7QejWUTS7cbphknxgBfi8Kqc
+Before save: 0 RSA accepts; scan 0/0/0/0/0
+Save & Connect: Connected, t1, PID 2944; peer ports 34333 51233; adb established 34333
+Connected scan 1/1/1/0/0
+Force-stop: no PID; scan 1/1/1/0/0
+Cold launch: PID 4082, Saved host, same endpoint and pin, Disconnected.
+Still only 34333 51233 in journal; no established socket to 22222; scan 1/1/1/0/0
+Connect only: Connected, t1; new accepts 47811 40475; adb established 47811
+Reconnected scan 1/1/1/0/0
+Disconnect: Disconnected, no established socket; scan 1/1/1/0/0
+Authorized file removed; t1 finished. Reverse removed.
+Logs UNKNOWN: 36 chatty matches in preflight, no continuous capture.
+
+R01yHyS1kdisk | no SSH guest, no mappings
+Settings > Airplane mode: 1, Wi-Fi is disabled, mDataConnectionState=0,
+Active default network: none. After reboot through final samples: 1, disabled, -1, none.
+Selected transport android/com.android.internal.backup.LocalTransport
+  * android/com.android.internal.backup.LocalTransport
+Backup Manager currently enabled
+Fixture install Success; SEED_PASS INSTRUMENTATION_CODE: -1
+Package jp.ydog.kelpi.k02backup with result: Success
+Backup finished with result: Success
+  1 : Local disk image
+bmgr autorestore false: usage; Auto-restore is enabled.
+Immediate reboot after secure setting: null, still enabled. No reinstall yet.
+Repeat with persistence wait and sync, reboot: backup_auto_restore=0.
+Auto-restore is disabled; same AVD, transport, set and network boundary.
+Fixture uninstall/install Success; FRESH_PASS INSTRUMENTATION_CODE: -1
+bmgr restore 1 jp.ydog.kelpi.k02backup
+restoreStarting: 1 packages
+onUpdate: 0 = jp.ydog.kelpi.k02backup
+restoreFinished: 0
+RESTORE_PASS INSTRUMENTATION_CODE: -1
+filesDir nonce returned; noBackup canary absent; profile absent and store empty.
+
+Ordinary UID 10067 | disposable RSA pin SHA256:icZsrig7T+frEfV2Bz9QfanbKlavvNkvdNs6SmixREg
+Never-authorized RSA 2048 SHA256:5bxWN7MSwKvj8p2HzpD5yzTWovwQWwc+r6nx4w9P1r0
+Before save scan 0/0/0/0/0
+Save & Connect: Saved host, Connection failed, PID 2798; scan 1/1/1/0/0
+Force-stop: no PID; scan 1/1/1/0/0
+Cold launch: PID 3606, Saved host, same endpoint and pin, Disconnected; scan 1/1/1/0/0
+Package jp.ydog.kelpi with result: Backup is not allowed
+Backup finished with result: Success
+  1 : Local disk image
+Auto-restore is disabled
+Force-stop; uninstall/install Success; UID 10068; SSH setup, default 22; scan 0/0/0/0/0
+Force-stop; same active transport, set 1, auto-restore disabled.
+bmgr restore 1 jp.ydog.kelpi
+Scheduling restore: Local disk image
+restoreStarting: 0 packages
+restoreFinished: 0
+Before launch scan 0/0/0/0/0
+Cold launch: SSH setup, no Saved host; edit lengths 0/2/0/0, port 22; scan 0/0/0/0/0
+Reference recheck 56 markers, 28/26/27 hits. Auto-restore still disabled.
+Logs UNKNOWN: 20 chatty matches in preflight (20 identical/expire matches), no continuous capture.
+
+Both: staged files absent, owned packages uninstalled successfully, no Kelpi packages
+or forwards/reverses left. Emulator kill OK. VM (auth only) and ADB teardown:
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+Both exits 0; both scratch paths independently checked absent.
