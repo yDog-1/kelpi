@@ -19,6 +19,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ import kotlinx.coroutines.runInterruptible
 internal fun SetupScreen(
     saving: Boolean = false,
     onSubmit: (SetupInput) -> Unit,
+    onNotificationSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
@@ -101,6 +103,10 @@ internal fun SetupScreen(
     ) {
         Text("SSH setup", style = MaterialTheme.typography.headlineMedium)
         Text("Save this host and connect using the verified fingerprint.")
+        TextButton(
+            onClick = onNotificationSettings,
+            modifier = Modifier.testTag("notification-settings"),
+        ) { Text("Activity notification settings") }
         OutlinedTextField(
             value = draft.host,
             onValueChange = { draft.host = it },

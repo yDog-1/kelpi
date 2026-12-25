@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This fixture posts synthetic events only. It does not connect to a host, detect live events, or demonstrate background delivery. The ordinary launcher has no notification settings or permission request.
+This fixture posts synthetic events only. It does not connect to a host, detect live events, or demonstrate background delivery. The [ordinary launcher](ordinary-launcher-settings.md) saves the same disclosure preference without posting activity notifications or asking for permission. Its separate SSH connection notification control can request Android notification permission.
 
 The fixture uses the persisted `Hidden` and `Content` choices. `Hidden` requests generic text for every event. `Content` requests the event kind. The event type carries no host, session, detail, prompt, or tool payload. The publisher supplies a generic public version for Android to use when sensitive notification content is hidden. `VISIBILITY_PRIVATE` and the public version do not guarantee that the event kind is hidden when Android is configured to show sensitive content on the lock screen. Android and device-specific notification settings can affect the result.
 
