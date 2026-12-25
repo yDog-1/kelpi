@@ -1,7 +1,11 @@
 package jp.ydog.kelpi.chat
 
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.res.stringResource
+import jp.ydog.kelpi.R
+import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.TerminalTarget
 
 @Composable
@@ -9,13 +13,20 @@ internal fun ChatRoute(
     controller: ChatController,
     enableReconnect: Boolean = false,
     onTerminal: ((TerminalTarget) -> Unit)? = null,
+    agent: ChatSessionKey? = null,
 ) {
     val state = controller.state.collectAsState().value
     val chat = state.option?.chat
 
+    if (agent != null && chat?.key != agent) {
+        Text(stringResource(R.string.inbox_agent_unavailable))
+        return
+    }
+
     fun selected() = controller.isSelection(state.selectionEpoch, state.selectedScope, state.option)
     ChatScreen(
         state = state,
+        showBrowser = agent == null,
         enableReconnect = enableReconnect,
         onTerminal = onTerminal?.let { open -> { target -> if (selected()) open(target) } },
         onSelect = { group, option -> controller.select(group, option, state.selectionEpoch) },

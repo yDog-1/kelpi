@@ -108,6 +108,26 @@ class ChatControllerTest {
             )
         }
 
+    @Test
+    fun openingAnAgentKeepsItsDraftOnBranchAdvanceButRequiresReselectionAfterProcessReplacement() =
+        scenario {
+            assertTrue(chat.selectAgent(first.key))
+            chat.await { it.option?.chat == first && it.draft?.editable == true }
+            assertTrue(chat.editDraft(first, "original draft"))
+
+            val advanced = first.copy(leaf = BranchLeafId("advanced"))
+            client.sessions.value = listOf(SessionOption(first.terminal, advanced))
+            assertEquals("original draft", chat.await { it.option?.chat == advanced }.draft?.text)
+
+            val replacement = advanced.copy(process = other.process)
+            client.sessions.value = listOf(SessionOption(first.terminal, replacement))
+            chat.await { it.option == null }
+            assertFalse(chat.selectAgent(first.key))
+            assertTrue(chat.selectAgent(replacement.key))
+            val reopened = chat.await { it.option?.chat == replacement && it.draft?.editable == true }
+            assertEquals("original draft", reopened.draft?.text)
+        }
+
     private class ControlledStore : DraftPersistence {
         private val delegate = InMemoryDraftPersistence()
         val started = CompletableDeferred<Unit>()
