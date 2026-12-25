@@ -19,6 +19,7 @@ import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -373,17 +374,53 @@ class ChatControllerTest {
         }
 
     @Test
+    fun staleFollowUpRetiresThePreviousReply() = assertRejectedFollowUpRetiresReply(SendOutcome.Stale, null)
+
+    @Test
+    fun rejectedFollowUpRetiresThePreviousReply() = assertRejectedFollowUpRetiresReply(SendOutcome.Rejected("not admitted"), "not admitted")
+
+    private fun assertRejectedFollowUpRetiresReply(
+        outcome: SendOutcome,
+        reason: String?,
+    ) = scenario {
+        val next = settleBeforeDraftHandling()
+        val restored = reconnectChat(next)
+        assertEquals(Phase.Settled("response", TextCompleteness.Complete), restored.state.value.phase)
+        assertTrue(restored.editDraft(next, "follow up"))
+        client.onSend = { outcome }
+        restored.send(next)
+        assertEquals("follow up", restored.await { it.phase == Phase.Rejected(reason) }.draft?.text)
+        assertNull("Superseded reply must not occupy a recovery slot", recovery.turns[next.key])
+        val reconnected = reconnectChat(next).state.value
+        assertEquals(Phase.Idle, reconnected.phase)
+        assertEquals("follow up", reconnected.draft?.text)
+        assertEquals(listOf("prompt", "follow up"), client.prompts.map { it.text })
+    }
+
+    @Test
+    fun reconnectRetiresThePreviousReplyWhenTheFollowUpWasCancelledBeforeAdmission() =
+        scenario {
+            val next = settleBeforeDraftHandling()
+            selectAndEdit(next, "follow up")
+            val cancelled = CompletableDeferred<Unit>()
+            client.onSend = {
+                cancelled.complete(Unit)
+                throw CancellationException()
+            }
+            chat.send(next)
+            cancelled.await()
+            val reconnected = reconnectChat(next).state.value
+            assertEquals(Phase.Idle, reconnected.phase)
+            assertEquals("follow up", reconnected.draft?.text)
+            assertNull("Superseded reply must not occupy a recovery slot", recovery.turns[next.key])
+            assertEquals(listOf("prompt"), client.prompts.map { it.text })
+        }
+
+    @Test
     fun trustFailureOnTheNextSendDoesNotPutASettledAttemptBackInFlight() =
         scenario {
-            selectAndEdit(first, "prompt")
-            val next = first.copy(leaf = BranchLeafId("next"))
-            client.onSend = { prompt ->
-                client.publish(ChatRun.Settled(first, prompt.request, ChatText("response"), TextCompleteness.Complete))
-                client.sessions.value = listOf(SessionOption(first.terminal, next))
-                SendOutcome.Accepted
-            }
-            chat.send(first)
-            val previous = chat.await { it.phase is Phase.Settled }
+            val next = settleBeforeDraftHandling()
+            val previous = chat.state.value.phase
             selectAndEdit(next, "follow up")
             client.onSend = {
                 client.removeRun(first)
@@ -391,10 +428,11 @@ class ChatControllerTest {
             }
             chat.send(next)
             val blocked = chat.await { it.trustFailure != null }
-            assertEquals(previous.phase, blocked.phase)
+            assertEquals(previous, blocked.phase)
             assertEquals("follow up", blocked.draft?.text)
             trust.value = HostTrustState.Snapshot()
             chat.await { it.canSend }
+            assertEquals(previous, reconnectChat(next).state.value.phase)
             assertEquals(listOf("prompt"), client.prompts.map { it.text })
         }
 
@@ -458,14 +496,40 @@ class ChatControllerTest {
         }
 
     private class Fixture(
-        scope: CoroutineScope,
+        private val scope: CoroutineScope,
     ) {
         val first = session("one", 1)
         val other = session("two", 2)
         val client = Client(first, other)
         val store = InMemoryDraftPersistence()
         val trust = MutableStateFlow(HostTrustState.Snapshot())
-        val chat = ChatController(client, DraftController(store, scope, Dispatchers.Unconfined), scope, trust)
+        val recovery = ChatRecovery()
+        private val drafts = DraftController(store, scope, Dispatchers.Unconfined)
+        val chat = ChatController(client, drafts, scope, trust, recovery)
+
+        suspend fun settleBeforeDraftHandling(): LiveSession {
+            selectAndEdit(first, "prompt")
+            val next = first.copy(leaf = BranchLeafId("next"))
+            client.onSend = { prompt ->
+                val run = ChatRun.Settled(first, prompt.request, ChatText("response"), TextCompleteness.Complete)
+                recovery.turns.start(first, prompt.request, "token")
+                recovery.turns.settle(run)
+                client.publish(run)
+                client.sessions.value = listOf(SessionOption(first.terminal, next))
+                assertEquals("prompt", drafts.drafts.value[first.session]?.text)
+                SendOutcome.Accepted
+            }
+            chat.send(first)
+            chat.await { it.phase is Phase.Settled && it.draft?.text == "" }
+            return next
+        }
+
+        suspend fun reconnectChat(session: LiveSession): ChatController {
+            client.removeRun(session)
+            return ChatController(client, drafts, scope, trust, recovery).also { fresh ->
+                fresh.await { it.option?.chat == session && it.draft?.editable == true }
+            }
+        }
 
         fun rejectTrust(reason: HostTrustFailure.Reason): Nothing {
             trust.value = HostTrustState.Snapshot(reason)

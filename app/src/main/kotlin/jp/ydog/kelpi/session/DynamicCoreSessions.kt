@@ -305,7 +305,7 @@ internal class DynamicCoreSessions private constructor(
                         SessionOption(discovery.candidate.target, null, discovery.reason)
                     } else {
                         val key = attachment.session.key
-                        val restored = turns?.get(key)?.takeIf { key !in clients }
+                        val restored = (turns?.get(key) as? PiTurnCheckpoint.Interrupted)?.takeIf { key !in clients }
                         val binding = bindingFor(discovery, restored)
                         if (restored != null) {
                             clients[key] = binding.client
@@ -343,7 +343,7 @@ internal class DynamicCoreSessions private constructor(
     // Called with stateLock held. A client with an interrupted run must survive replacement discovery.
     private fun bindingFor(
         discovery: Discovery,
-        restored: PiTurnCheckpoint? = null,
+        restored: PiTurnCheckpoint.Interrupted? = null,
     ): Binding {
         val attachment = checkNotNull(discovery.attachment)
         val foreground = attachment.session.process.pid != discovery.candidate.terminalPid

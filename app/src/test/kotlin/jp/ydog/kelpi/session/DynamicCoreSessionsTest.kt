@@ -618,6 +618,126 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
+    fun completedReplySurvivesAutomaticReconnectButNotExplicitDisconnect() =
+        runBlocking {
+            val drafts = DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined)
+            val writes = mutableListOf<String>()
+            val finishReply = CompletableDeferred<Unit>()
+            val cores = List(4) { DiscoveryCore(listOf(record("t1", 42))) }
+            var index = 0
+            val identity = """{"pid":42,"startTicks":"100","sessionId":"pi-42","leafId":"leaf"}"""
+            val settledIdentity = identity.replace("\"leaf\"", "\"advanced\"")
+            val connection =
+                foregroundConnection(drafts) { command ->
+                    when (command) {
+                        ForegroundConnection.Command.CORE -> {
+                            cores[index]
+                        }
+
+                        is ForegroundConnection.Command.PiSocket -> {
+                            IdentityReply(
+                                42,
+                                writes,
+                                if (index == 2) "101" else "100",
+                                "t1",
+                                if (index == 0) "leaf" else "advanced",
+                                awaitTurnEnd = { finishReply.await() },
+                                turnReply = { request ->
+                                    val correlation = """"version":4,"requestId":${request["requestId"]},"token":${request["token"]}"""
+                                    """{"kind":"accepted",$correlation}""" + "\n" +
+                                        """{"kind":"settled",$correlation,"acceptedIdentity":$identity,""" +
+                                        """"settledIdentity":$settledIdentity,"text":"completed reply"}""" + "\n"
+                                },
+                            )
+                        }
+
+                        is ForegroundConnection.Command.VerifyPiSocketPath -> {
+                            error("This fixture takes the socket path directly")
+                        }
+                    }
+                }
+            try {
+                withTimeout(5_000) {
+                    connection.connect()
+                    val (chat, pi) = connection.discoveredChat()
+                    chat.select(pi.terminal.id)
+                    chat.state.first { it.draft?.editable == true }
+                    assertTrue(chat.editDraft(pi, "original prompt"))
+                    chat.send(pi)
+                    val accepted = chat.state.first { it.phase is Phase.Receiving && it.draft?.text == "" }
+                    assertTrue(chat.editDraft(checkNotNull(accepted.option?.chat), "new draft"))
+                    finishReply.complete(Unit)
+                    val completed = chat.state.first { it.phase is Phase.Settled }
+                    assertEquals(Phase.Settled("completed reply", TextCompleteness.Unknown), completed.phase)
+
+                    cores[index++].close()
+                    val (restoredChat, samePi) = connection.discoveredChat(after = chat)
+                    assertEquals(pi.key, samePi.key)
+                    val restored = restoredChat.state.first { it.draft?.editable == true }
+                    assertEquals(completed.phase, restored.phase)
+                    assertFalse(restored.canReconnect)
+                    assertTrue(restored.canSend)
+                    assertEquals("new draft", restored.draft?.text)
+
+                    cores[index++].close()
+                    val (replacementChat, replacement) = connection.discoveredChat(after = restoredChat)
+                    assertFalse(pi.key == replacement.key)
+                    assertNull(replacementChat.state.value.option)
+                    replacementChat.select(replacement.terminal.id)
+                    assertEquals(Phase.Idle, replacementChat.state.first { it.option?.chat == replacement }.phase)
+
+                    connection.disconnect()
+                    index++
+                    connection.connect()
+                    val (freshChat, originalPi) = connection.discoveredChat(after = replacementChat)
+                    assertEquals(pi.key, originalPi.key)
+                    assertNull(freshChat.state.value.option)
+                    freshChat.select(originalPi.terminal.id)
+                    val fresh = freshChat.state.first { it.draft?.editable == true }
+                    assertEquals(Phase.Idle, fresh.phase)
+                    assertFalse(fresh.canReconnect)
+                    assertEquals("new draft", fresh.draft?.text)
+                    assertEquals(
+                        listOf("prompt-v4"),
+                        writes
+                            .map {
+                                Json
+                                    .parseToJsonElement(
+                                        it,
+                                    ).jsonObject
+                                    .getValue("op")
+                                    .jsonPrimitive.content
+                            }.filter { it != "identity" },
+                    )
+                }
+            } finally {
+                connection.disconnect()
+                coroutineContext.job.children.forEach { it.cancel() }
+            }
+        }
+
+    private fun CoroutineScope.foregroundConnection(
+        drafts: DraftController,
+        open: suspend (ForegroundConnection.Command) -> ByteStreamTransport,
+    ) = ForegroundConnection(
+        java.util.UUID.randomUUID(),
+        this,
+        Dispatchers.Unconfined,
+        { drafts },
+        connectionFactory = { openTransport ->
+            CoreConnection({ openTransport(ForegroundConnection.Command.CORE) }) { pid ->
+                openTransport(ForegroundConnection.Command.PiSocket(pid.toString()))
+            }
+        },
+    ) { _, command -> open(command) }
+
+    private suspend fun ForegroundConnection.discoveredChat(after: ChatController? = null): Pair<ChatController, LiveSession> {
+        val chat = checkNotNull(access.first { it.live?.chat?.let { chat -> chat !== after } == true }.live).chat
+        val state = chat.state.first { it.sessions.singleOrNull()?.chat != null }
+        return chat to checkNotNull(state.sessions.single().chat)
+    }
+
+    @Test
     fun coreReplacementRecoversOriginalPiTurnWithoutReplayingAndKeepsEditedDraft() = recoverAfterReplacement(streamed = true)
 
     @Test
@@ -654,21 +774,12 @@ class DynamicCoreSessionsTest {
                     Triple("101", "pi-42", "leaf"),
                     Triple("100", "other-session", "leaf"),
                     Triple("100", "pi-42", "advanced"),
+                    Triple("100", "pi-42", "advanced"),
                 )
             val cores = identities.map { DiscoveryCore(listOf(record("t1", 42))) }
             var index = 0
             val connection =
-                ForegroundConnection(
-                    java.util.UUID.randomUUID(),
-                    this,
-                    Dispatchers.Unconfined,
-                    { drafts },
-                    connectionFactory = { open ->
-                        CoreConnection({ open(ForegroundConnection.Command.CORE) }) { pid ->
-                            open(ForegroundConnection.Command.PiSocket(pid.toString()))
-                        }
-                    },
-                ) { _, command ->
+                foregroundConnection(drafts) { command ->
                     when (command) {
                         ForegroundConnection.Command.CORE -> {
                             cores[index]
@@ -688,15 +799,7 @@ class DynamicCoreSessionsTest {
 
             suspend fun generation(action: suspend (ChatController, LiveSession) -> Unit) {
                 withTimeout(5_000) {
-                    val chat = checkNotNull(connection.access.first { it.live?.chat?.let { chat -> chat !== previous } == true }.live).chat
-                    val pi =
-                        checkNotNull(
-                            chat.state
-                                .first { it.sessions.singleOrNull()?.chat != null }
-                                .sessions
-                                .single()
-                                .chat,
-                        )
+                    val (chat, pi) = connection.discoveredChat(after = previous)
                     previous = chat
                     action(chat, pi)
                 }
@@ -733,6 +836,12 @@ class DynamicCoreSessionsTest {
                     val settled = chat.state.first { !it.reconnecting && it.phase is Phase.Settled }
                     assertEquals(Phase.Settled("partial result", TextCompleteness.Unknown), settled.phase)
                     assertEquals(if (streamed) "new draft" else "", settled.draft?.text)
+                }
+                generation { chat, _ ->
+                    val restored = chat.state.first { it.draft?.editable == true }
+                    assertEquals(Phase.Settled("partial result", TextCompleteness.Unknown), restored.phase)
+                    assertEquals(if (streamed) "new draft" else "", restored.draft?.text)
+                    assertFalse(restored.canReconnect)
                 }
                 val (prompt, status) = commands
                 assertEquals(2, commands.size)
@@ -1154,6 +1263,7 @@ private class IdentityReply(
     sessionId: String = "pi-$pid",
     private val holdTurnOpen: Boolean = false,
     private val turnReply: ((JsonObject) -> String)? = null,
+    private val awaitTurnEnd: suspend () -> Unit = {},
 ) : ByteStreamTransport {
     private var bytes =
         (
@@ -1186,7 +1296,10 @@ private class IdentityReply(
         length: Int,
     ): Int {
         if (index == bytes.size) {
-            if (turn && holdTurnOpen) awaitCancellation()
+            if (turn) {
+                if (holdTurnOpen) awaitCancellation()
+                awaitTurnEnd()
+            }
             return -1
         }
         val count = minOf(length, bytes.size - index)
