@@ -1,0 +1,80 @@
+API 36 / 2026-12-25 UTC / sanitized excerpts in test order
+Only public fingerprints, counts and status. Commands abbreviated; see storage-api36.md.
+
+disk  R01Tf3320disk  net:[4026533059]  emulator-5690 device
+Wifi is disabled
+Active default network: none
+mobile_data=0 airplane-mode=enabled
+  * com.android.localtransport/.LocalTransport
+Backup Manager currently enabled
+
+seed: SEED_PASS / INSTRUMENTATION_CODE: -1
+Package jp.ydog.kelpi.k02backup with result: Success
+Backup finished with result: Success
+  1 : Local disk image
+Auto-restore is disabled
+fixture uninstall/install: Success / Success
+fresh: FRESH_PASS / INSTRUMENTATION_CODE: -1
+Scheduling restore: Local disk image
+restoreStarting: 1 packages
+onUpdate: 1 = jp.ydog.kelpi.k02backup
+restoreFinished: 0
+verify: RESTORE_PASS / INSTRUMENTATION_CODE: -1
+
+ordinary uid=10151
+pkgFlags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ]
+picker: Tf3320.pem / public matches True / removed
+Saved host / w01@127.0.0.1:22222 / Connection failed
+force-stop: stopped / LaunchState: COLD / Saved host / Disconnected
+files 2 profiles 1 keys 0
+markers 55 matched 0
+scanstatus=0
+Package jp.ydog.kelpi with result: Backup is not allowed
+Backup finished with result: Success
+  1 : Local disk image
+Auto-restore is disabled
+ordinary uninstall/install: Success / Success
+ordinary uid=10153
+fresh before and after COLD / SSH setup:
+files 0 profiles 0 keys 0
+markers 55 matched 0
+scanstatus=0
+  * com.android.localtransport/.LocalTransport
+Scheduling restore: Local disk image
+restoreStarting: 0 packages
+restoreFinished: 0
+post-restore before and after COLD / SSH setup:
+files 1 profiles 0 keys 0
+markers 55 matched 0
+scanstatus=0
+Wifi is disabled
+Active default network: none
+disk log scanner
+START
+boundaries 1 1 warnings 0 records 3809
+markers 55 matched 0
+collector rc=0 lease rc=0
+
+auth  R01Tf3320auth  net:[4026533119]  emulator-5690 device
+host-17 tcp:22222 tcp:22222
+ordinary uid=10150
+picker: Tf3320.pem / public matches True / removed
+RSA accepts for w01 before save: 0
+Connected / Select a session / t1
+port 53001 RSA SHA256:+6WrstypXoR6DF3DYZBgudsZcFdxspd+WlykBhRV+hI
+port 35841 RSA SHA256:+6WrstypXoR6DF3DYZBgudsZcFdxspd+WlykBhRV+hI
+pid 2280 / stopped / closed / LaunchState: COLD / Disconnected / pid 2846
+RSA accepts before tapping Connect: 2
+Connected / Select a session / t1
+additional accepts:
+port 42213 RSA SHA256:+6WrstypXoR6DF3DYZBgudsZcFdxspd+WlykBhRV+hI
+port 59567 RSA SHA256:+6WrstypXoR6DF3DYZBgudsZcFdxspd+WlykBhRV+hI
+Disconnect / Disconnected
+files 2 profiles 1 keys 0
+markers 56 matched 0
+scanstatus=0
+auth log scanner
+START
+boundaries 1 1 warnings 0 records 2887
+markers 56 matched 0
+collector rc=0 lease rc=0
