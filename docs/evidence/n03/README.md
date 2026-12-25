@@ -111,6 +111,67 @@ adb -H 127.0.0.1 -P "$ANDROID_ADB_SERVER_PORT" kill-server
 
 Confirm that the owned emulator and ADB server have exited before discarding the AVD. For an offline run, leave the namespace after those processes exit. From the host, remove only the private directory created for this run. Verify cleanup before reporting it. Record the APK hash, git revision, API level, image, lock-screen settings, permission results, and any blocked checks.
 
+## Replay the API 36 display matrix
+
+[The capture driver](matrix.py) runs **inside** the disposable environment above. It does not create the environment, grant permission, or judge screenshots. Use the [isolation guide](../test-isolation.md). Copy the script beside the APK before mounting the private `/tmp`. Use the documented AVD name, serial and ports, the N02 AVD configuration with `hw.lcd.density=340` (1080 × 1920), and an English UI. This fits every Post button and the status on one screen. The driver stops rather than tapping a missing or ambiguous target.
+
+Resolve `ANDROID_HOME` with `nix develop`. The flake supplies ADB but not the emulator or image. Use a separately installed API 36 default x86_64 image and emulator. Keep the host namespace IDs exported from before `unshare`. Only after checking the empty server, sole transport, AVD identity, API, fresh installation and unlocked fixture as above, run these commands from the private directory. The PIN is disposable. Stop on any error.
+
+```bash
+set -e
+export N03_BOOT_ID="$(adb_n03 shell cat /proc/sys/kernel/random/boot_id)"
+adb_n03 shell pm grant jp.ydog.kelpi.fixture android.permission.POST_NOTIFICATIONS
+adb_n03 shell settings put system screen_off_timeout 600000
+adb_n03 shell settings put secure lock_screen_show_notifications 1
+adb_n03 shell settings put secure lock_screen_allow_private_notifications 0
+adb_n03 shell locksettings set-pin 2468
+adb_n03 shell locksettings verify --old 2468
+for key in window_animation_scale transition_animation_scale animator_duration_scale; do
+  adb_n03 shell settings put global "$key" 0
+done
+python3 matrix.py Hidden  0 H0
+python3 matrix.py Content 0 C0
+python3 matrix.py Content 1 C1
+python3 matrix.py Hidden  1 H1
+```
+
+The second argument sets Android's sensitive-content switch. Each new output directory contains event folders 1–6 in the table order below. For each event the driver force-stops the fixture, checks that its notification is gone, relaunches it and requires `Setting loaded` and the requested disclosure. It taps the current Post label, requires the exact `Submitted: <event>. Display is not confirmed.` status and checks for one active fixture notification. It saves the submission screen before leaving the app.
+
+With private content disabled, inspect both shade frames for that post, then the locked frame. With private content enabled, inspect the new submission and locked frame only. Check the text, arrows, closed padlock and any occlusion in the images. Reject incomplete groups, stale statuses and overlays. A completed script alone is not a display result. Test lock-screen expansion separately, then follow the cleanup procedure above.
+
+## API 36 synthetic display matrix at 21aa540
+
+This run used the offline fixture APK built at clean revision `21aa540d977e116cc6214060e61668f93039ac06`. The worktree APK and private copy both matched SHA-256 `49f975fa402221be987b56283990a6201dc9356aa9adcce17ef653a8bbd5df51`. The SDK from `nix develop --offline` was `/nix/store/zvxbipk1rjhql8yydgg7qy6bfbiv7w4z-androidsdk/libexec/android-sdk`. Its ADB operated a fresh Android 16 AVD (emulator 37.3.9, API 36 default x86_64 revision 2, build `BE2A.250530.026.D1`). The private network had only loopback and no routes. The fixture was absent before installation. Android reported notification permission granted after `pm grant`.
+
+The table records rendered bodies. Every notification showed **Kelpi**. Each shade cell covers two separately inspected frames: expanded first, then collapsed. Both showed the same body. The lock columns record collapsed views only. **Hide** and **Show** are Android settings, not fixture preferences.
+
+| Synthetic event | Fixture | Shade (both) | Locked: Hide | Locked: Show |
+| --- | --- | --- | --- | --- |
+| Task completed | Hidden | New activity | New activity | New activity |
+| Task completed | Content | Task completed | New activity | Task completed |
+| Input needed | Hidden | New activity | New activity | New activity |
+| Input needed | Content | Input needed | New activity | Input needed |
+| Processing interrupted | Hidden | New activity | New activity | New activity |
+| Processing interrupted | Content | Processing interrupted | New activity | Processing interrupted |
+| Session ended | Hidden | New activity | New activity | New activity |
+| Session ended | Content | Session ended | New activity | Session ended |
+| Terminal bell | Hidden | New activity | New activity | New activity |
+| Terminal bell | Content | Terminal bell | New activity | Terminal bell |
+| Terminal notification | Hidden | New activity | New activity | New activity |
+| Terminal notification | Content | Terminal notification | New activity | Terminal notification |
+
+The 72 screenshots comprised 24 fresh submission controls, 12 expanded and 12 collapsed shade views, and 24 collapsed lock-screen views. Review matched the disclosure and exact submitted event to the notification images, including Session ended and Terminal bell. No rows use earlier attempts. The hierarchy located controls and checked status, not rendered text.
+
+Android rejected an incorrect PIN and accepted the configured PIN. For every locked capture, the screen showed a closed padlock, `dumpsys trust` reported `deviceLocked=1` before and after capture, and the settings read back as `lock_screen_show_notifications=1` and `lock_screen_allow_private_notifications=0` (Hide) or `1` (Show). The driver verified unlock between posts.
+
+**Expanded lock screen: blocked.** In a separate setup check, tapping the locked notification's down arrow opened the shade with quick settings while the device remained locked. This is not an expanded lock-screen result. This run does not establish ordinary-launcher behavior, physical-device behavior, delivery or full N03 acceptance.
+
+### Independent cleanup check
+
+The final identity guard stopped the normal uninstall sequence. There is no confirmed in-guest uninstall. The exit handler stopped the owned emulator and ADB server and found no listeners on 5610, 5611 or 15758. The fixture was discarded with the disposable AVD.
+
+From the host, the launcher (800768), ADB (800838) and emulator (800856) matched the recorded user, mount and network namespaces before teardown. All three PIDs disappeared from `/proc`. The first `lsns` check still counted one process. A subsequent host check found none of the three namespaces (4026533056, 4026533057, 4026533058). The private directory containing the AVD, home, APK copy and captures was removed and its absence verified.
+
 ## API 36 display coverage attempt
 
 The fixture was built from clean revision `9310cd27fc23f12c716be420167d969e2234c796`. Its APK SHA-256 was `7d488f0b9e27f80b83667ba4ec301a9333d042bd85e39027726d00756665fe54`. The emulator used the API 36 default x86_64 system image, revision 2, Android 16 build `BE2A.250530.026.D1`. The fixture was installed on a fresh AVD using a private ADB server. A private network namespace had only loopback and no routes. No SSH host or external service was used.
