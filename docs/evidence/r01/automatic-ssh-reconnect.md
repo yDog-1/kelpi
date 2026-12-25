@@ -25,8 +25,10 @@ The W01 launcher creates a private ADB server, emulator, network and guest. Only
 Save stdout and stderr together. The replay prints the APK digest, selected UI labels, connection log, Pi identity and receipt counts. Do not retain raw UI dumps, serial output or key files. Require both `NAMESPACE CLEANUP PASS` and `SCRATCH CLEANUP PASS`, even on failure.
 
 - Exit 0 and `PRODUCT PASS`: the exact finished answer is visible on the same live Pi. The model and Pi each recorded the marker once.
-- Exit 42 and `PRODUCT FAIL`: the same terminal is connected but the finished answer is missing after reconnect. Check the host counts and UI labels.
-- `PRODUCT NOT VERIFIED` or missing evidence: diagnose the failed step. A setup failure is not a reproduction. Treat missing or failed cleanup separately.
+- Exit 42 and `PRODUCT FAIL`: the same terminal is connected and shows **Ready to send** without the exact reply after reconnect. Check the host counts and UI labels.
+- `PRODUCT NOT VERIFIED` or missing evidence: diagnose the failed step. A missing status, a still-processing reply or a setup failure is not a reproduction. Treat missing or failed cleanup separately.
+
+Run the classification controls without an emulator: `python3 -B -m unittest discover -s docs/evidence/r01/reconnect`.
 
 ## Packaged replay results
 
