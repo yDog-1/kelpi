@@ -95,3 +95,9 @@ The test used a fresh API 36 x86-64 AVD with private ADB in a loopback-only name
 | Deny on a separate clean install, then use the app to connect and disconnect. | Android recorded the denial. With permission still denied, **Connect** established SSH and ran the foreground service. The drawer had no Kelpi action. In-app **Disconnect** closed the sockets and removed the service within one second. A private ADB transport interruption required reattaching UiAutomator2 and restoring the reverse mapping before this successful **Connect** and **Disconnect** check. |
 
 The operator removed the reverse mapping, AVD, private ADB, proxy, and SSH fixture. This focused check does not replace the full matrix, the physical-device run, or live Pi verification.
+
+### Reboot with an emulator gateway: blocked
+
+The ordinary debug APK built from `1176653` had SHA-256 `116443b62457a2eaadaf5d4b7aba5c9824b79311f6286e5eb825915b3e5e3a7e`. A fresh, isolated API 36 emulator connected to a disposable SSH/Core guest through `10.0.2.2`, without ADB reverse. Kelpi listed the Core shell, and the guest authenticated Kelpi's generated client key. The fixture ran a Core shell, not Pi.
+
+After Android rebooted, a device-side TCP probe reported `Network is unreachable` for the entire 180-second observation window. The run did not establish that Kelpi stays disconnected after reboot while the host is reachable, or that an intentional **Connect** works afterward. Namespace and scratch cleanup passed. The physical-device run remains pending.
