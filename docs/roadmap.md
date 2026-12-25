@@ -72,10 +72,10 @@ Keep the release focused on one foreground host. The production credential path 
 
 ### R01 public release checks
 
-Run one smoke check through the release candidate's ordinary launcher with the [pinned production renderer](evidence/s04-view/README.md#prepare-the-production-renderer). Use a representative Android device or emulator and a controlled test host.
+Before tagging, build an installable ordinary debug APK from the release candidate commit with the [pinned production renderer](evidence/s04-view/README.md#prepare-the-production-renderer). Use its ordinary launcher for one smoke check on a representative Android device or emulator and a controlled test host. Do not use the unsigned release APK for this check.
 
 1. Reopen a saved host after a cold start.
-2. Send one prompt to an existing Pi session and confirm that Kelpi shows the response.
+2. Attach a second Core client to an existing Pi session. Send one prompt to that session from Kelpi. Confirm that both clients see the response while Kelpi remains connected.
 3. Select a session without structured chat and confirm that it opens in the terminal without a chat composer.
 4. Disconnect Kelpi. Confirm that Kelpi closes its connection and that a second Core client can still use the original Pi process.
 
@@ -86,7 +86,7 @@ Require evidence for checks that the smoke check does not cover:
 - Interrupt a send after Pi accepts it but before Kelpi gets confirmation. Check that Kelpi shows the unknown outcome and reconnects without resending the prompt.
 - Verify that saved drafts return only to their original host and session.
 
-Run these checks separately if needed. Reuse a result when it covers the same code path, build configuration, and relevant Android and host behavior. Record why it applies and rerun affected checks when those conditions change. A relay-based result does not establish behavior on the current direct SSH path.
+Run these checks separately if needed. Reuse a result when it covers the same code path, build configuration, and relevant Android and host behavior. Record why it applies and rerun affected checks when those conditions change. A relay-based result does not establish behavior on the current direct SSH path. Check behavior that depends on the release build type separately. A debug APK does not establish release signing or installation. Use the [R03 download check](releasing.md#verify-the-downloaded-apk) for the published signed APK.
 
 Use isolated disposable resources. Record the commit, APK SHA-256, configuration, and observed outcome. R01 does not require a single uninterrupted test run, a custom runner, or the same full walkthrough on every device. Test differences that affect a support claim, and leave untested configurations out of that claim. If setup fails, record the check as not run.
 

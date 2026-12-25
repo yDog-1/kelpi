@@ -29,7 +29,7 @@ Base64 is not encryption. Do not put the keystore, passwords, or base64 data in 
 
 ## Start the release
 
-Before pushing the tag, complete the [R01 public release checks](roadmap.md#r01-public-release-checks) for the candidate. Confirm that the [compatibility notes](compatibility.md) list only verified capabilities as supported.
+Before pushing the tag, complete the [R01 public release checks](roadmap.md#r01-public-release-checks) for the candidate. Use an installable ordinary debug APK from the candidate commit for the smoke check. The unsigned release rehearsal APK is for build and packaging checks. Confirm that the [compatibility notes](compatibility.md) list only verified capabilities as supported.
 
 A tag push starts the release. Obtain explicit authorization to push the exact tag and publish the APK before pushing. Create an annotated tag at the approved commit, then push only that tag to the canonical repository. Do not move or replace an existing tag.
 
