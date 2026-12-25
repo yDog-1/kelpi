@@ -44,4 +44,14 @@
     <string name="draft_memory_only">Drafts are in memory only</string>
     <string name="draft_saved">Draft saved</string>
     <string name="draft_saving">Saving draft…</string>
+    <string name="inbox_title">Inbox</string>
+    <string name="inbox_empty">No agents available</string>
+    <string name="inbox_needs_you">Needs you</string>
+    <string name="inbox_done">Done</string>
+    <string name="inbox_working">Working</string>
+    <string name="inbox_idle">Idle</string>
+    <string name="inbox_unknown">Unknown</string>
+    <string name="inbox_stale">Unknown · Stale snapshot</string>
+    <string name="inbox_back">Back to Inbox</string>
+    <string name="inbox_agent_unavailable">This agent is no longer available.</string>
 </resources>

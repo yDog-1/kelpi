@@ -58,9 +58,10 @@ internal class ChatController(
     private data class SelectedTerminal(
         val id: TerminalId,
         val chat: ChatSessionKey?,
+        val allowUnavailableChat: Boolean = true,
     ) {
         fun matches(option: SessionOption): Boolean =
-            id == option.terminal.id && (chat == null || option.chat == null || chat == option.chat.key)
+            id == option.terminal.id && (chat == null || chat == option.chat?.key || (allowUnavailableChat && option.chat == null))
     }
 
     private data class Local(
@@ -73,9 +74,10 @@ internal class ChatController(
         fun navigate(
             scope: SpaceScope,
             option: SessionOption? = null,
+            exactAgent: ChatSessionKey? = null,
         ): Local {
-            val chat = option?.chat?.key?.takeUnless { scope == SpaceScope.Flat }
-            val terminal = option?.let { SelectedTerminal(it.terminal.id, chat) }
+            val chat = exactAgent ?: option?.chat?.key?.takeUnless { scope == SpaceScope.Flat }
+            val terminal = option?.let { SelectedTerminal(it.terminal.id, chat, allowUnavailableChat = exactAgent == null) }
             if (scope == selectedScope && terminal == selected) return this
             return copy(selected = terminal, selectedScope = scope, selectionEpoch = selectionEpoch + 1)
         }
@@ -113,10 +115,11 @@ internal class ChatController(
     private fun navigate(
         scope: SpaceScope,
         option: SessionOption? = null,
+        exactAgent: ChatSessionKey? = null,
     ) {
         pendingSelection = null
         recovery?.selection = option?.chat?.let { ChatRecovery.Selection(scope, it.key) }
-        local.value = local.value.navigate(scope, option)
+        local.value = local.value.navigate(scope, option, exactAgent)
     }
 
     val state =
@@ -154,6 +157,12 @@ internal class ChatController(
         val flat = currentView().groups.first()
         val option = flat.sessions.firstOrNull { it.terminal.id == terminal } ?: return
         navigate(flat.scope, option)
+    }
+
+    fun selectAgent(agent: ChatSessionKey): Boolean {
+        val option = client.sessions.value.singleOrNull { it.chat?.key == agent } ?: return false
+        navigate(SpaceScope.Flat, option, exactAgent = agent)
+        return true
     }
 
     fun selectScope(
