@@ -79,11 +79,14 @@ class NotificationFixtureActivity : ComponentActivity() {
                     }) { Text("Request notification permission") }
                     Button(enabled = !busy, onClick = { settingsOpen = true }) { Text("Notification settings") }
                     if (settingsOpen) {
-                        NotificationSettings(onDismiss = {
-                            settingsOpen = false
-                            busy = true
-                            reload++
-                        })
+                        NotificationSettings(
+                            onDismiss = {
+                                settingsOpen = false
+                                busy = true
+                                reload++
+                            },
+                            clearActivityNotifications = { publisher.cancelActivityNotifications() },
+                        )
                     }
                     Button(onClick = {
                         activeSnapshot =

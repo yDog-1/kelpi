@@ -87,6 +87,7 @@ private fun LauncherScreen(
     val pendingRemoval = state.pendingRemoval
     val savedHostId = state.id
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
+    var notificationSettingsOpen by remember { mutableStateOf(false) }
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when {
@@ -113,7 +114,11 @@ private fun LauncherScreen(
                 }
 
                 savedHostId == null -> {
-                    SetupScreen(saving = state.busy, onSubmit = { model.save(it, startConnection) })
+                    SetupScreen(
+                        saving = state.busy,
+                        onSubmit = { model.save(it, startConnection) },
+                        onNotificationSettings = { notificationSettingsOpen = true },
+                    )
                 }
 
                 else -> {
@@ -209,6 +214,12 @@ private fun LauncherScreen(
                                         enabled = controls.remove,
                                         modifier = Modifier.testTag("remove"),
                                     ) { Text("Remove host") }
+                                    if (!controls.showConnected) {
+                                        TextButton(
+                                            onClick = { notificationSettingsOpen = true },
+                                            modifier = Modifier.testTag("notification-settings"),
+                                        ) { Text("Activity notification settings") }
+                                    }
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                         ConnectionNotificationButton()
                                     }
@@ -222,6 +233,9 @@ private fun LauncherScreen(
                 }
             }
         }
+    }
+    if (notificationSettingsOpen) {
+        NotificationSettings(onDismiss = { notificationSettingsOpen = false })
     }
     removalSubject?.let { expectedId ->
         AlertDialog(

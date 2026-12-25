@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -22,7 +24,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import jp.ydog.kelpi.notification.AndroidNotificationPublisher
 import jp.ydog.kelpi.persistence.DraftStore
 import jp.ydog.kelpi.persistence.NotificationDisclosure
 import kotlinx.coroutines.CancellationException
@@ -31,7 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun NotificationSettings(onDismiss: () -> Unit) {
+internal fun NotificationSettings(
+    onDismiss: () -> Unit,
+    clearActivityNotifications: (() -> Unit)? = null,
+) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf<NotificationDisclosure?>(null) }
@@ -57,7 +61,7 @@ internal fun NotificationSettings(onDismiss: () -> Unit) {
         scope.launch {
             try {
                 if (selected == NotificationDisclosure.Content && value == NotificationDisclosure.Hidden) {
-                    AndroidNotificationPublisher(context).cancelActivityNotifications()
+                    clearActivityNotifications?.invoke()
                 }
                 withContext(Dispatchers.IO) { DraftStore(context).use { it.setNotificationDisclosure(value) } }
                 selected = value
@@ -75,11 +79,18 @@ internal fun NotificationSettings(onDismiss: () -> Unit) {
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Notification content") },
         text = {
-            Column(Modifier.selectableGroup()) {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                 Text(
-                    "Choose what notifications may show. Public lock screen notifications remain generic. " +
-                        "If Android allows sensitive notifications on the lock screen, the event kind may appear there. " +
-                        "Prompt and tool content is never shown. Switching to generic activity clears existing activity notifications.",
+                    if (clearActivityNotifications == null) {
+                        "Agent activity delivery is not available yet. Choose what future activity notifications may show. " +
+                            "Public lock screen notifications remain generic. If Android allows sensitive notifications " +
+                            "on the lock screen, the event kind may appear there. Prompt and tool content is never shown."
+                    } else {
+                        "Choose what notifications may show. Public lock screen notifications remain generic. " +
+                            "If Android allows sensitive notifications on the lock screen, the event kind may appear there. " +
+                            "Prompt and tool content is never shown. " +
+                            "Switching to generic activity clears existing activity notifications."
+                    },
                 )
                 if (selected == null && error == null) Text("Loading…")
                 if (selected != null) {
