@@ -112,10 +112,14 @@ data class LayoutState(
     val current: Boolean = false,
 )
 
-private val noLayout = MutableStateFlow(LayoutState())
+internal enum class InventoryFreshness { UNKNOWN, STALE, CURRENT }
 
-interface SessionClient {
+private val noLayout = MutableStateFlow(LayoutState())
+private val currentInventory = MutableStateFlow(InventoryFreshness.CURRENT)
+
+internal interface SessionClient {
     val layout: StateFlow<LayoutState> get() = noLayout
+    val inventoryFreshness: StateFlow<InventoryFreshness> get() = currentInventory
     val sessions: StateFlow<List<SessionOption>>
     val runs: StateFlow<Map<ChatSessionKey, ChatRun>>
 

@@ -7,6 +7,8 @@
     <string name="preview_label">Message preview</string>
     <string name="chat_title">Chat</string>
     <string name="chat_select_session">Select a session</string>
+    <string name="chat_inventory_unknown">Terminal list not yet verified.</string>
+    <string name="chat_inventory_stale">Terminal list may be out of date.</string>
     <string name="chat_all_terminals">All terminals</string>
     <string name="chat_unplaced_terminals">Unplaced</string>
     <string name="chat_space_selector">Space: %1$s</string>

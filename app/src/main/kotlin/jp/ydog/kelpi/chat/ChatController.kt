@@ -5,6 +5,7 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
+import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
@@ -121,7 +122,7 @@ internal class ChatController(
     val state =
         combine(
             local,
-            combine(client.sessions, client.layout, ::Pair),
+            combine(client.sessions, client.layout, client.inventoryFreshness) { _, _, _ -> Unit },
             client.runs,
             drafts.drafts,
             trust,
@@ -302,7 +303,17 @@ internal class ChatController(
                 previous
             }
         local.value = selection
-        return view(selection, sessions, groups, option, layout, client.runs.value, drafts.drafts.value, trust.value)
+        return view(
+            selection,
+            sessions,
+            groups,
+            option,
+            layout,
+            client.inventoryFreshness.value,
+            client.runs.value,
+            drafts.drafts.value,
+            trust.value,
+        )
     }
 
     private fun restoreSelection(
@@ -322,6 +333,7 @@ internal class ChatController(
         groups: List<BrowserGroup>,
         option: SessionOption?,
         layout: LayoutState,
+        inventoryFreshness: InventoryFreshness,
         runs: Map<ChatSessionKey, ChatRun>,
         drafts: Map<PiSessionId, DraftState>,
         trust: HostTrustState,
@@ -352,6 +364,7 @@ internal class ChatController(
                 (!layout.current || layout.snapshot?.hasPaneMembership(local.selectedScope.id, chat.terminal.id.value) != true)
         return ChatViewState(
             sessions = sessions,
+            inventoryFreshness = inventoryFreshness,
             phases = phases,
             groups = groups,
             selectedScope = local.selectedScope,
@@ -373,6 +386,7 @@ internal class ChatController(
 
 internal data class ChatViewState(
     val sessions: List<SessionOption>,
+    val inventoryFreshness: InventoryFreshness,
     val phases: Map<ChatSessionKey, Phase>,
     val groups: List<BrowserGroup>,
     val selectedScope: SpaceScope,
