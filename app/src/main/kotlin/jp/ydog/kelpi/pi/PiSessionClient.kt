@@ -91,7 +91,7 @@ class PiSessionClient internal constructor(
     private val requireProductionIdentity: Boolean = false,
     private val requireForeground: Boolean = false,
     private val turns: PiTurnCheckpoints? = null,
-    restoredTurn: PiTurnCheckpoint? = null,
+    restoredTurn: PiTurnCheckpoint.Interrupted? = null,
     private val open: suspend () -> ByteStreamTransport,
 ) : SessionClient {
     constructor(endpoint: PiSshEndpoint, scope: CoroutineScope) : this(endpoint.session, scope, open = endpoint::open)
@@ -101,7 +101,7 @@ class PiSessionClient internal constructor(
         scope: CoroutineScope,
         requireForeground: Boolean = false,
         turns: PiTurnCheckpoints? = null,
-        restoredTurn: PiTurnCheckpoint? = null,
+        restoredTurn: PiTurnCheckpoint.Interrupted? = null,
         open: suspend () -> ByteStreamTransport,
     ) : this(attachment.session, scope, attachment.permit, attachment.production, requireForeground, turns, restoredTurn, open)
 
@@ -147,7 +147,7 @@ class PiSessionClient internal constructor(
                 }
             if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
             submission = pending
-            turns?.start(session, request, pending.token)
+            val previousCheckpoint = turns?.start(session, request, pending.token)
             currentRun = null
             worker =
                 scope.launch {
@@ -237,7 +237,7 @@ class PiSessionClient internal constructor(
                                 val untrusted = trustFailure
                                 when {
                                     untrusted != null -> {
-                                        turns?.forget(expected.key)
+                                        turns?.rollbackUnsent(expected.key, pending.token, previousCheckpoint)
                                         currentRun = null
                                         result.completeExceptionally(untrusted)
                                     }
@@ -338,10 +338,11 @@ class PiSessionClient internal constructor(
         pending: Submission,
         receipt: Settlement,
     ) {
-        turns?.settle(expected.key)
+        val run = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
+        turns?.settle(run)
         predecessor = pending.token
         attachPermit = null
-        currentRun = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
+        currentRun = run
         publishCursor(session.copy(leaf = receipt.leaf))
     }
 
