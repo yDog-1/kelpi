@@ -1,0 +1,20 @@
+API 26 | selected output of the corrected disposable lease
+No product APK, key or raw log record present.
+
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+OSR1.180418.004
+Wi-Fi is disabled
+    mDataConnectionState=0
+Active default network: none
+window_s 48 through_end_read true intentional_stop signal: killed stderr_bytes 0
+records 203 main/system/crash 189 14 0 headers24/28 0 203 malformed 0 near_limit 0
+sent 49 received 49 order_errors 0 action_errors 4 chatty 1 identical 1 expire 0 shell_chatty 0 dropped 0
+Wi-Fi is disabled
+    mDataConnectionState=0
+Active default network: none
+PRODUCT NOT VERIFIED
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+Lease exit: 0

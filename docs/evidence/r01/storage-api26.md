@@ -1,6 +1,6 @@
 # R01: imported SSH key and LocalTransport on Android 8.0 (API 26)
 
-**Logs unknown.** Preflight found Android `chatty` suppression indicators. Neither lease established continuous coverage from before key generation through the last check. There is no negative log result.
+**Logs unknown.** Preflight found Android `chatty` suppression indicators. Neither lease established continuous coverage from before key generation through the last check. There is no negative log result. A [separate live control](storage-api26-log-control.md) later found suppression between its start and end markers without installing Kelpi. That control did not scan for key material.
 
 OpenSSH accepted the imported RSA key on a new connection after a force-stop. In a separate offline lease, the saved profile survived restart but did not return after reinstall or explicit restore. LocalTransport restored the independent positive canary and neither negative control. No private-key marker matched in the sampled app files. See the [sanitized observations](storage-api26.txt) for fingerprints, PIDs, ports, scan counts and restore results.
 
