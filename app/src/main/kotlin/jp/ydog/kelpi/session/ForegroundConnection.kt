@@ -370,8 +370,11 @@ internal class ForegroundConnection(
                 open(profileId, command)
             } catch (failure: HostTrustFailure) {
                 synchronized(lock) {
-                    if (state.value.phase != Phase.Closed) {
-                        setState(state.value.copy(trustFailure = failure.reason))
+                    context.ensureActive()
+                    val current = state.value
+                    when (current.phase) {
+                        Phase.Connecting, Phase.Reconnecting, is Phase.Ready -> setState(current.copy(trustFailure = failure.reason))
+                        else -> Unit
                     }
                 }
                 throw failure
