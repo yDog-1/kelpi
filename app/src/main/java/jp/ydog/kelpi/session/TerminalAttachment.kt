@@ -92,9 +92,12 @@ class TerminalAttachment internal constructor(
         }
     }
 
-    suspend fun write(bytes: ByteArray) {
-        lock.withLock { if (active) stream.write(bytes) }
-    }
+    suspend fun write(bytes: ByteArray): Boolean =
+        lock.withLock {
+            if (!active) return@withLock false
+            stream.write(bytes)
+            true
+        }
 
     suspend fun automaticInput(bytes: ByteArray) {
         lock.withLock { if (active) stream.writeAutomaticInput(bytes) }

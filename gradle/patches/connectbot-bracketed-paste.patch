@@ -1,0 +1,118 @@
+diff --git a/lib/src/main/cpp/Terminal.cpp b/lib/src/main/cpp/Terminal.cpp
+index 396fab5..177c68c 100644
+--- a/lib/src/main/cpp/Terminal.cpp
++++ b/lib/src/main/cpp/Terminal.cpp
+@@ -1096,6 +1096,11 @@ int Terminal::invokeOscSequence(int command, const std::string& payload, int cur
+     return result;
+ }
+ 
++bool Terminal::bracketedPasteEnabled() {
++    std::scoped_lock lock(mLock);
++    return mVt && vterm_state_get_bracketed_paste(vterm_obtain_state(mVt));
++}
++
+ // Line info retrieval
+ bool Terminal::getLineContinuation(int row) {
+     std::scoped_lock lock(mLock);
+@@ -1269,6 +1274,12 @@ Java_org_connectbot_terminal_TerminalNative_nativeGetLineContinuation(JNIEnv* /*
+     return term->getLineContinuation(row);
+ }
+ 
++JNIEXPORT jboolean JNICALL
++Java_org_connectbot_terminal_TerminalNative_nativeGetBracketedPasteEnabled(JNIEnv* /* env */, jobject /* thiz */, jlong ptr) {
++    auto* term = reinterpret_cast<Terminal*>(ptr);
++    return term->bracketedPasteEnabled() ? JNI_TRUE : JNI_FALSE;
++}
++
+ JNIEXPORT jint JNICALL
+ Java_org_connectbot_terminal_TerminalNative_nativeSetBoldHighbright(JNIEnv* /* env */, jobject /* thiz */,
+                                                                      jlong ptr, jboolean enabled) {
+diff --git a/lib/src/main/cpp/Terminal.h b/lib/src/main/cpp/Terminal.h
+index c006ec8..32433e8 100644
+--- a/lib/src/main/cpp/Terminal.h
++++ b/lib/src/main/cpp/Terminal.h
+@@ -67,6 +67,7 @@ public:
+ 
+     // Line info retrieval (for continuation/soft-wrap detection)
+     bool getLineContinuation(int row);
++    bool bracketedPasteEnabled();
+ 
+     // Color configuration
+     int setPaletteColors(const uint32_t* colors, int count);
+diff --git a/lib/src/main/cpp/libvterm/include/vterm.h b/lib/src/main/cpp/libvterm/include/vterm.h
+index 44e1502..4c1ce49 100644
+--- a/lib/src/main/cpp/libvterm/include/vterm.h
++++ b/lib/src/main/cpp/libvterm/include/vterm.h
+@@ -462,6 +462,7 @@ void *vterm_state_get_cbdata(VTermState *state);
+ void  vterm_state_set_unrecognised_fallbacks(VTermState *state, const VTermStateFallbacks *fallbacks, void *user);
+ void *vterm_state_get_unrecognised_fbdata(VTermState *state);
+ 
++int vterm_state_get_bracketed_paste(const VTermState *state);
+ void vterm_state_reset(VTermState *state, int hard);
+ void vterm_state_get_cursorpos(const VTermState *state, VTermPos *cursorpos);
+ void vterm_state_get_default_colors(const VTermState *state, VTermColor *default_fg, VTermColor *default_bg);
+diff --git a/lib/src/main/cpp/libvterm/src/state.c b/lib/src/main/cpp/libvterm/src/state.c
+index ce8e034..c8d102f 100644
+--- a/lib/src/main/cpp/libvterm/src/state.c
++++ b/lib/src/main/cpp/libvterm/src/state.c
+@@ -2069,6 +2069,11 @@ VTermState *vterm_obtain_state(VTerm *vt)
+   return state;
+ }
+ 
++int vterm_state_get_bracketed_paste(const VTermState *state)
++{
++  return state->mode.bracketpaste;
++}
++
+ void vterm_state_reset(VTermState *state, int hard)
+ {
+   state->scrollregion_top = 0;
+diff --git a/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt b/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt
+index 2ed255d..6525ee1 100644
+--- a/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt
++++ b/lib/src/main/java/org/connectbot/terminal/TerminalEmulator.kt
+@@ -80,6 +80,9 @@ enum class TerminalOutputOrigin { Keyboard, TerminalReply }
+ 
+ sealed interface TerminalEmulator : AutoCloseable {
+     override fun close()
++
++    /** Current DEC private mode 2004, as last processed by the terminal. */
++    val bracketedPasteEnabled: Boolean
+     /**
+      * Write data to the terminal (from PTY/transport).
+      */
+@@ -425,6 +428,9 @@ internal class TerminalEmulatorImpl(
+     /**
+      * Write data to the terminal (from PTY/transport).
+      */
++    override val bracketedPasteEnabled: Boolean
++        get() = terminalNative.getBracketedPasteEnabled()
++
+     override fun writeInput(data: ByteArray, offset: Int, length: Int) {
+         terminalNative.writeInput(data, offset, length)
+     }
+diff --git a/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt b/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt
+index 625be1f..20f44c5 100644
+--- a/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt
++++ b/lib/src/main/java/org/connectbot/terminal/TerminalNative.kt
+@@ -219,6 +219,12 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+         close()
+     }
+ 
++    @Synchronized
++    fun getBracketedPasteEnabled(): Boolean {
++        checkNotClosed()
++        return nativeGetBracketedPasteEnabled(nativePtr)
++    }
++
+     // Native method declarations
+     private external fun nativeInit(callbacks: TerminalCallbacks): Long
+     private external fun nativeDestroy(ptr: Long): Int
+@@ -231,6 +237,7 @@ internal class TerminalNative(callbacks: TerminalCallbacks) : AutoCloseable {
+     private external fun nativeSetPaletteColors(ptr: Long, colors: IntArray, count: Int): Int
+     private external fun nativeSetDefaultColors(ptr: Long, fgColor: Int, bgColor: Int): Int
+     private external fun nativeGetLineContinuation(ptr: Long, row: Int): Boolean
++    private external fun nativeGetBracketedPasteEnabled(ptr: Long): Boolean
+     private external fun nativeSetBoldHighbright(ptr: Long, enabled: Boolean): Int
+ 
+     companion object {

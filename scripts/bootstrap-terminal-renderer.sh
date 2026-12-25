@@ -44,7 +44,11 @@ if [[ $downloads == false ]]; then
 fi
 
 patch="$root/docs/evidence/s04/connectbot-origin-close.patch"
+bracketed_patch="$root/gradle/patches/connectbot-bracketed-paste.patch"
+ime_patch="$root/gradle/patches/connectbot-ime-view.patch"
 check_hash "$patch_sha" "$patch"
+check_hash "$bracketed_patch_sha" "$bracketed_patch"
+check_hash "$ime_patch_sha" "$ime_patch"
 work=$(mktemp -d "$root/.terminal-publish.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 src="$work/source"
@@ -54,14 +58,16 @@ mkdir -p "$notices"
 git clone --quiet --no-local --no-checkout "$source_repo" "$src"
 git -C "$src" -c advice.detachedHead=false checkout --quiet "$engine"
 git -C "$src" apply --index "$patch"
+git -C "$src" apply --index "$bracketed_patch"
+git -C "$src" apply --index "$ime_patch"
 [[ $(git -C "$src" write-tree) == "$patched" ]] || fail 'The patched ConnectBot tree does not match the pin.'
 [[ $(git -C "$src" rev-parse "$patched:lib/src/main/cpp") == "$native" ]] || fail 'The native source tree does not match the pin.'
 cp "$src/LICENSE" "$notices/CONNECTBOT-APACHE-2.0.txt"
 cp "$src/lib/src/main/cpp/libvterm/LICENSE" "$notices/LIBVTERM-MIT.txt"
 check_hash "$apache_sha" "$notices/CONNECTBOT-APACHE-2.0.txt"
 check_hash "$mit_sha" "$notices/LIBVTERM-MIT.txt"
-printf 'ConnectBot termlib, Copyright 2025 Kenny Root.\nUpstream %s with local output-origin and close patch %s.\n' \
-    "$engine" "$patch_sha" > "$notices/CONNECTBOT-MODIFICATIONS.txt"
+printf 'ConnectBot termlib, Copyright 2025 Kenny Root.\nUpstream %s with local patches in order:\noutput-origin and close: %s\nbracketed paste: %s\nIME view: %s\n' \
+    "$engine" "$patch_sha" "$bracketed_patch_sha" "$ime_patch_sha" > "$notices/CONNECTBOT-MODIFICATIONS.txt"
 check_hash "$modifications_sha" "$notices/CONNECTBOT-MODIFICATIONS.txt"
 
 printf 'Building ConnectBot %s (patched tree %s) with installed NDK %s and CMake %s.\n' "$engine" "$patched" "$ndk" "$cmake"

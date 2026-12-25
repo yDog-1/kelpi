@@ -208,6 +208,11 @@ if (fixture || jvmOnly) {
         "Missing or invalid terminal renderer in $local. Run " +
             "scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-license$release; see docs/evidence/s04-view."
     }
+    if (production) {
+        android.sourceSets.getByName("testDebug") {
+            kotlin.directories.add("src/testTerminal/kotlin")
+        }
+    }
     for (type in enabledTypes) {
         android {
             if (!production) {

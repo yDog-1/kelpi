@@ -8,6 +8,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -24,11 +26,11 @@ class TerminalAttachmentTest {
             stream.events.send(TerminalEvent.Resize(80u, 24u))
             stream.events.send(TerminalEvent.Data("after".encodeToByteArray()))
             stream.events.send(TerminalEvent.Closed)
-            attachment.write("key".encodeToByteArray())
+            assertTrue(attachment.write("key".encodeToByteArray()))
             attachment.automaticInput("reply".encodeToByteArray())
             attachment.viewportResize(100u, 30u)
             attachment.receive()
-            attachment.write("late".encodeToByteArray())
+            assertFalse(attachment.write("late".encodeToByteArray()))
             attachment.close()
             assertEquals(listOf("data:before", "resize:80:24", "data:after"), engine.events)
             assertEquals(listOf("human:key", "automatic:reply", "resize:100:30"), stream.sent)

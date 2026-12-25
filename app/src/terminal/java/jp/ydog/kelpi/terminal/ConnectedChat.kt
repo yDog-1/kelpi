@@ -1,8 +1,7 @@
 package jp.ydog.kelpi.terminal
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
@@ -26,6 +25,7 @@ internal fun ConnectedChat(
     attach: TerminalAttach,
     chat: ChatController,
     ownerScope: CoroutineScope,
+    openComposer: (TerminalComposerTarget) -> Unit,
 ) {
     var target by remember(chat) { mutableStateOf<TerminalTarget?>(null) }
     val terminal = target
@@ -34,19 +34,21 @@ internal fun ConnectedChat(
     } else {
         var keyboard by remember(terminal) { mutableStateOf(false) }
         BackHandler { target = null }
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth()) {
-                Button(onClick = { target = null }) { Text("Back to chat") }
-                Button(onClick = { keyboard = !keyboard }) { Text("Keyboard") }
-            }
-            Text(terminal.id.value)
-            TerminalPane(
-                attach,
-                terminal,
-                Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "Terminal pane" },
-                showKeyboard = keyboard,
-                ownerScope = ownerScope,
-            )
-        }
+        TerminalPane(
+            attach,
+            terminal,
+            Modifier.fillMaxSize().semantics { contentDescription = "Terminal pane" },
+            showKeyboard = keyboard,
+            ownerScope = ownerScope,
+            openComposer = openComposer,
+            toolbar = { compose ->
+                FlowRow(Modifier.fillMaxWidth()) {
+                    Button(onClick = { target = null }) { Text("Back to chat") }
+                    Button(onClick = { keyboard = !keyboard }) { Text("Keyboard") }
+                    Button(onClick = { compose?.invoke() }, enabled = compose != null) { Text("Paste text") }
+                }
+                Text(terminal.id.value)
+            },
+        )
     }
 }

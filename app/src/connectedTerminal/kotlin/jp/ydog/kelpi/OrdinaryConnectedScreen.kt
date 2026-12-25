@@ -1,9 +1,12 @@
 package jp.ydog.kelpi
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.terminal.ConnectedChat
+import jp.ydog.kelpi.terminal.TerminalComposerDialog
+import jp.ydog.kelpi.terminal.TerminalComposerHost
 import kotlinx.coroutines.CoroutineScope
 
 internal const val HAS_TERMINAL_RENDERER = true
@@ -13,6 +16,9 @@ internal fun OrdinaryConnectedScreen(
     attach: TerminalAttach,
     chat: ChatController,
     ownerScope: CoroutineScope,
+    composerHost: TerminalComposerHost? = null,
 ) {
-    ConnectedChat(attach, chat, ownerScope)
+    val composer = composerHost ?: remember { TerminalComposerHost() }
+    ConnectedChat(attach, chat, ownerScope, composer::open)
+    if (composerHost == null) TerminalComposerDialog(composer)
 }
