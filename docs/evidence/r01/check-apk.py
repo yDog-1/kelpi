@@ -2,6 +2,7 @@
 """Inspect an ordinary Kelpi APK without installing it."""
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -22,6 +23,73 @@ FIXTURE_CLASS_NAMES = frozenset(f'{PACKAGE}.{name}' for name in (
 FIXTURE_DESCRIPTOR_STEMS = frozenset(f'L{name.replace(".", "/")}'.encode() for name in FIXTURE_CLASS_NAMES)
 DEX_MEMBER = re.compile(r'classes(?:[2-9]|[1-9][0-9]+)?\.dex')
 PRIVATE_PEM = re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----\s*[A-Za-z0-9+/]{32}')
+PRODUCT_ABIS = frozenset(('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'))
+PRODUCT_NOTICES = {
+    'CONNECTBOT-APACHE-2.0.txt': 'apache_sha',
+    'CONNECTBOT-MODIFICATIONS.txt': 'modifications_sha',
+    'LIBVTERM-MIT.txt': 'mit_sha',
+}
+
+
+def product_pins():
+    path = Path(__file__).resolve().parents[3] / 'gradle/terminal-renderer.properties'
+    try:
+        lines = path.read_text(encoding='ascii').splitlines()
+    except (OSError, UnicodeError) as error:
+        raise ValueError('cannot read renderer repository pins') from error
+    pins = {}
+    for line in lines:
+        if not line or line.startswith('#'):
+            continue
+        match = re.fullmatch(r'([a-z_]+)=([A-Za-z0-9.]+)', line)
+        if not match or match[1] in pins:
+            raise ValueError('malformed or duplicate renderer repository pin')
+        pins[match[1]] = match[2]
+    for key, length in (('engine', 40), ('patched', 40),
+                        *((key, 64) for key in PRODUCT_NOTICES.values())):
+        if not re.fullmatch(r'[0-9a-f]{%d}' % length, pins.get(key, '')):
+            raise ValueError(f'missing or malformed renderer repository pin: {key}')
+    return pins
+
+
+def check_product_renderer(apk, names, publication, errors):
+    pins = product_pins()
+    try:
+        receipt = (publication / '.kelpi-terminal-pin').read_bytes()
+        aar_bytes = (publication / 'termlib.aar').read_bytes()
+    except OSError as error:
+        raise ValueError('cannot read release renderer receipt or AAR') from error
+    digest = hashlib.sha256(aar_bytes).hexdigest()
+    expected = f'{pins["engine"]}\n{pins["patched"]}\nrelease\n{digest}\n'.encode('ascii')
+    if receipt != expected:
+        raise ValueError('release renderer receipt malformed or does not match pins and AAR SHA-256')
+
+    try:
+        with zipfile.ZipFile(BytesIO(aar_bytes)) as aar:
+            aar_names = aar.namelist()
+            if len(aar_names) != len(set(aar_names)):
+                raise ValueError('duplicate release AAR ZIP entries')
+            actual = {n for n in aar_names if re.fullmatch(r'jni/[^/]+/libjni_cb_term\.so', n)}
+            wanted = {f'jni/{abi}/libjni_cb_term.so' for abi in PRODUCT_ABIS}
+            if actual != wanted:
+                errors.append(f'release AAR renderer ABI set mismatch: missing={sorted(wanted - actual)}, '
+                              f'unexpected={sorted(actual - wanted)}')
+            actual_apk = {n for n in names if re.fullmatch(r'lib/[^/]+/libjni_cb_term\.so', n)}
+            wanted_apk = {f'lib/{abi}/libjni_cb_term.so' for abi in PRODUCT_ABIS}
+            if actual_apk != wanted_apk:
+                errors.append(f'APK renderer ABI set mismatch: missing={sorted(wanted_apk - actual_apk)}, '
+                              f'unexpected={sorted(actual_apk - wanted_apk)}')
+            for abi in sorted(PRODUCT_ABIS):
+                apk_name = f'lib/{abi}/libjni_cb_term.so'
+                aar_name = f'jni/{abi}/libjni_cb_term.so'
+                if apk_name in actual_apk and aar_name in actual and apk.read(apk_name) != aar.read(aar_name):
+                    errors.append(f'renderer library bytes mismatch: {abi}')
+    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error) as error:
+        raise ValueError('cannot read release renderer AAR ZIP') from error
+    for name, key in PRODUCT_NOTICES.items():
+        path = 'assets/notices/' + name
+        if path not in names or hashlib.sha256(apk.read(path)).hexdigest() != pins[key]:
+            errors.append(f'notice missing or hash mismatch: {path}')
 
 
 def verify_dex(data, name, path, dexdump):
@@ -164,6 +232,8 @@ def check(args):
                 errors.append(f'embedded private key material in {name}')
             if re.search(r'(^|/)(?:s05|s06|s04view|probe|verifier)(?:/|\.)', name, re.I):
                 errors.append(f'fixture entry: {name}')
+        if args.product_renderer is not None:
+            check_product_renderer(apk, names, args.product_renderer, errors)
         if args.renderer:
             expected = json.loads(Path(args.renderer).read_text())
             if not expected['abis'] or not expected['notices']:
@@ -186,7 +256,9 @@ def main():
     parser.add_argument('apk')
     parser.add_argument('--aapt2', default='aapt2', help='build-tools aapt2; also uses dexdump beside it or on PATH')
     parser.add_argument('--release', action='store_true', help='also reject fixture package class definitions')
-    parser.add_argument('--renderer', help='JSON with abis list and notices filename-to-SHA256 map')
+    renderer = parser.add_mutually_exclusive_group()
+    renderer.add_argument('--renderer', help='JSON with abis list and notices filename-to-SHA256 map')
+    renderer.add_argument('--product-renderer', type=Path, help='release renderer publication directory')
     parser.add_argument('--forbid-literal', action='append', default=[], help='known synthetic marker in DEX strings or other ZIP member bytes')
     args = parser.parse_args()
     try:
