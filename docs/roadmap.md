@@ -128,7 +128,7 @@ See the [initial feasibility findings](evidence/initial-feasibility.md) for earl
 
 - [R03: signed APK distribution](evidence/r03/README.md) passed download, signature, installation, and first-launch checks for the public v0.1.0 APK on an API 36 emulator.
 - [HC01: Core operation source inventory](evidence/hc01/README.md) records the schema, SDK calls, Android coverage, and open lifecycle checks for a historical revision.
-- [R01 foreground follow-up](evidence/r01/foreground-5cb4094.md) verified one renderer-enabled ordinary APK on API 36. It covered wrong host-key rejection, saved-key reuse, two-client chat, terminal fallback, completed-turn reconnect without replay, and explicit disconnect. Interrupted-send and storage checks remain open.
+- [R01 foreground follow-up](evidence/r01/foreground-5cb4094.md) verified one renderer-enabled ordinary APK on API 36. It covered wrong host-key rejection, saved-key reuse, two-client chat, terminal fallback, completed-turn reconnect without replay, and explicit disconnect. An [interrupted-turn check](evidence/r01/interrupted-pi-turn.md) with the same APK recovered a partially streamed Pi reply without another send. Lost-acknowledgement and storage checks remain open.
 - [Relay-free Pi chat](evidence/r01/relay-free-pi.md) verified prompts to two Pi processes and terminal fallback on an API 36 emulator. It does not establish shared spaces, overlapping runs and draft isolation, or push delivery.
 - [P01: interactive Pi fixture](evidence/p01/README.md) records same-session observation by a second local Core client.
 - [P02: first-flow operation inventory](evidence/p02/inventory.md) distinguishes documented operations from those that still need a live probe or stay in the terminal.
