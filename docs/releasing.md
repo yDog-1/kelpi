@@ -6,7 +6,7 @@ Push an annotated `vMAJOR.MINOR.PATCH` tag to start the **Release APK** workflow
 
 1. Review the [Android SDK license](https://developer.android.com/studio/terms). The owner must approve its use on the hosted build runner before the workflow installs or uses the SDK.
 2. Select a commit on canonical `main` that already contains the release workflow. Record its full SHA and the exact version tag. Check that the app's version name matches the tag and that the version code permits upgrades.
-3. Review the compatibility notes and scope for that commit. For an unsigned rehearsal, prepare the pinned release renderer publication using the [bootstrap instructions](evidence/s04-view/README.md#opt-in-to-production-packaging), then run `./gradlew :app:assembleRelease :app:lintRelease`. The renderer's `--release` selects an AAR variant and does not sign the APK. Check the unsigned APK with the [product renderer checker](evidence/r01/APK-CHECK.md#check-the-product-renderer). Do not push a tag for a rehearsal.
+3. Review the compatibility notes and scope for that commit. For an unsigned rehearsal, prepare the pinned release renderer publication using the [bootstrap instructions](evidence/s04-view/README.md#prepare-the-production-renderer), then run `./gradlew :app:assembleRelease :app:lintRelease`. The renderer's `--release` selects an AAR variant and does not sign the APK. Check the unsigned APK with the [product renderer checker](evidence/r01/APK-CHECK.md#check-the-product-renderer). Do not push a tag for a rehearsal.
 
 ## Configure signing
 
@@ -28,6 +28,8 @@ Set the public environment variable `ANDROID_SIGNER_SHA256` to the approved sign
 Base64 is not encryption. Do not put the keystore, passwords, or base64 data in chat, command-line arguments, or Git. Scripts that handle secrets must pass them through the receiving tool's supported secret boundary, such as a protected file or environment variable, rather than command-line arguments. Do not print secrets in logs.
 
 ## Start the release
+
+Before pushing the tag, complete the [R01 public release checks](roadmap.md#r01-public-release-checks) for the candidate. Use an installable ordinary debug APK from the candidate commit for the smoke check. The unsigned release rehearsal APK is for build and packaging checks. Confirm that the [compatibility notes](compatibility.md) list only verified capabilities as supported.
 
 A tag push starts the release. Obtain explicit authorization to push the exact tag and publish the APK before pushing. Create an annotated tag at the approved commit, then push only that tag to the canonical repository. Do not move or replace an existing tag.
 
