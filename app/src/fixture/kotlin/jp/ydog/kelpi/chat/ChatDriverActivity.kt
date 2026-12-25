@@ -21,13 +21,10 @@ import androidx.compose.ui.Modifier
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.persistence.draftIoDispatcher
-import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.FakeSessionClient
 import jp.ydog.kelpi.session.LiveSession
-import jp.ydog.kelpi.session.PiProcess
-import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
@@ -35,6 +32,7 @@ import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
+import jp.ydog.kelpi.session.chatFixtureSessions
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,13 +40,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class ChatDriverActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val terminal = TerminalTarget(TerminalId("debug:chat"))
-        val live = LiveSession(terminal, PiProcess(42, "123"), PiSessionId("debug-session"), BranchLeafId("leaf"))
-        val other = TerminalTarget(TerminalId("debug:other"))
-        val otherLive = LiveSession(other, PiProcess(43, "124"), PiSessionId("debug-other"), null)
         val terminalOnly = TerminalTarget(TerminalId("debug:terminal-only"))
-        val client =
-            FakeSessionClient(listOf(SessionOption(terminal, live), SessionOption(other, otherLive), SessionOption(terminalOnly, null)))
+        val client = FakeSessionClient(chatFixtureSessions() + SessionOption(terminalOnly, null))
         var gate: CompletableDeferred<Unit>? = null
         val delayedClient =
             object : SessionClient by client {
