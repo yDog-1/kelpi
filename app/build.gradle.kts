@@ -248,7 +248,7 @@ if (fixture || jvmOnly) {
             add("${type}Implementation", files(renderer))
             add("${type}Implementation", platform("androidx.compose:compose-bom:2026.06.01"))
             add("${type}Implementation", "androidx.appcompat:appcompat:1.8.0")
-            add("${type}Implementation", "androidx.core:core-ktx:1.18.0")
+            add("${type}Implementation", "androidx.core:core-ktx:1.20.0")
             add("${type}Implementation", "androidx.compose.ui:ui-tooling-preview")
             add("${type}Implementation", "com.google.android.material:material:1.14.0")
             add("${type}Implementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
