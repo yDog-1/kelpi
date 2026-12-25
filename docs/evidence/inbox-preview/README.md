@@ -6,9 +6,12 @@ Run the host-side checks with Node.js:
 
 ```sh
 node --test docs/evidence/inbox-preview/test.cjs
+node docs/evidence/inbox-preview/browser-test.cjs
 ```
 
-The checks execute the preview script with a simulated document and inspect its rendered markup and event responses. They include a simulated focus-restoration check for pointer and keyboard activation. They are not browser, accessibility, visual, or Android tests. A separate headless Firefox capture at 1440 × 1150 confirmed that all three initial layouts render side by side and that the stale row shows both `Unknown` and `Stale snapshot`. The narrow layout sizes each panel to the viewport minus its horizontal padding and scrolls between alternatives; the 320-pixel layout has not been verified in a browser.
+The browser regression requires Firefox on `PATH` (or set `FIREFOX` to its executable). It starts a loopback-only server and a headless Firefox with a temporary profile configured to proxy external HTTP traffic to a closed local port. It checks the real textarea values after inserting a leading newline and text, switching agents, and editing again, as well as synchronization and selection focus. Input is inserted through DOM APIs and input events, not physical keyboard events. It does not provide OS-level network isolation.
+
+The Node checks execute the preview script with a simulated document and inspect its rendered markup and event responses. They include a simulated focus-restoration check for pointer and keyboard activation. They are not browser, accessibility, visual, or Android tests. A separate headless Firefox capture at 1440 × 1150 confirmed that all three initial layouts render side by side and that the stale row shows both `Unknown` and `Stale snapshot`. The narrow layout sizes each panel to the viewport minus its horizontal padding and scrolls between alternatives; the 320-pixel layout has not been verified in a browser.
 
 ## Layout comparison
 

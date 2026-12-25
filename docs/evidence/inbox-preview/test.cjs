@@ -7,9 +7,13 @@ const path = require('node:path');
 function openPreview() {
   const handlers = {};
   const root = {
-    innerHTML: '',
+    set innerHTML(html) {
+      this.html = html;
+      this.fields = [...html.matchAll(/data-draft="([^"]+)"/g)].map(match => ({ dataset: { draft: match[1] }, value: '' }));
+    },
+    get innerHTML() { return this.html; },
     addEventListener(type, handler) { handlers[type] = handler; },
-    querySelectorAll() { return this.fields || []; },
+    querySelectorAll(selector) { return selector === '[data-draft]' ? this.fields : []; },
   };
   vm.runInNewContext(readFileSync(path.join(__dirname, 'preview.js'), 'utf8'), {
     document: { getElementById: () => root },
@@ -75,7 +79,7 @@ test('row selection restores focus to the same layout for pointer and keyboard a
     const root = {
       innerHTML: '',
       addEventListener(type, handler) { handlers[type] = handler; },
-      querySelectorAll() { return panels; },
+      querySelectorAll(selector) { return selector === '.panel' ? panels : []; },
     };
     vm.runInNewContext(readFileSync(path.join(__dirname, 'preview.js'), 'utf8'), {
       document: { getElementById: () => root },
@@ -96,10 +100,10 @@ test('host-qualified selection restores the same fixture draft and rejects anoth
   assert.match(preview.root.innerHTML, /Draft for Cedar/);
   assert.doesNotMatch(preview.root.innerHTML, /Draft for Atlas/);
   preview.select('atlas', 'fixture-host');
-  assert.equal((preview.root.innerHTML.match(/>Atlas host draft<\/textarea>/g) || []).length, 3);
+  assert.deepEqual(preview.root.fields.map(field => field.value), Array(3).fill('Atlas host draft'));
   assert.match(preview.root.innerHTML, /Selected agent · fixture-host/);
   preview.select('cedar', 'fixture-host');
-  assert.equal((preview.root.innerHTML.match(/>Cedar host draft<\/textarea>/g) || []).length, 3);
+  assert.deepEqual(preview.root.fields.map(field => field.value), Array(3).fill('Cedar host draft'));
 });
 
 test('switching agents preserves separate drafts and does not change status', () => {
@@ -111,9 +115,10 @@ test('switching agents preserves separate drafts and does not change status', ()
   assert.match(preview.root.innerHTML, /Draft for Cedar/);
   preview.type('cedar', 'Cedar draft');
   preview.select('atlas');
-  assert.equal((preview.root.innerHTML.match(/Atlas draft &lt;safe&gt;/g) || []).length, 3);
+  assert.deepEqual(preview.root.fields.map(field => field.value), Array(3).fill('Atlas draft <safe>'));
+  assert.doesNotMatch(preview.root.innerHTML, /Atlas draft/);
   preview.select('cedar');
-  assert.equal((preview.root.innerHTML.match(/>Cedar draft<\/textarea>/g) || []).length, 3);
+  assert.deepEqual(preview.root.fields.map(field => field.value), Array(3).fill('Cedar draft'));
   for (const button of agentButtons(preview.root.innerHTML, 'cedar')) {
     assert.match(button, />Working</);
     assert.doesNotMatch(button, />Done</);

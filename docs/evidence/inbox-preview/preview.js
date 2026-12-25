@@ -14,10 +14,9 @@
   const drafts = Object.fromEntries(agents.map(agent => [key(agent), '']));
   let selected = key(agents[0]);
   const status = agent => agent.stale ? 'Unknown' : agent.state;
-  const escape = value => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
   const badge = agent => `<span class="badge ${status(agent).toLowerCase().replace(' ', '-')}">${status(agent)}</span>${agent.stale ? '<span class="stale">Stale snapshot</span>' : ''}`;
   const item = agent => `<button type="button" class="agent ${selected === key(agent) ? 'selected' : ''}" data-host="${host}" data-select="${agent.id}" aria-pressed="${selected === key(agent)}"><span><strong>${agent.name}</strong><small>${agent.task}</small></span><span class="labels">${badge(agent)}</span></button>`;
-  const editor = agent => `<section class="detail" aria-label="Selected agent"><div class="detail-heading"><div><p class="eyebrow">Selected agent · ${host}</p><h3>${agent.name}</h3></div><span class="labels">${badge(agent)}</span></div><p>${agent.detail}</p><label>Draft for ${agent.name}<textarea data-draft="${key(agent)}" rows="3" placeholder="Write a local draft">${escape(drafts[key(agent)])}</textarea></label><small>Preview only · no send action</small></section>`;
+  const editor = agent => `<section class="detail" aria-label="Selected agent"><div class="detail-heading"><div><p class="eyebrow">Selected agent · ${host}</p><h3>${agent.name}</h3></div><span class="labels">${badge(agent)}</span></div><p>${agent.detail}</p><label>Draft for ${agent.name}<textarea data-draft="${key(agent)}" rows="3" placeholder="Write a local draft"></textarea></label><small>Preview only · no send action</small></section>`;
   const panel = (title, subtitle, content, agent) => `<article class="panel"><div class="panel-title"><h2>${title}</h2><p>${subtitle}</p></div>${content}${editor(agent)}</article>`;
   function render() {
     const agent = agents.find(entry => key(entry) === selected);
@@ -25,6 +24,7 @@
     root.innerHTML = panel('A · Priority groups', 'Scan by fixture status', grouped, agent) +
       panel('B · Compact list', 'Scan all agents in one list', `<div class="list">${agents.map(item).join('')}</div>`, agent) +
       panel('C · Status board', 'Compare status columns', `<div class="board">${grouped}</div>`, agent);
+    root.querySelectorAll('[data-draft]').forEach(field => { field.value = drafts[field.dataset.draft]; });
   }
   root.addEventListener('click', event => {
     const button = event.target.closest('[data-select]');
