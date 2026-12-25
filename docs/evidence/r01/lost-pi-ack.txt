@@ -1,0 +1,40 @@
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+Fixture ready: W01-Alpha / t2, Pi PID 901
+8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf  app-debug.apk
+BE2A.250530.026.D1
+Host fingerprint verified; generated kelpi.pub
+Connected and ready: W01-Alpha / t2
+Android PID 1744
+Send: w01control1798168231083885456
+{"event":"drop","kind":"accepted","marker":"w01control1798168231083885456","pid":901,"session":"50839d8e-e31e-48a2-b046-0d4540d28ed1","entry":"96f311e4","bytes":0}
+{"event":"closed","bytes":0}
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+held t2 901 918 50839d8e-e31e-48a2-b046-0d4540d28ed1 96f311e4 assistant 0
+before ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Reconnect']
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+Pi assistant stop: W01 reply w01control1798168231083885456 terminal t2 pid 901 startTicks 918
+{"event":"drop","kind":"accepted","marker":"w01control1798168231083885456","pid":901,"session":"50839d8e-e31e-48a2-b046-0d4540d28ed1","entry":"96f311e4","bytes":0}
+{"event":"closed","bytes":0}
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+stopped t2 901 918 50839d8e-e31e-48a2-b046-0d4540d28ed1 96f311e4 assistant 1
+check ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Reconnect']
+Tapped Reconnect once
+after ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Checking response…']
+after ['Connected', 't2 (selected)', 'Send outcome unknown. It may have been received; it will not be resent automatically.', 'Checking response…']
+after ['Connected', 't2 (selected)', 'Response finished', 'Response completeness is unknown.', 'W01 reply w01control1798168231083885456']
+{"event":"drop","kind":"accepted","marker":"w01control1798168231083885456","pid":901,"session":"50839d8e-e31e-48a2-b046-0d4540d28ed1","entry":"96f311e4","bytes":0}
+{"event":"closed","bytes":0}
+{"event":"status"}
+{"event":"settled-send","session":"50839d8e-e31e-48a2-b046-0d4540d28ed1"}
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+final t2 901 918 50839d8e-e31e-48a2-b046-0d4540d28ed1 96f311e4 assistant 1
+{"requests": 1, "matchingRequests": 1, "occurrences": 1, "transcriptMessages": 1}
+Pi assistant stop: W01 reply w01control1798168231083885456 terminal t2 pid 901 startTicks 918
+STOPPED
+app and fixture cleanup failures=0
+PRODUCT observation result 0
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+Lease exit: 0
