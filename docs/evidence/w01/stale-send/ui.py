@@ -219,10 +219,10 @@ def main():
         if state.get('status') in ('staged', 'tapped', 'rejected', 'prepared', 'submitting'):
             raise RuntimeError('An attempt is already in progress')
         ready(state, state['space'])
-        send = draft(state, args[0])
-        state.update(text=args[0], coordinates=center(send), status='staged')
+        draft(state, args[0])
+        state.update(text=args[0], status='staged')
         save(state)
-        print(f'Staged draft and cached Send coordinates: {state["coordinates"]}')
+        print('Staged draft with Send enabled')
     elif command == 'tap' and not args:
         state = load()
         if state.get('status') != 'staged':
@@ -230,19 +230,18 @@ def main():
         ns = nodes()
         assert_context(ns, state, state['space'])
         send = enabled_send(ns)
-        if not send or center(send) != state['coordinates'] or not find(ns, 'text', state['text']):
-            raise RuntimeError('Staged Send or draft changed after park')
-        print('After park: still selected, staged draft and enabled Send at same coordinates')
+        if not send or not find(ns, 'text', state['text']):
+            raise RuntimeError('Staged draft or enabled Send missing after park')
+        print('After park: still selected, staged draft intact and Send enabled')
         # Mark first so a failed/uncertain adb call cannot be retried accidentally.
         state['status'] = 'tapped'
         save(state)
-        x, y = state['coordinates']
-        shell(f'input tap {x} {y}')
-        print('Tapped cached Send coordinates')
+        tap(send)
+        print('Tapped enabled Send on the stale selection')
     elif command == 'reject' and not args:
         state = load()
         if state.get('status') != 'tapped':
-            raise RuntimeError('Cached Send has not been tapped')
+            raise RuntimeError('Send on the stale selection has not been tapped')
         for attempt in range(4):
             ns = nodes()
             if attempt == 0:
