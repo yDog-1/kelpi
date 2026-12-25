@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"sync/atomic"
 	"time"
 )
 
@@ -30,10 +29,12 @@ func main() {
 	rand.Read(nonce[:])
 	marker := func(i int) string { return fmt.Sprintf("%x_%02d", nonce, i) }
 	ready := make(chan struct{})
-	var sent, failed atomic.Int32
+	senderDone := make(chan struct{})
+	var sent, markerErrors, actionErrors int
 	go func() {
+		defer close(senderDone)
 		time.Sleep(time.Second)
-		for i := 0; i <= 48; i++ {
+		for i := 0; i <= 48 && ctx.Err() == nil; i++ {
 			if i == 1 {
 				select {
 				case <-ready:
@@ -43,23 +44,23 @@ func main() {
 			}
 			if i == 6 || i == 25 {
 				if exec.CommandContext(ctx, "am", "start", "-W", "-a", "android.settings.SETTINGS").Run() != nil {
-					failed.Add(1)
+					actionErrors++
 				}
 			}
 			if i == 16 || i == 35 {
 				if exec.CommandContext(ctx, "input", "keyevent", "3").Run() != nil {
-					failed.Add(1)
+					actionErrors++
 				}
 			}
 			if i == 10 || i == 29 {
 				if exec.CommandContext(ctx, "uiautomator", "dump", "/dev/tty").Run() != nil {
-					failed.Add(1)
+					actionErrors++
 				}
 			}
 			if exec.CommandContext(ctx, "log", "-t", "R01Probe", marker(i)).Run() != nil {
-				failed.Add(1)
+				markerErrors++
 			} else {
-				sent.Add(1)
+				sent++
 			}
 			if i < 48 {
 				time.Sleep(time.Second)
@@ -70,6 +71,7 @@ func main() {
 	var buffers [5]int
 	le := binary.LittleEndian
 	t := time.Now()
+	ended := false
 	for {
 		var head [28]byte
 		if _, e = io.ReadFull(r, head[:4]); e != nil {
@@ -135,14 +137,19 @@ func main() {
 			}
 			seq++
 			if string(msg) == marker(48) {
+				ended = true
 				break
 			}
 		}
 	}
-	alive := ctx.Err() == nil && e == nil
+	window := time.Since(t)
+	if !ended {
+		cancel()
+	}
+	<-senderDone
 	cancel()
 	rc := cmd.Wait()
-	fmt.Println("window_s", int(time.Since(t).Seconds()), "through_end_read", alive, "intentional_stop", rc, "stderr_bytes", stderr.Len())
+	fmt.Println("window_s", int(window.Seconds()), "through_end_read", ended, "reader_exit", rc, "stderr_bytes", stderr.Len())
 	fmt.Println("records", count, "main/system/crash", buffers[0], buffers[3], buffers[4], "headers24/28", h24, h28, "malformed", malformed, "near_limit", limit)
-	fmt.Println("sent", sent.Load(), "received", seq, "order_errors", order, "action_errors", failed.Load(), "chatty", chat, "identical", ident, "expire", expire, "shell_chatty", shellChat, "dropped", dropped)
+	fmt.Println("sent", sent, "received", seq, "order_errors", order, "marker_errors", markerErrors, "action_errors", actionErrors, "chatty", chat, "identical", ident, "expire", expire, "shell_chatty", shellChat, "dropped", dropped)
 }

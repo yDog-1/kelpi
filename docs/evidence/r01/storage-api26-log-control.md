@@ -11,7 +11,7 @@ generated, imported or scanned.
 
 ## Control and observations
 
-The [selected lease output](storage-api26-log-control.txt) retains counts only. The [reader](storage-api26-log-control.go.txt) is the source used during the control, reformatted after recovery from the execution record.
+The [selected lease output](storage-api26-log-control.txt) retains counts only. The [rerun reader](storage-api26-log-control.go.txt) preserves the original observation boundary and joins the sender before canceling the reader. It reports marker-write failures separately from UI command failures. The archived Android output predates those accounting changes.
 
 Checkout `c2a644c4312c7ae2a70ca9062d9b58a68b7813cb`. Used the
 [API 26 image and tools](storage-api26.txt), revision 1 default x86_64,
@@ -47,8 +47,9 @@ OSR1.180418.004. Verified the full fingerprint and the private copy of
    payloads in memory. Check buffer ID, tag separator, trailing NUL,
    payload size, shell UID (2000) and exact ordered control messages.
    Count warnings across all included UIDs from 00 through 48 inclusive.
-   Cancel the child after reading 48, with a 90-second timeout. Export
-   counts only.
+   Stop counting after reading 48. Wait for the bounded sender to finish,
+   then cancel the logcat child. The reader and sender share a 90-second
+   timeout. Export counts only.
 
 | Observation | Result |
 | --- | --- |
