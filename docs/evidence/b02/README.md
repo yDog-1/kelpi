@@ -1,6 +1,6 @@
 # Verify one SSH host across Android background and exit
 
-Run [issue #114](https://github.com/yDog-1/kelpi/issues/114) on a fresh emulator and an explicitly approved physical device. Neither run substitutes for the other. The device in the original report disconnected in the background, but the cause is unknown.
+Run [issue #114](https://github.com/yDog-1/kelpi/issues/114) on a fresh emulator and an explicitly approved physical device. Neither run substitutes for the other. The device in the original report disconnected in the background, but the cause is unknown. Use the [physical results worksheet](physical-results.md) to record the physical-device run.
 
 ## Prepare the test
 
@@ -53,7 +53,9 @@ Use a fresh marker for each row. Reestablish the baseline between rows that end 
 | Turn off the screen and lock. | Verify the screen is off and the device is locked. Release a held turn while locked, then unlock and return. Record the same checks as for app switching. An emulator with no configured lock covers screen off only. Keep a separate result for forced Doze. |
 | Interrupt Android networking. | After the first response fragment, leave Kelpi running and disable all active device routes. On hardware, use airplane mode and check that Wi-Fi did not stay on. Confirm Android lost the route while Core and Pi stayed usable locally. Release the response while offline, restore the original network, and observe reconnection before interacting with Kelpi if Android permits it. Verify the original host pin and Pi identity, fresh data, and no duplicate turn. If transport never actually dropped, report survival and repeat with a deterministic cut. If the UI requires **Reconnect** to check an uncertain turn, record that separately from transport reconnection. |
 | Disconnect or exit explicitly. | Use the product's control, not Home, Recents, force-stop, or Android's **Active apps** stop button. If Disconnect and Exit are separate controls, test both. Verify that Kelpi closes its SSH sockets, removes its foreground service and notification, and does not reconnect after restoring network or reopening the UI without **Connect**. The local client must still be able to use the original Pi. |
-| Reboot Android while connected. | Start from an active connection again. Read `device shell cat /proc/sys/kernel/random/boot_id` before and after `device reboot`. Keep the test host up and its endpoint reachable after reboot. Observe SSH, service state, and notification before launching Kelpi, including after the first unlock. Reboot must not start Kelpi's connection. Launch from the saved profile and note whether it stays idle before intentional **Connect**. Verify the original Pi still works and no previous turn replays. |
+| Reboot Android while connected. | Start from an active connection and keep the host running. Read `device shell cat /proc/sys/kernel/random/boot_id` before and after the reboot. Use `device reboot` for an in-place restart. If you cold-start the same AVD with its userdata retained and snapshots disabled, report that separately. Check SSH, service state, and notification before launch, including after keyguard dismissal. Open the saved profile without tapping **Connect**. Observe it idle for at least two minutes while independently checking reachability. Then tap **Connect** and verify that the pinned host authenticates Kelpi and returns fresh Core data. Verify the original Pi still works and no previous turn replays. |
+
+For the reboot check, probe the saved SSH endpoint from Android without ADB reverse. Send a unique, non-authenticating probe identifier so the listener can distinguish each probe from Kelpi traffic. Start the idle timer only after Android receives the SSH banner and the listener logs the probe. Repeat the probe during the observation. Check for any other new listener connections, including unauthenticated ones. If the original network needs manual reconnection, restore it before launching Kelpi and record how it returned. If the route is unavailable during the observation or the listener cannot attribute the connections, record the affected observation as blocked.
 
 For a deterministic emulator transport loss, place [the A03 loopback proxy](../a03/proxy.py) in front of the disposable SSH listener: `Proxy(PORT, "normal")`, then `controller(proxy)`. Point the saved profile at `10.0.2.2:<proxy.port>` and pin the real server key. Send `cut\n` to the local control socket, require `cut:N` with `N > 0`, and record `proxy.events`; send `restore\n` to allow new connections. Label this a TCP cut, not Android network loss. Never stop Core, Pi, or the shared `sshd` to simulate it.
 
@@ -95,3 +97,35 @@ The test used a fresh API 36 x86-64 AVD with private ADB in a loopback-only name
 | Deny on a separate clean install, then use the app to connect and disconnect. | Android recorded the denial. With permission still denied, **Connect** established SSH and ran the foreground service. The drawer had no Kelpi action. In-app **Disconnect** closed the sockets and removed the service within one second. A private ADB transport interruption required reattaching UiAutomator2 and restoring the reverse mapping before this successful **Connect** and **Disconnect** check. |
 
 The operator removed the reverse mapping, AVD, private ADB, proxy, and SSH fixture. This focused check does not replace the full matrix, the physical-device run, or live Pi verification.
+
+### Reboot with an emulator gateway: blocked
+
+The ordinary debug APK built from `1176653` had SHA-256 `116443b62457a2eaadaf5d4b7aba5c9824b79311f6286e5eb825915b3e5e3a7e`. A fresh, isolated API 36 emulator connected to a disposable SSH/Core guest through `10.0.2.2`, without ADB reverse. Kelpi listed the Core shell, and the guest authenticated Kelpi's generated client key. The fixture ran a Core shell, not Pi.
+
+After Android rebooted, a device-side TCP probe reported `Network is unreachable` for the entire 180-second observation window. The run did not establish that Kelpi stays disconnected after reboot while the host is reachable, or that an intentional **Connect** works afterward. Namespace and scratch cleanup passed. The physical-device run remains pending.
+
+### PR #127: isolated reboot retry, blocked
+
+On 2026-12-25, a fresh API 36 x86-64 emulator used the APK with SHA-256 `116443b62457a2eaadaf5d4b7aba5c9824b79311f6286e5eb825915b3e5e3a7e`. The APK was taken from the prior baseline output; this run did not rebuild it. The emulator and disposable SSH/Core VM ran in private user, network, PID, and mount namespaces. The Android endpoint was `10.0.2.2`, with no ADB reverse. The guest ran a Core shell, not Pi.
+
+Before installing Kelpi, a diagnostic guest reboot changed the Android boot ID from `bc46daa7-3159-453c-bb30-c4b31ab65fe2` to `cfc7747d-ed1e-4cd5-86b4-ebe2cd65f8da`. At 01:46:56 UTC, Android showed loopback only and no default network. At 01:47:05 UTC, `wlan0` had an address and the route to `10.0.2.2` used Android's Wi-Fi routing table. A device-side probe received the disposable SSH server banner. The guest SSH log identified the probe as `B02IndependentProbe`. Cold boot also reached the guest over Wi-Fi. This comparison does not explain why an earlier baseline stayed unreachable for 180 seconds, and it does not attribute that failure to the APK.
+
+Kelpi then verified the guest host fingerprint, connected with its generated key, and listed the Core shell. The product reboot began at 01:49:35 UTC and changed the boot ID from `cfc7747d-ed1e-4cd5-86b4-ebe2cd65f8da` to `ef55e2b6-ec95-47c5-993a-93ea48070822`. At 01:50:06 UTC, the locked device showed no matching Kelpi service record or visible TCP socket to the guest. Android had no default network. The route remained unavailable through the probe window, including after unlock at 01:51:09 UTC. The test stopped without a postboot **Connect**.
+
+The single service and socket sample does not establish that Kelpi would remain idle with a reachable host. That run did not verify the two-minute reachable-host observation or intentional postboot **Connect**. It did not test a physical device, live Pi, or turn replay. Namespace checks reported no remaining processes or TCP listeners, and the per-run scratch directory was removed.
+
+A separate cold-restart attempt started the Android emulator and disposable Core guest, but preflight could not verify the emulator console listener's ownership or the guest journal observer's readiness. It stopped before APK installation or a power cycle. This was a setup blocker, not evidence of an Android route or Kelpi failure. Namespace and scratch cleanup passed.
+
+### PR #127: reachable-host reboot after manual Wi-Fi recovery
+
+On 2026-12-25, the ordinary debug APK built from `b9ad9fa` had SHA-256 `116443b62457a2eaadaf5d4b7aba5c9824b79311f6286e5eb825915b3e5e3a7e`. A fresh API 36 x86-64 AVD used a private ADB server and a disposable OpenSSH guest with Core 0.1.23. Both ran in a loopback-only network namespace. Kelpi used `10.0.2.2` without ADB reverse. The guest ran a Core shell, not Pi.
+
+Before installing Kelpi, neither an in-place reboot nor a cold start of the same AVD restored the route automatically during its probe window. Android reported Wi-Fi enabled and `AndroidWifi` visible, but no default network. Joining `AndroidWifi` through `cmd wifi connect-network AndroidWifi open` restored the `wlan0` route and the SSH banner. This control reproduced the route loss without Kelpi installed.
+
+With Kelpi connected, `adb reboot` changed the Android boot ID. The route was still unavailable after keyguard dismissal. Without launching Kelpi, the operator joined the same `AndroidWifi` network. Android then received the SSH banner through `wlan0`, and the guest logged the tagged probe.
+
+The saved profile showed **Disconnected** after launch. The operator left it idle for 125 seconds before tapping **Connect**. The guest logged 11 tagged probes from route recovery through the end of the watch and no other new SSH connections. Android logged no Kelpi SSH attempts. Nine samples with the saved profile open showed no Kelpi service or notification.
+
+After the operator tapped **Connect**, Android logged foreground-service startup and a successful SSH attempt. The pinned host accepted Kelpi's generated key, and Kelpi listed the live Core shell. The shell address and PID matched the baseline.
+
+This emulator run verifies that Kelpi stayed idle while the host was reachable and connected on request. It does not verify automatic Wi-Fi recovery, physical-device behavior, live Pi, or turn replay. Cleanup removed the app, AVD, disposable guest, and per-run captures and keys. No TCP listeners remained in the private namespace before it exited.
