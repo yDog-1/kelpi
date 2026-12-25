@@ -1,0 +1,57 @@
+API 36 | PR #144 artifact 17826699372 | selected lease observations in order
+UI output lists selected labels plus the complete editable value; public fingerprints and other labels omitted.
+Host samples in order: before connect, before force-stop, while stopped, six seconds after final selection.
+Host columns: name, Core terminal, PID, start ticks, Pi session ID, row count.
+
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+Fixture ready: W01-Alpha / t2, Pi PID 906
+abc30db4681570b3489d2defa653d76c38b30155b37dbbc820bce040db2903e0  app-debug.apk
+BE2A.250530.026.D1
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=jp.ydog.kelpi/.MainActivity }
+Status: ok
+LaunchState: COLD
+Host fingerprint verified; generated kelpi.pub
+Alpha t2 906 1472 b9b22720-a022-4389-8c1f-8c8918715dfe rows 3
+['session', 'model_change', 'thinking_level_change'] 0543c2417ea1956dadf151e1cf948afb10dde716218399c1cf8098717b2e513d
+Beta t4 949 1562 fbec1203-dc0a-45d0-adbd-4b6a3857456e rows 3
+['session', 'model_change', 'thinking_level_change'] 17287fdf19a898080d83dede076440f3e94a6de13ebb435ba16b6102a4349011
+model bytes 0
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't2 (selected)', 'Ready to send', 'Draft saved']; EditText: ['']
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't2 (selected)', 'Ready to send', 'Draft saved']; EditText: ['alpha6536077']
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't4 (selected)', 'Ready to send', 'Draft saved']; EditText: ['']
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't4 (selected)', 'Ready to send', 'Draft saved']; EditText: ['beta6538877']
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't2 (selected)', 'Ready to send', 'Draft saved']; EditText: ['alpha6536077']
+Alpha t2 906 1472 b9b22720-a022-4389-8c1f-8c8918715dfe rows 3
+['session', 'model_change', 'thinking_level_change'] 0543c2417ea1956dadf151e1cf948afb10dde716218399c1cf8098717b2e513d
+Beta t4 949 1562 fbec1203-dc0a-45d0-adbd-4b6a3857456e rows 3
+['session', 'model_change', 'thinking_level_change'] 17287fdf19a898080d83dede076440f3e94a6de13ebb435ba16b6102a4349011
+model bytes 0
+old=1834
+stopped
+Alpha t2 906 1472 b9b22720-a022-4389-8c1f-8c8918715dfe rows 3
+['session', 'model_change', 'thinking_level_change'] 0543c2417ea1956dadf151e1cf948afb10dde716218399c1cf8098717b2e513d
+Beta t4 949 1562 fbec1203-dc0a-45d0-adbd-4b6a3857456e rows 3
+['session', 'model_change', 'thinking_level_change'] 17287fdf19a898080d83dede076440f3e94a6de13ebb435ba16b6102a4349011
+model bytes 0
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=jp.ydog.kelpi/.MainActivity }
+Status: ok
+LaunchState: COLD
+new=3658
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Disconnected']; EditText: []
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't4 (selected)', 'Ready to send', 'Draft saved']; EditText: ['beta6538877']
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't2 (selected)', 'Ready to send', 'Draft saved']; EditText: ['alpha6536077']
+UI: ['Saved host', 'w01@127.0.0.1:22222', 'Connected', 't4 (selected)', 'Ready to send', 'Draft saved']; EditText: ['beta6538877']
+Alpha t2 906 1472 b9b22720-a022-4389-8c1f-8c8918715dfe rows 3
+['session', 'model_change', 'thinking_level_change'] 0543c2417ea1956dadf151e1cf948afb10dde716218399c1cf8098717b2e513d
+Beta t4 949 1562 fbec1203-dc0a-45d0-adbd-4b6a3857456e rows 3
+['session', 'model_change', 'thinking_level_change'] 17287fdf19a898080d83dede076440f3e94a6de13ebb435ba16b6102a4349011
+model bytes 0
+Success
+STOPPED
+PRODUCT PASS: one profile, two drafts
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+exit=0
