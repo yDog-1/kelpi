@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>SSH setup · local prototype</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="parser.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<main>
+  <p class="eyebrow">KELPI · UX PROTOTYPE</p>
+  <h1>Set up a host</h1>
+  <p>This local mockup does not save or connect. Use synthetic data only.</p>
+  <section aria-labelledby="suggestions-title">
+    <h2 id="suggestions-title">SSH config suggestions <span>Optional</span></h2>
+    <p>Choose a config file to review a limited set of literal host entries. Nothing is read until you choose a file. The file stays in this page.</p>
+    <label class="button" for="config">Choose a config file</label>
+    <input id="config" type="file">
+    <button id="clear" type="button">Clear suggestions</button>
+    <p id="status" role="status">No file selected. You can set up a host manually instead.</p>
+    <div id="results"></div>
+  </section>
+  <section aria-labelledby="manual-title">
+    <h2 id="manual-title">Host details</h2>
+    <p>Selecting an alias fills these editable fields. The default port is 22. If no username was specified, enter one yourself. Review all details.</p>
+    <label>Host address <input id="hostname" autocomplete="off"></label>
+    <label>Port <input id="port" inputmode="numeric" value="22" autocomplete="off"></label>
+    <label>Username <input id="user" autocomplete="off"></label>
+    <p class="note">No credentials, host-key checks, persistence, or connection are implemented here.</p>
+    <button id="reset" type="button">Clear host details</button>
+  </section>
+</main>
+</body>
+</html>
