@@ -10,4 +10,12 @@ Use an isolated Core host with two disposable terminals and a physical Android d
 
 Bracketed paste relies on the foreground program enabling and honoring the terminal protocol. Switch programs only between checks so the capture has one known recipient.
 
-Record the APK version and SHA-256, Android version, IME name and version, host setup, and observed results. If setup blocks a step, record it as not run.
+Record the APK version and SHA-256, Android version, IME name and version, host setup, and observed results. Record candidate confirmation, cancellation, pane switching, and disconnect separately. If setup blocks a step, record it as not run.
+
+## Direct input limitation
+
+Kelpi sends a candidate when the IME calls `commitText`, or when Enter confirms an active preedit in Kelpi's editor. That Enter sends the candidate, not a terminal Enter. Kelpi does not send text on `finishComposingText` alone. Android can call it when focus is lost, so it is not proof of candidate confirmation. An IME that confirms a candidate only with `finishComposingText` loses that candidate in direct input. Use **Paste text** with such an IME.
+
+## Physical-device result
+
+Not run. ADB listed the USB device as `no permissions`. The JVM fake-sink tests do not establish which `InputConnection` callbacks a real Japanese IME uses.
