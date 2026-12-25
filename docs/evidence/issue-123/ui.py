@@ -126,7 +126,7 @@ def background(args):
     raise RuntimeError('Kelpi remained resumed after HOME')
 
 
-def foreground(args):
+def foreground(args, settled_control=False):
     shell('am start -n ' + COMPONENT)
     for _ in range(20):
         if resumed():
@@ -137,14 +137,24 @@ def foreground(args):
     # Require the same selected session and reply together in one UI snapshot.
     for _ in range(args.tries):
         ns = nodes()
-        selected = any(n.get('package') == PACKAGE and n.get('text') == args.address + ' (selected)' for n in ns)
-        reply = any(n.get('package') == PACKAGE and n.get('class') != 'android.widget.EditText'
-                    and args.reply in n.get('text', '') and n.get('bounds') != '[0,0][0,0]' for n in ns)
-        if selected and reply:
-            evidence(args.evidence, 'foreground', kelpi_resumed=True, requested_session_selected=True, reply_visible=True)
+        visible = [n for n in ns if n.get('package') == PACKAGE and n.get('bounds') != '[0,0][0,0]']
+        selected = any(n.get('text') == args.address + ' (selected)' for n in visible)
+        replies = [n.get('text', '') for n in visible if n.get('class') != 'android.widget.EditText']
+        reply = (replies.count(args.reply) == 1 if settled_control
+                 else any(args.reply in text for text in replies))
+        finished = any(n.get('text') == 'Response finished' for n in visible)
+        if selected and reply and (finished or not settled_control):
+            checks = dict(kelpi_resumed=True, requested_session_selected=True, reply_visible=True)
+            if settled_control:
+                checks['response_finished'] = True
+            evidence(args.evidence, 'settled-control' if settled_control else 'foreground', **checks)
             return
         time.sleep(.5)
     raise RuntimeError('Selected session and expected reply were not visible together')
+
+
+def settled_control(args):
+    foreground(args, settled_control=True)
 
 
 def snapshot(args):
@@ -152,6 +162,12 @@ def snapshot(args):
     visible = [n.get('text', '') for n in ns if n.get('package') == PACKAGE
                and n.get('bounds') != '[0,0][0,0]']
     checks = {'connected': 'Connected' in visible,
+              'connecting': 'Connecting…' in visible,
+              'reconnecting': 'Reconnecting…' in visible,
+              'disconnected': 'Disconnected' in visible,
+              'setup_controls_visible': any(text in visible for text in
+                                            ('Host', 'Port', 'Username', 'SSH host public key', 'Save & Connect')),
+              'session_list_visible': 'Select a session' in visible,
               'selected': args.address + ' (selected)' in visible,
               'reply_visible': any(args.reply in text for text in visible)}
     evidence(args.evidence, 'failure-snapshot', **checks)
@@ -183,6 +199,11 @@ def main():
     p.add_argument('--reply', required=True, help='distinct expected assistant reply text')
     p.add_argument('--tries', type=int, default=60)
     p.set_defaults(func=foreground)
+    p = command('settled-control')
+    p.add_argument('--address', required=True)
+    p.add_argument('--reply', required=True, help='exact unique assistant reply text')
+    p.add_argument('--tries', type=int, default=60)
+    p.set_defaults(func=settled_control)
     args = parser.parse_args()
     args.func(args)
 

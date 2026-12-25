@@ -6,14 +6,24 @@ from pathlib import Path
 from proxy import Proxy, controller
 
 class ReconnectProxy(Proxy):
+    def __init__(self, target_port):
+        self.forwarded = 0
+        super().__init__(target_port, 'normal')
+
+    def relay(self, client, upstream):
+        with self.lock:
+            self.forwarded += 1
+        super().relay(client, upstream)
+
     def command(self, command):
-        if command == 'connected':
+        if command in ('connected', 'forwarded'):
             with self.lock:
-                return f'connected:{len(self.connections)}'
+                count = len(self.connections) if command == 'connected' else self.forwarded
+                return f'{command}:{count}'
         return super().command(command)
 
 
-proxy = ReconnectProxy(22222, "normal")
+proxy = ReconnectProxy(22222)
 control = controller(proxy)
 Path("proxy-ports").write_text(f"{proxy.port} {control.server_address[1]}\n")
 stop = threading.Event()

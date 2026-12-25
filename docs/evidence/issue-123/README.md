@@ -2,7 +2,12 @@
 
 **Draft replay. The baseline run stopped during Android setup.** No run has reached the TCP cut or reply recovery. Before using this check as regression evidence, verify that the baseline fails at reply recovery and that the fixed APK passes. `replay.sh` and `guest.nix` derive from the W01 harness. Consolidate the shared setup before merging.
 
-The intended check uses the ordinary launcher, a fresh emulator, a disposable NixOS SSH/Core host, one real Pi with the production bridge, and a local synthetic model. It sends a unique prompt, backgrounds the app, releases the model, independently waits for a completed Pi journal entry, cuts the owned TCP proxy, and verifies automatic reconnection and the visible reply on the same Pi. The guest observer compares the Core address, PID, process start ticks and Pi session ID before and after. It counts matching bridge prompt records and assistant journal records, plus model invocations. Those independent counts show no duplicate **accepted execution**, not necessarily that no duplicate prompt request was sent on the wire. JVM bridge prompt-count assertions cover that separate boundary; this replay does not infer RPC ordering or retry counts from them.
+The replay uses the ordinary launcher, a fresh emulator, a disposable NixOS SSH/Core host, one real Pi with the production bridge, and a gated local model. Both variants send one unique prompt, background Kelpi, release the model, and independently wait for Pi to finish. Both cut and restore the owned TCP proxy, check automatic reconnection while Kelpi is hidden, and check the same Pi and visible reply without resending.
+
+- **Settled control** (default): Bring Kelpi back to the foreground before the cut. Require the selected terminal, the full unique reply, and **Response finished** in the same UI snapshot. Background Kelpi again, then cut and restore TCP. Require the same finished reply after reconnection. Use this mode on the baseline and fixed APKs to test completed reply recovery.
+- **Fully hidden** (`KELPI_REPLAY_MODE=hidden`): Leave Kelpi hidden from model release through reconnection. The guest journal proves Pi finished, but not that Android received the settlement before the cut. This variant can exercise interrupted-turn recovery and is not a substitute for the settled control.
+
+The guest observer compares the Core address, PID, process start ticks, and Pi session ID. It counts matching bridge prompt and assistant journal records, plus model invocations. These counts show no duplicate accepted execution in those sources. JVM bridge prompt-count assertions cover the client request boundary separately.
 
 ## Work-in-progress command
 
@@ -21,7 +26,7 @@ export W01_APK_SHA256=REPLACE_WITH_RECORDED_SHA256
 bash docs/evidence/issue-123/replay.sh /path/to/app-debug.apk
 ```
 
-The recorded baseline APK was supplied as built from `1176653`; the digest identifies its bytes, not independently verified source provenance. Set the APK path and independently recorded digest for a different build. The command builds only locally with substitutes and remote builders disabled. It verifies the private namespace and device boundaries before use and removes owned scratch after shutdown. Do not weaken these checks to bypass a startup failure.
+The baseline APK was built from `1176653`; set the APK path and independently recorded digest for each build. The command builds the guest locally with substitutes and remote builders disabled. It verifies the private namespace and device boundaries and removes owned scratch after shutdown. On setup failure after the connection attempt begins, it reports redacted Android status, current and cumulative forwarded proxy connections, and guest SSH acceptances for the expected app key. It does not print the raw logs or key fingerprint.
 
 ## Baseline setup result
 

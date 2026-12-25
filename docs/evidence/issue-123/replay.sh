@@ -4,6 +4,11 @@ umask 077
 ulimit -c 0
 if [[ ${1:-} != inner ]]; then
   [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk' >&2; exit 2; }
+  mode=${KELPI_REPLAY_MODE:-settled-control}
+  case "$mode" in
+    settled-control|hidden) ;;
+    *) echo 'KELPI_REPLAY_MODE must be settled-control or hidden' >&2; exit 2 ;;
+  esac
   : "${W01_NIXPKGS:?}" "${W01_CORE:?}" "${W01_PI:?}" "${W01_PYTHON:?}" "${ANDROID_HOME:?}" "${W01_EMULATOR:?}" "${W01_IMAGE:?}"
   [[ $W01_NIXPKGS == /nix/store/* && $W01_CORE == /nix/store/* && $W01_PI == /nix/store/* && $W01_PYTHON == /nix/store/* ]]
   [[ $("$W01_CORE/bin/hc" --version) == 'hc 0.1.23' ]]
@@ -49,7 +54,7 @@ if [[ ${1:-} != inner ]]; then
   parent_tmp=$(stat -Lc '%d:%i' /tmp)
   timeout -k 20 650 env -i PATH="$PATH" HOME="$PWD" parent_user="$parent_user" parent_net="$parent_net" \
     parent_pid="$parent_pid" parent_mnt="$parent_mnt" parent_proc="$parent_proc" parent_tmp="$parent_tmp" \
-    SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" \
+    SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" REPLAY_MODE="$mode" \
     unshare -Urmnpf --propagation private --kill-child --mount-proc bash "$PWD/replay.sh" inner
   exit
 fi
@@ -106,6 +111,7 @@ cleanup() {
     "${device[@]}" logcat -d -s KelpiConnection:I '*:S' 2>/dev/null | python3 -c 'import re,sys; lines=[m.group() for line in sys.stdin for m in [re.search(r"SSH attempt=[0-9]+ (?:starting phase=[A-Za-z]+|ready(?: connection lost reason=[A-Za-z_]+)?|cancelled|failed reason=[A-Za-z_]+ retry=[A-Za-z]+)", line)] if m]; print("recent connection events:", lines[-12:])' >&2 || :
   elif (( rc != 0 )); then
     echo 'SETUP FAILED: scenario was not reached' >&2
+    if [[ -n ${connect_attempted:-} ]]; then setup_evidence >&2; fi
   fi
   if (( rc != 0 )) && [[ -n ${emupid:-} && -z ${ready:-} && -f emulator.log ]]; then
     echo 'Emulator startup diagnostics:' >&2
@@ -246,6 +252,13 @@ python3 proxy-server.py >proxy.log 2>&1 & proxypid=$!
 for ((i=0;i<40;i++)); do [[ -s proxy-ports ]] && break; kill -0 "$proxypid"; sleep .25; done
 read -r proxy_port control_port <proxy-ports
 [[ $proxy_port =~ ^[0-9]+$ && $control_port =~ ^[0-9]+$ ]]
+control() { python3 - "$control_port" "$1" <<'PY'
+import socket, sys
+with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=5) as client:
+    client.sendall((sys.argv[2] + '\n').encode())
+    print(client.makefile().readline().strip())
+PY
+}
 "${device[@]}" reverse --no-rebind tcp:22222 "tcp:$proxy_port"
 routed=1
 reverses=$("${device[@]}" reverse --list)
@@ -260,6 +273,20 @@ apk_size=$(stat -c %s app-debug.apk)
 python3 ui-setup.py start
 fingerprint=$(ssh-keygen -lf kelpi.pub | cut -d' ' -f2)
 ssh_guest 'umask 077; mkdir -p ~/.ssh; cat > ~/.ssh/authorized_keys' <kelpi.pub
+setup_evidence() {
+  python3 ui.py snapshot --address "$address" --reply "$reply" --evidence setup-failure.json || echo 'Android setup snapshot unavailable'
+  local forwarded connected accepted
+  forwarded=$(control forwarded 2>/dev/null) || forwarded=unavailable
+  connected=$(control connected 2>/dev/null) || connected=unavailable
+  printf 'App SSH proxy: %s, %s\n' "$forwarded" "$connected"
+  if ssh_guest 'journalctl --no-pager -u sshd.service' >sshd.raw 2>/dev/null; then
+    accepted=$(grep 'Accepted publickey for w01' sshd.raw | grep -Fc -- "$fingerprint" || :)
+    printf 'Guest SSH acceptances for expected app key: %s\n' "$accepted"
+  else
+    echo 'Guest SSH authentication evidence unavailable'
+  fi
+}
+connect_attempted=1
 python3 ui.py connect --address "$address" --evidence connect.json
 ssh_guest 'journalctl --no-pager -u sshd.service' >sshd.raw
 grep 'Accepted publickey for w01' sshd.raw | grep -F "$fingerprint" >/dev/null
@@ -294,13 +321,18 @@ for ((i=0;i<90;i++)); do
   sleep 1
 done
 python3 -c 'import json; d=json.load(open("settled.json")); assert d["receipts"] == d["prompts"] == d["replies"] == 1'
-control() { python3 - "$control_port" "$1" <<'PY'
-import socket, sys
-with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=5) as client:
-    client.sendall((sys.argv[2] + '\n').encode())
-    print(client.makefile().readline().strip())
-PY
-}
+case "$REPLAY_MODE" in
+  settled-control)
+    python3 ui.py settled-control --address "$address" --reply "$reply" --evidence before-cut.json
+    python3 ui.py background --evidence before-cut-background.json
+    restore_check=settled-control
+    ;;
+  hidden)
+    restore_check=foreground
+    echo 'Hidden variant: the guest settled, but Android receipt before the cut is unverified'
+    ;;
+  *) exit 2 ;;
+esac
 cut=$(control cut)
 [[ $cut =~ ^cut:[1-9][0-9]*$ ]]
 echo "TCP proxy $cut"
@@ -325,7 +357,7 @@ assert all(before[k] == after[k] for k in ('address', 'pid', 'start_ticks', 'ses
 assert after['prompts'] == after['replies'] == after['receipts'] == 1
 print('PASS same live Pi address, PID, start ticks and session; one prompt, one reply, one model receipt')
 PY
-python3 ui.py foreground --address "$address" --reply "$reply" --evidence foreground.json
+python3 ui.py "$restore_check" --address "$address" --reply "$reply" --evidence foreground.json
 observe >final.json
 python3 - <<'PY'
 import json
