@@ -1,0 +1,66 @@
+Packaged replay.py rerun (fresh lease, same APK). The screenshots and
+observations.txt belong to the initial interactive run, not this rerun.
+Build output and launch timing omitted; line endings normalized.
+
+Verified private user, net, PID, and mount namespaces, procfs, and /tmp
+Loopback only, no IPv4 or IPv6 routes
+Private loopback ADB listener belongs to the launched server
+Fixture ready: W01-Alpha / t2, Pi PID 902
+8a3b9c3f233c54575b0cbc86378dcfcb47479fd4474a3f6ca158d0bcb98325cf  app-debug.apk
+BE2A.250530.026.D1
+22222
+Success
+Starting: Intent { cmp=jp.ydog.kelpi/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: jp.ydog.kelpi/.MainActivity
+Complete
+Host fingerprint verified; generated kelpi.pub
+Connected and ready: W01-Alpha / t2
+Waiting for stable Send bounds after keyboard dismissal: [42,1386][183,1456]
+Response finished with matching answer: W01 reply w01control1798169571
+Terminal IME shown: true
+kelpiethzdls
+Pi editor contains first token before Return; one model request
+Terminal IME shown: false
+Terminal IME shown: true
+Terminal IME shown: false
+Connect
+t2 Pi PID 902 start ticks 1480; session header SHA256 613e5813fd80e90a1e8012dacb6b1c54c96232b162fe9f5dc437c2a23b5f6716
+before PASS latest user per request: w01control1798169571 | t1 standalone outputs:
+ime PASS latest user per request: w01control1798169571 kelpiethzdls | t1 standalone outputs:
+keys PASS latest user per request: w01control1798169571 kelpiethzdls kelpivczvrwz | t1 standalone outputs:
+shell PASS latest user per request: w01control1798169571 kelpiethzdls kelpivczvrwz | t1 standalone outputs: wyukcrq
+final PASS latest user per request: w01control1798169571 kelpiethzdls kelpivczvrwz | t1 standalone outputs: wyukcrq coigdrj
+detached PASS latest user per request: w01control1798169571 kelpiethzdls kelpivczvrwz | t1 standalone outputs: wyukcrq coigdrj
+end-id address/state/PID/foreground PID: [('t2', 'live', 902, 902), ('t1', 'live', 896, 908)]
+detached-id address/state/PID/foreground PID: [('t2', 'live', 902, 902), ('t1', 'live', 896, 908)]
+Pi transcript (role or customType, text); byte-identical from keys through detached:
+kelpi-s02-prompt w01control1798169571
+assistant W01 reply w01control1798169571
+user kelpiethzdls
+assistant W01 reply kelpiethzdls
+user kelpivczvrwz
+assistant W01 reply kelpivczvrwz
+hc read t1 --lines 100 (detached)
+sh-5.3$ echo wyukcrq
+wyukcrq
+sh-5.3$ echo coigdrj
+coigdrj
+sh-5.3$
+hc read t2 --lines 100 (detached; matching lines only)
+w01control1798169571
+W01 reply w01control1798169571
+kelpiethzdls
+W01 reply kelpiethzdls
+kelpivczvrwz
+W01 reply kelpivczvrwz
+PASS: exact shell history; no shell token in t2; request order, Pi turns, replies and identity matched
+Success
+STOPPED
+PRODUCT PASS: terminal keyboard routing
+OK: killing emulator, bye bye
+OK
+NAMESPACE CLEANUP PASS: no remaining processes or TCP listeners
+SCRATCH CLEANUP PASS: removed owned scratch
+Exit status: 0
