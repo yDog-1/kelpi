@@ -2,7 +2,7 @@
 
 **Pass for one API 36 run.** Kelpi showed **Send outcome unknown**, not **Session changed. Your message was not sent.** One explicit **Reconnect** recovered the exact stopped answer without a second Send. Kelpi also showed **Response completeness is unknown.**
 
-[Sanitized lease log](lost-pi-ack.txt) · [Earlier mid-stream interruption](interrupted-pi-turn.md)
+[Sanitized lease log](lost-pi-ack.txt) · [API 26 run and manual rerun](lost-pi-ack-api26.md) · [Earlier mid-stream interruption](interrupted-pi-turn.md)
 
 ## What was cut
 
