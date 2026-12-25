@@ -21,6 +21,14 @@ class ChatPhaseTest {
     private val attempt = Attempt(session, request, Phase.Awaiting, DraftSnapshot("draft", 1))
 
     @Test
+    fun waitsForResponseTextAfterPromptIsAccepted() {
+        val acknowledged = ChatRun.Receiving(session, request, ChatText(""))
+        assertEquals(Phase.Awaiting, phaseFor(session, attempt, acknowledged))
+        val firstResponse = acknowledged.copy(text = ChatText("hello"))
+        assertEquals(Phase.Receiving("hello"), phaseFor(session, attempt, firstResponse))
+    }
+
+    @Test
     fun responseBelongsOnlyToItsSessionAndRequest() {
         val run = ChatRun.Receiving(session, request, ChatText("hello"))
         assertEquals(Phase.Receiving("hello"), phaseFor(session, attempt, run))
