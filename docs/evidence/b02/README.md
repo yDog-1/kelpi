@@ -1,6 +1,6 @@
 # Verify one SSH host across Android background and exit
 
-Run [issue #114](https://github.com/yDog-1/kelpi/issues/114) on a fresh emulator and an explicitly approved physical device. Neither run substitutes for the other. The device in the original report disconnected in the background, but the cause is unknown.
+Run [issue #114](https://github.com/yDog-1/kelpi/issues/114) on a fresh emulator and an explicitly approved physical device. Neither run substitutes for the other. The device in the original report disconnected in the background, but the cause is unknown. Use the [physical results worksheet](physical-results.md) to record the physical-device run.
 
 ## Prepare the test
 
