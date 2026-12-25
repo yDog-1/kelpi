@@ -116,8 +116,7 @@ class PiSessionClient internal constructor(
             runState.value = if (run == null) emptyMap() else mapOf(expected.key to run)
         }
     private var worker: Job? = null
-    private var submission: Submission? =
-        restoredTurn?.takeIf { it.run is ChatRun.Interrupted }?.let { Submission(it.run.request, it.token) }
+    private var submission: Submission? = restoredTurn?.let { Submission(it.run.request, it.token) }
     private var cursor = expected
     private var predecessor: String? = null
     private var attachPermit = initialPermit
@@ -148,7 +147,7 @@ class PiSessionClient internal constructor(
                 }
             if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
             submission = pending
-            val previousTurn = turns?.start(session, request, pending.token)
+            turns?.start(session, request, pending.token)
             currentRun = null
             worker =
                 scope.launch {
@@ -238,8 +237,8 @@ class PiSessionClient internal constructor(
                                 val untrusted = trustFailure
                                 when {
                                     untrusted != null -> {
-                                        turns?.rejectUntrusted(expected.key, request, previousTurn)
-                                        currentRun = run
+                                        turns?.forget(expected.key)
+                                        currentRun = null
                                         result.completeExceptionally(untrusted)
                                     }
 
@@ -339,11 +338,10 @@ class PiSessionClient internal constructor(
         pending: Submission,
         receipt: Settlement,
     ) {
-        val run = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
-        turns?.settle(run)
+        turns?.settle(expected.key)
         predecessor = pending.token
         attachPermit = null
-        currentRun = run
+        currentRun = ChatRun.Settled(session, request, ChatText(receipt.text), TextCompleteness.Unknown)
         publishCursor(session.copy(leaf = receipt.leaf))
     }
 

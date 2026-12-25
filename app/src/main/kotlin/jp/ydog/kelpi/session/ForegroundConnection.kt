@@ -241,7 +241,6 @@ internal class ForegroundConnection(
             val starting = state.value.phase
             currentCoroutineContext().ensureActive()
             if (starting != Phase.Connecting && starting != Phase.Reconnecting) throw CancellationException()
-            recovery.discardUnownedReplies()
             log.info("SSH attempt=$attempt starting phase=$starting")
             try {
                 connectionFactory(::openTransport).withCore { core ->

@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -40,14 +39,6 @@ internal class ChatRecovery {
     val turns = PiTurnCheckpoints()
     var selection: Selection? = null
     var attempts = emptyMap<ChatSessionKey, Attempt>()
-        set(value) {
-            field = value
-            turns.retainSettled { key, _ -> key in value }
-        }
-
-    fun discardUnownedReplies() {
-        turns.retainSettled { key, request -> attempts[key]?.request == request }
-    }
 }
 
 /**
@@ -91,26 +82,13 @@ internal class ChatController(
     }
 
     private var pendingSelection = recovery?.selection
-    private val local = MutableStateFlow(Local(attempts = restoreAttempts()))
+    private val local = MutableStateFlow(Local(attempts = interruptedAttempts()))
 
-    private fun restoreAttempts(): Map<ChatSessionKey, Attempt> {
+    private fun interruptedAttempts(): Map<ChatSessionKey, Attempt> {
         val checkpoint = recovery ?: return emptyMap()
         return checkpoint.attempts
-            .mapNotNull { (key, attempt) ->
-                val run = checkpoint.turns[key]?.run?.takeIf { it.matches(attempt) } ?: return@mapNotNull null
-                val phase = if (run is ChatRun.Settled || attempt.phase == Phase.Awaiting) Phase.Awaiting else Phase.Unknown
-                key to attempt.copy(phase = phase)
-            }.toMap()
-    }
-
-    private fun isEvictable(
-        attempt: Attempt,
-        run: ChatRun?,
-    ): Boolean {
-        val phase = phaseFor(attempt.session, attempt, run)
-        val checkpoint = recovery?.turns?.get(attempt.session.key)?.run
-        return phase is Phase.Settled || phase is Phase.Rejected ||
-            (phase != Phase.Sending && checkpoint is ChatRun.Settled && checkpoint.matches(attempt))
+            .filter { (key, attempt) -> checkpoint.turns[key]?.run?.request == attempt.request }
+            .mapValues { (_, attempt) -> attempt.copy(phase = if (attempt.phase == Phase.Awaiting) Phase.Awaiting else Phase.Unknown) }
     }
 
     private fun updateAttempts(attempts: Map<ChatSessionKey, Attempt>) {
@@ -142,17 +120,6 @@ internal class ChatController(
                 .map { it.option?.chat?.session }
                 .distinctUntilChanged()
                 .collect { it?.let(drafts::load) }
-        }
-        for ((key, attempt) in local.value.attempts) {
-            val turn = recovery?.turns?.get(key) ?: continue
-            if (turn.run !is ChatRun.Settled || !turn.draftPending) continue
-            scope.launch {
-                client.runs.first { it[key] == turn.run }
-                val session = attempt.session.session
-                drafts.load(session)
-                drafts.drafts.first { it[session]?.let { draft -> !draft.loading && draft.error == null } == true }
-                clearDraft(attempt)
-            }
         }
     }
 
@@ -216,7 +183,12 @@ internal class ChatController(
         attempts.remove(key)
         attempts[key] = attempt
         // Retain every unresolved attempt, even when discovery briefly omits its session.
-        val completed = attempts.filter { (key, attempt) -> isEvictable(attempt, client.runs.value[key]) }.keys
+        val completed =
+            attempts
+                .filter { (k, a) ->
+                    val phase = phaseFor(a.session, a, client.runs.value[k])
+                    phase is Phase.Settled || phase is Phase.Rejected
+                }.keys
         completed.take((attempts.size - MAX_RETAINED_ATTEMPTS).coerceAtLeast(0)).forEach(attempts::remove)
         updateAttempts(attempts)
         scope.launch {
@@ -339,12 +311,11 @@ internal class ChatController(
         val reconnecting = chat != null && chat.key in local.reconnecting
         val hasCapacity =
             selectedAttempt != null || local.attempts.size < MAX_RETAINED_ATTEMPTS ||
-                local.attempts.any { (key, attempt) -> isEvictable(attempt, runs[key]) }
+                local.attempts.any { (key, attempt) ->
+                    val stored = phaseFor(attempt.session, attempt, runs[key])
+                    stored is Phase.Settled || stored is Phase.Rejected
+                }
         val draft = drafts[chat?.session]
-        val submittedDraftPending =
-            selectedAttempt != null && phase is Phase.Settled &&
-                recovery?.turns?.get(selectedAttempt.session.key)?.let { it.run.matches(selectedAttempt) && it.draftPending } == true &&
-                draft?.revision == selectedAttempt.draft.revision && draft.text == selectedAttempt.draft.text
         val membershipUnverified =
             chat != null && local.selectedScope is SpaceScope.Space &&
                 (!layout.current || layout.snapshot?.hasPaneMembership(local.selectedScope.id, chat.terminal.id.value) != true)
@@ -359,7 +330,7 @@ internal class ChatController(
             phase = phase,
             canSend =
                 chat != null && !membershipUnverified && trustFailure == null && !reconnecting && available && hasCapacity &&
-                    draft != null && !draft.loading && draft.error == null && draft.text.isNotBlank() && !submittedDraftPending &&
+                    draft != null && !draft.loading && draft.error == null && draft.text.isNotBlank() &&
                     (phase !is Phase.Settled || chat != selectedAttempt?.session),
             membershipUnverified = membershipUnverified,
             canReconnect = trustFailure == null && canReconnect(chat, selectedAttempt, run),

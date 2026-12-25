@@ -134,59 +134,6 @@ class ChatControllerTest {
     }
 
     @Test
-    fun restoredSettlementLoadsAndClearsTheUnacknowledgedDraft() =
-        scenario {
-            store.write(first.session, "submitted prompt")
-            val drafts = DraftController(store, scope, Dispatchers.Unconfined)
-            val request = RequestId("original")
-            val settled = ChatRun.Settled(first, request, ChatText("answer"), TextCompleteness.Complete)
-            val recovery = ChatRecovery()
-            recovery.attempts = mapOf(first.key to Attempt(first, request, Phase.Unknown, DraftSnapshot("submitted prompt", 0)))
-            recovery.turns.start(first, request, "token")
-            recovery.turns.settle(settled)
-            val reattached = ChatController(client, drafts, scope, trust, recovery)
-            assertTrue(drafts.drafts.value.isEmpty())
-
-            // Discovery can publish this run before its chat is selected or its draft loaded.
-            client.publish(settled)
-            drafts.drafts.first { it[first.session]?.let { draft -> !draft.loading && draft.text.isEmpty() } == true }
-            reattached.select(first.terminal.id)
-            val restored = reattached.await { it.option?.chat == first && it.phase is Phase.Settled }
-            assertEquals(Phase.Settled("answer", TextCompleteness.Complete), restored.phase)
-            assertEquals("", restored.draft?.text)
-            assertFalse(restored.canSend)
-            assertFalse(restored.canReconnect)
-            assertEquals(0, client.sendCalls)
-        }
-
-    @Test
-    fun settledRepliesForAbsentPiSessionsCanBeEvictedToAdmitAnotherTurn() =
-        scenario {
-            val recovery = ChatRecovery()
-            val previous =
-                (1..128).map { index ->
-                    val id = "retired-$index"
-                    val pi = LiveSession(TerminalTarget(TerminalId(id)), PiProcess(index, "1"), PiSessionId(id), null)
-                    val request = RequestId(id)
-                    recovery.turns.start(pi, request, "token")
-                    recovery.turns.settle(ChatRun.Settled(pi, request, ChatText("answer $index"), TextCompleteness.Complete))
-                    recovery.turns.draftHandled(pi.key, request)
-                    Attempt(pi, request, Phase.Awaiting, DraftSnapshot("submitted prompt", 0))
-                }
-            recovery.attempts = previous.associateBy { it.session.key }
-            val reattached = ChatController(client, DraftController(store, scope, Dispatchers.Unconfined), scope, trust, recovery)
-            reattached.select(first.terminal.id)
-            reattached.await { it.draft?.editable == true }
-            assertTrue(reattached.editDraft(first, "next prompt"))
-            reattached.send(first)
-            reattached.await { it.phase == Phase.Awaiting }
-            assertEquals("next prompt", client.prompts.single().text)
-            assertNull(recovery.turns[previous.first().session.key])
-            val retained = checkNotNull(recovery.turns[previous.last().session.key])
-            assertEquals(ChatText("answer 128"), retained.run.text)
-        }
-
-    @Test
     fun settledResultsAndDraftsStayWithTheirLiveSessions() =
         scenario {
             client.onSend = { prompt ->
@@ -511,7 +458,7 @@ class ChatControllerTest {
         }
 
     private class Fixture(
-        val scope: CoroutineScope,
+        scope: CoroutineScope,
     ) {
         val first = session("one", 1)
         val other = session("two", 2)
