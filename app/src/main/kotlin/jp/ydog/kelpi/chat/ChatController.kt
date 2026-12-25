@@ -8,6 +8,7 @@ import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.PiTurnCheckpoint
 import jp.ydog.kelpi.session.PiTurnCheckpoints
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -82,13 +84,24 @@ internal class ChatController(
     }
 
     private var pendingSelection = recovery?.selection
-    private val local = MutableStateFlow(Local(attempts = interruptedAttempts()))
+    private val local = MutableStateFlow(Local(attempts = restoredAttempts()))
 
-    private fun interruptedAttempts(): Map<ChatSessionKey, Attempt> {
-        val checkpoint = recovery ?: return emptyMap()
-        return checkpoint.attempts
-            .filter { (key, attempt) -> checkpoint.turns[key]?.run?.request == attempt.request }
-            .mapValues { (_, attempt) -> attempt.copy(phase = if (attempt.phase == Phase.Awaiting) Phase.Awaiting else Phase.Unknown) }
+    private fun restoredAttempts(): Map<ChatSessionKey, Attempt> {
+        val recovery = recovery ?: return emptyMap()
+        return recovery.attempts
+            .mapNotNull { (key, attempt) ->
+                val turn = recovery.turns[key] ?: return@mapNotNull null
+                if (turn.run.request != attempt.request) {
+                    recovery.turns.forgetSettled(key, turn.run.request)
+                    return@mapNotNull null
+                }
+                val phase =
+                    when (turn) {
+                        is PiTurnCheckpoint.Interrupted -> if (attempt.phase == Phase.Awaiting) Phase.Awaiting else Phase.Unknown
+                        is PiTurnCheckpoint.Settled -> turn.run.settledPhase()
+                    }
+                key to attempt.copy(phase = phase)
+            }.toMap()
     }
 
     private fun updateAttempts(attempts: Map<ChatSessionKey, Attempt>) {
@@ -115,6 +128,19 @@ internal class ChatController(
         ) { _, _, _, _, _ -> currentView() }.stateIn(scope, SharingStarted.Eagerly, currentView())
 
     init {
+        val pendingDrafts =
+            local.value.attempts
+                .filter { (key, attempt) ->
+                    attempt.phase is Phase.Settled && recovery?.turns?.get(key)?.draftHandled == false
+                }.toMutableMap()
+        if (pendingDrafts.isNotEmpty()) {
+            scope.launch {
+                client.sessions.first { sessions ->
+                    sessions.forEach { option -> option.chat?.let { pendingDrafts.remove(it.key)?.let(::clearDraft) } }
+                    pendingDrafts.isEmpty()
+                }
+            }
+        }
         scope.launch {
             state
                 .map { it.option?.chat?.session }
@@ -189,7 +215,11 @@ internal class ChatController(
                     val phase = phaseFor(a.session, a, client.runs.value[k])
                     phase is Phase.Settled || phase is Phase.Rejected
                 }.keys
-        completed.take((attempts.size - MAX_RETAINED_ATTEMPTS).coerceAtLeast(0)).forEach(attempts::remove)
+        completed.take((attempts.size - MAX_RETAINED_ATTEMPTS).coerceAtLeast(0)).forEach { completedKey ->
+            val removed = attempts.getValue(completedKey)
+            attempts.remove(completedKey)
+            recovery?.turns?.forgetSettled(completedKey, removed.request)
+        }
         updateAttempts(attempts)
         scope.launch {
             val outcome =
@@ -208,6 +238,7 @@ internal class ChatController(
                 } catch (_: Exception) {
                     SendOutcome.Unknown
                 }
+            previous?.let { recovery?.turns?.forgetSettled(key, it.request) }
             val phase =
                 when (outcome) {
                     SendOutcome.Accepted -> {
@@ -440,7 +471,7 @@ internal fun phaseFor(
         }
 
         is ChatRun.Settled -> {
-            Phase.Settled(run.text.value, run.completeness)
+            run.settledPhase()
         }
 
         is ChatRun.Interrupted -> {
@@ -448,6 +479,8 @@ internal fun phaseFor(
         }
     }
 }
+
+private fun ChatRun.Settled.settledPhase() = Phase.Settled(text.value, completeness)
 
 internal fun canReconnect(
     session: LiveSession?,

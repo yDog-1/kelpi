@@ -2,24 +2,37 @@ package jp.ydog.kelpi.pi
 
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
+import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.ChatRecovery
+import jp.ydog.kelpi.chat.Phase
+import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
+import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.session.PiTurnCheckpoint
+import jp.ydog.kelpi.session.PiTurnCheckpoints
 import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
+import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -135,6 +148,80 @@ class PiSessionClientTest {
                 assertTrue(tokenField.find(prompts[1])!!.groupValues[1] != firstToken)
             }
         }
+
+    @Test
+    fun promptChannelTrustFailureAfterPreparationPreservesTheSettledReplyOnReattach() =
+        runBlocking {
+            val lifetime = Job(coroutineContext[Job])
+            val live = Job(lifetime)
+            val scope = CoroutineScope(coroutineContext + live)
+            val recovery = ChatRecovery()
+            val drafts = DraftController(InMemoryDraftPersistence(), CoroutineScope(coroutineContext + lifetime), Dispatchers.Unconfined)
+            val trust = MutableStateFlow(HostTrustState.Snapshot())
+            val sent = mutableListOf<String>()
+            val advanced = session.copy(leaf = BranchLeafId("advanced"))
+            val reason = HostTrustFailure.Reason.CHANGED
+            var rejectedOpen = false
+            val client =
+                PiSessionClient(session, scope, turns = recovery.turns) {
+                    if (sent.isNotEmpty()) {
+                        rejectedOpen = true
+                        trust.value = HostTrustState.Snapshot(reason)
+                        throw HostTrustFailure(reason)
+                    }
+                    val response =
+                        """{"kind":"accepted","requestId":"$REQUEST_PLACEHOLDER"}""" + "\n" +
+                            """{"kind":"settled","requestId":"$REQUEST_PLACEHOLDER","text":"original reply"}""" + "\n"
+                    ScriptedTransport(sent, response)
+                }
+            try {
+                withTimeout(5_000) {
+                    val chat = ChatController(client, drafts, scope, trust, recovery)
+                    chat.select(session.terminal.id)
+                    chat.state.first { it.draft?.editable == true }
+                    assertTrue(chat.editDraft(session, "original prompt"))
+                    chat.send(session)
+                    val completed = chat.state.first { it.phase is Phase.Settled && it.option?.chat == advanced }
+                    assertTrue(chat.editDraft(advanced, "follow up"))
+                    chat.send(advanced)
+                    val blocked = chat.state.first { it.trustFailure == reason && it.phase == completed.phase }
+                    assertTrue(rejectedOpen)
+                    assertEquals("follow up", blocked.draft?.text)
+
+                    live.cancelAndJoin()
+                    trust.value = HostTrustState.Snapshot()
+                    val freshScope = CoroutineScope(coroutineContext + lifetime)
+                    var freshOpens = 0
+                    val freshClient =
+                        PiSessionClient(advanced, freshScope, turns = recovery.turns) {
+                            freshOpens++
+                            error("unexpected Pi traffic")
+                        }
+                    val fresh = ChatController(freshClient, drafts, freshScope, trust, recovery)
+                    val reattached = fresh.state.first { it.option?.chat == advanced && it.draft?.editable == true }
+                    assertEquals(Phase.Settled("original reply", TextCompleteness.Unknown), reattached.phase)
+                    assertEquals("follow up", reattached.draft?.text)
+                    assertTrue(reattached.canSend)
+                    assertEquals(1, sent.size)
+                    assertEquals(0, freshOpens)
+                }
+            } finally {
+                lifetime.cancelAndJoin()
+            }
+        }
+
+    @Test
+    fun rollingBackAnUnsentPromptDoesNotReplaceANewerCheckpoint() {
+        val checkpoints = PiTurnCheckpoints()
+        checkpoints.start(session, request, "original")
+        checkpoints.settle(ChatRun.Settled(session, request, ChatText("original reply"), TextCompleteness.Unknown))
+        val previous = checkNotNull(checkpoints.start(session, request, "failed"))
+        checkpoints.start(session, request, "newer")
+
+        checkpoints.rollbackUnsent(session.key, "failed", previous)
+
+        assertEquals("newer", (checkpoints[session.key] as PiTurnCheckpoint.Interrupted).token)
+    }
 
     @Test
     fun lostAckRecoversByStatusWithoutResubmitting() =
@@ -655,6 +742,8 @@ class PiSessionClientTest {
 }
 
 private const val TOKEN_PLACEHOLDER = "test-token-placeholder"
+private const val REQUEST_PLACEHOLDER = "test-request-placeholder"
+private val requestField = Regex("\"requestId\":\"([^\"]+)\"")
 private val tokenField = Regex("\"token\":\"([^\"]+)\"")
 
 private fun settlementFields(sent: List<String>): String {
@@ -679,9 +768,15 @@ private class ScriptedTransport(
                 ?.groupValues
                 ?.get(1)
                 .orEmpty()
+        val request =
+            requestField
+                .find(sent.last())
+                ?.groupValues
+                ?.get(1)
+                .orEmpty()
         streamKind
             .replace(
-                response.replace(
+                response.replace(REQUEST_PLACEHOLDER, request).replace(
                     Regex("(\\{\"kind\":\"settled\",\"requestId\":\"[^\"]+\",\"text\":\"[^\"]*\")(})"),
                     "$1,SETTLEMENT_FIELDS$2",
                 ),
