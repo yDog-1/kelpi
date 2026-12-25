@@ -3,12 +3,10 @@ package jp.ydog.kelpi.session
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class PiTurnCheckpoint(
-    val run: ChatRun.Interrupted,
+    val run: ChatRun,
     val token: String,
-    val stage: Stage = Stage.DraftPending,
-) {
-    enum class Stage { DraftPending, DraftHandled, SettledDraftPending }
-}
+    val draftPending: Boolean = true,
+)
 
 /** Kept only for the lifetime of one explicitly opened connection. */
 internal class PiTurnCheckpoints {
@@ -20,20 +18,21 @@ internal class PiTurnCheckpoints {
         session: LiveSession,
         request: RequestId,
         token: String,
-    ) {
-        turns[session.key] = PiTurnCheckpoint(ChatRun.Interrupted(session, request, ChatText("")), token)
-    }
+    ): PiTurnCheckpoint? = turns.put(session.key, PiTurnCheckpoint(ChatRun.Interrupted(session, request, ChatText("")), token))
 
     fun recordText(
         key: ChatSessionKey,
         text: ChatText,
     ) {
-        turns.computeIfPresent(key) { _, turn -> turn.copy(run = turn.run.copy(text = text)) }
+        turns.computeIfPresent(key) { _, turn ->
+            val run = turn.run as? ChatRun.Interrupted
+            if (run == null) turn else turn.copy(run = run.copy(text = text))
+        }
     }
 
-    fun settle(key: ChatSessionKey) {
-        turns.computeIfPresent(key) { _, turn ->
-            if (turn.stage == PiTurnCheckpoint.Stage.DraftHandled) null else turn.copy(stage = PiTurnCheckpoint.Stage.SettledDraftPending)
+    fun settle(run: ChatRun.Settled) {
+        turns.computeIfPresent(run.session.key) { _, turn ->
+            if (turn.run.request == run.request) turn.copy(run = run) else turn
         }
     }
 
@@ -42,11 +41,25 @@ internal class PiTurnCheckpoints {
         request: RequestId,
     ) {
         turns.computeIfPresent(key) { _, turn ->
-            when {
-                turn.run.request != request -> turn
-                turn.stage == PiTurnCheckpoint.Stage.SettledDraftPending -> null
-                else -> turn.copy(stage = PiTurnCheckpoint.Stage.DraftHandled)
+            if (turn.run.request == request) turn.copy(draftPending = false) else turn
+        }
+    }
+
+    fun retainSettled(keep: (ChatSessionKey, RequestId) -> Boolean) {
+        for (key in turns.keys) {
+            turns.computeIfPresent(key) { _, turn ->
+                turn.takeUnless { it.run is ChatRun.Settled && !keep(key, it.run.request) }
             }
+        }
+    }
+
+    fun rejectUntrusted(
+        key: ChatSessionKey,
+        request: RequestId,
+        previous: PiTurnCheckpoint?,
+    ) {
+        turns.computeIfPresent(key) { _, turn ->
+            if (turn.run.request == request) previous else turn
         }
     }
 

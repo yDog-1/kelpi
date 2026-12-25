@@ -631,20 +631,34 @@ class DynamicCoreSessionsTest {
             val promptWritten = CompletableDeferred<Unit>()
             val originalIdentity = """{"pid":42,"startTicks":"100","sessionId":"pi-42","leafId":"leaf"}"""
             val settledIdentity = originalIdentity.replace("\"leaf\"", "\"advanced\"")
+            val freshPermit = "acad0044-6131-497c-8f54-61b059fdce4a"
             val reply: (JsonObject) -> String = { request ->
                 commands += request
                 val correlation = """"version":4,"requestId":${request["requestId"]},"token":${request["token"]}"""
-                if (request.getValue("op").jsonPrimitive.content == "prompt-v4") {
-                    promptWritten.complete(Unit)
-                    if (streamed) {
-                        """{"kind":"accepted",$correlation}""" + "\n" +
-                            """{"kind":"delta",$correlation,"text":"partial"}""" + "\n"
-                    } else {
-                        ""
+                val accepted = """{"kind":"accepted",$correlation}""" + "\n"
+                when (request.getValue("op").jsonPrimitive.content) {
+                    "status" -> {
+                        """{"kind":"settled",$correlation,"acceptedIdentity":$originalIdentity,""" +
+                            """"settledIdentity":$settledIdentity,"text":"partial result"}""" + "\n"
                     }
-                } else {
-                    """{"kind":"settled",$correlation,"acceptedIdentity":$originalIdentity,""" +
-                        """"settledIdentity":$settledIdentity,"text":"partial result"}""" + "\n"
+
+                    "prompt-v4" -> {
+                        if (request["text"] == JsonPrimitive("new draft")) {
+                            assertEquals(Json.parseToJsonElement(settledIdentity), request["expected"])
+                            assertEquals(JsonPrimitive(freshPermit), request["attachPermit"])
+                            assertEquals(Json.parseToJsonElement("null"), request["priorToken"])
+                            val nextIdentity = settledIdentity.replace("\"advanced\"", "\"next\"")
+                            accepted + """{"kind":"settled",$correlation,"acceptedIdentity":$settledIdentity,""" +
+                                """"settledIdentity":$nextIdentity,"text":"new result"}""" + "\n"
+                        } else {
+                            promptWritten.complete(Unit)
+                            if (streamed) accepted + """{"kind":"delta",$correlation,"text":"partial"}""" + "\n" else ""
+                        }
+                    }
+
+                    else -> {
+                        error("unexpected Pi request: $request")
+                    }
                 }
             }
 
@@ -654,6 +668,10 @@ class DynamicCoreSessionsTest {
                     Triple("101", "pi-42", "leaf"),
                     Triple("100", "other-session", "leaf"),
                     Triple("100", "pi-42", "advanced"),
+                    Triple("101", "pi-42", "advanced"),
+                    Triple("100", "pi-42", "advanced"),
+                    Triple("100", "pi-42", if (streamed) "next" else "advanced"),
+                    Triple("100", "pi-42", if (streamed) "next" else "advanced"),
                 )
             val cores = identities.map { DiscoveryCore(listOf(record("t1", 42))) }
             var index = 0
@@ -676,7 +694,17 @@ class DynamicCoreSessionsTest {
 
                         is ForegroundConnection.Command.PiSocket -> {
                             val (ticks, sessionId, leaf) = identities[index]
-                            IdentityReply(command.path.toInt(), writes, ticks, "t1", leaf, sessionId, index == 0, reply)
+                            IdentityReply(
+                                command.path.toInt(),
+                                writes,
+                                ticks,
+                                "t1",
+                                leaf,
+                                sessionId,
+                                index == 0,
+                                reply,
+                                attachPermit = freshPermit.takeIf { index == cores.lastIndex - 2 },
+                            )
                         }
 
                         is ForegroundConnection.Command.VerifyPiSocketPath -> {
@@ -700,7 +728,7 @@ class DynamicCoreSessionsTest {
                     previous = chat
                     action(chat, pi)
                 }
-                if (index < cores.lastIndex) cores[index++].close()
+                if (index < cores.lastIndex - 1) cores[index++].close()
             }
             try {
                 connection.connect()
@@ -734,8 +762,40 @@ class DynamicCoreSessionsTest {
                     assertEquals(Phase.Settled("partial result", TextCompleteness.Unknown), settled.phase)
                     assertEquals(if (streamed) "new draft" else "", settled.draft?.text)
                 }
+                generation { chat, _ ->
+                    assertNull(chat.state.value.option)
+                    val phase = chat.state.value.phases.values
+                    assertEquals(Phase.Idle, phase.single())
+                }
+                generation { chat, pi ->
+                    val restored = chat.state.first { it.option?.chat == pi && it.draft?.editable == true }
+                    assertEquals(Phase.Settled("partial result", TextCompleteness.Unknown), restored.phase)
+                    assertEquals(if (streamed) "new draft" else "", restored.draft?.text)
+                    assertFalse(restored.canReconnect)
+                    assertEquals(streamed, restored.canSend)
+                    assertEquals(2, commands.size)
+                    if (streamed) {
+                        chat.send(pi)
+                        chat.state.first { it.phase == Phase.Settled("new result", TextCompleteness.Unknown) }
+                    }
+                }
+                generation { chat, pi ->
+                    val restored = chat.state.first { it.option?.chat == pi && it.draft?.editable == true }
+                    val text = if (streamed) "new result" else "partial result"
+                    assertEquals(Phase.Settled(text, TextCompleteness.Unknown), restored.phase)
+                    assertEquals("", restored.draft?.text)
+                    assertFalse(restored.canReconnect)
+                }
+                connection.disconnect()
+                index++
+                connection.connect()
+                generation { chat, pi ->
+                    assertNull(chat.state.value.option)
+                    chat.select(pi.terminal.id)
+                    assertEquals(Phase.Idle, chat.state.first { it.option?.chat == pi }.phase)
+                }
                 val (prompt, status) = commands
-                assertEquals(2, commands.size)
+                assertEquals(if (streamed) 3 else 2, commands.size)
                 assertEquals(
                     setOf("op", "version", "requestId", "token"),
                     status.keys,
@@ -1154,12 +1214,14 @@ private class IdentityReply(
     sessionId: String = "pi-$pid",
     private val holdTurnOpen: Boolean = false,
     private val turnReply: ((JsonObject) -> String)? = null,
+    attachPermit: String? = null,
 ) : ByteStreamTransport {
+    private val permitField = attachPermit?.let { ""","attachPermit":${JsonPrimitive(it)}""" }.orEmpty()
     private var bytes =
         (
             """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,""" +
                 """"terminal":${JsonPrimitive(terminal)},"identity":{"pid":$pid,"startTicks":"$startTicks",""" +
-                """"sessionId":${JsonPrimitive(sessionId)},"leafId":${JsonPrimitive(leaf)}}}""" + "\n"
+                """"sessionId":${JsonPrimitive(sessionId)},"leafId":${JsonPrimitive(leaf)}}$permitField}""" + "\n"
         ).encodeToByteArray()
     private var index = 0
     private var turn = false
