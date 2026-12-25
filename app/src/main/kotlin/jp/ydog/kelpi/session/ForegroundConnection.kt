@@ -42,6 +42,7 @@ internal class ForegroundConnection(
     private val chatDispatcher: CoroutineDispatcher,
     private val drafts: () -> DraftController,
     private val connectionFactory: (suspend (Command) -> ByteStreamTransport) -> CoreConnection = ::savedHostCoreConnection,
+    private val retryWait: suspend (Long) -> Unit = { delay(it) },
     private val open: suspend (UUID, Command) -> ByteStreamTransport,
 ) {
     sealed interface Command {
@@ -271,7 +272,7 @@ internal class ForegroundConnection(
                     }
                 log.info("SSH attempt=$attempt failed reason=${reason.label} retry=$retry")
                 if (!retry) throw failure
-                delay(RETRY_DELAYS[retries++])
+                retryWait(RETRY_DELAYS[retries++])
             }
         }
     }

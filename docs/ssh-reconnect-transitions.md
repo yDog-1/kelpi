@@ -56,14 +56,14 @@ Recovery is allowed only for an active logical connection with retry budget left
 
 ## JVM cross-reference
 
-The [connection sequence tests](../app/src/test/kotlin/jp/ydog/kelpi/session/ForegroundConnectionTest.kt) exercise `SSH-01` through `SSH-11` at the connection owner and check selection and replay effects. The [dynamic Core session tests](../app/src/test/kotlin/jp/ydog/kelpi/session/DynamicCoreSessionsTest.kt) cover chat identity and turn recovery for `SSH-12` through `SSH-14`.
+The [connection sequence tests](../app/src/test/kotlin/jp/ydog/kelpi/session/ForegroundConnectionTest.kt) exercise `SSH-01` through `SSH-11` at the connection owner and check selection and replay effects. The race tests release pending retries in order without requiring specific delays. The [dynamic Core session tests](../app/src/test/kotlin/jp/ydog/kelpi/session/DynamicCoreSessionsTest.kt) cover chat identity and turn recovery for `SSH-12` through `SSH-14`.
 
 | Rules | Test cases and limits |
 | --- | --- |
 | `SSH-01`, `SSH-02`, `SSH-04`, `SSH-06`, `SSH-07` | `queuedRetryAfterExitIsIgnoredAndExplicitConnectStartsAgain`. Duplicate Connect requests exercise admission while the timer is pending. The owner has no separate entry point for duplicate delivery of a valid timer event. |
 | `SSH-08` | `queuedRetryAfterExitIsIgnoredAndExplicitConnectStartsAgain` tests three orders. The timer dispatches before stop but its work is held until stop begins; the timer fires after stop completes; or the timer fires after a new explicit Connect has reached Ready. None of the old deliveries opens SSH or replaces the new client. |
 | `SSH-02`, `SSH-04` | `coreEofInterruptsTheOldClientAndReconnectsWithoutReplay` covers stream loss and successful recovery. `silentCoreWaitsForProbeDeadlineThenReconnects` covers an unresponsive stream. |
-| `SSH-03`, `SSH-05` | `retryBudgetStopsAfterFiveScheduledRetries`, `firstOpenFailureRequiresExplicitConnect`, and `retriesTransientOpenButStopsOnAuthenticationFailure`. |
+| `SSH-03`, `SSH-05` | `firstOpenFailureRequiresExplicitConnect` and `retriesTransientOpenButStopsOnAuthenticationFailure` cover failure handling. `defaultRetryPolicyStopsAfterFiveScheduledRetries` separately checks exhaustion of the current default budget. |
 | `SSH-09`, `SSH-10` | `cancelledOpenMustFinishBeforeReplacementAndLateResultsCannotPublish` drops a Ready connection, starts retry A, and cancels it during SSH open. A returns late success, timeout, or host trust failure while teardown joins it. The test then starts B and checks that A left no retry or trust error. Unlike an old timer delivery, A's open result cannot arrive after B starts because the owner joins A first. |
 | `SSH-11` | `reconnectHostKeyRejectionRemainsBlocked` and `trustFailureOnPromptOpenBlocksBothOperationsWithoutMakingAnUnknownRun`. These inject host verification failures. They do not establish SSH handshake behavior. |
 | `SSH-12` to `SSH-14` | `replacementPiIsNotSelectedAndCannotReceiveTheOldSessionSend`, `coreEofInterruptsTheOldClientAndReconnectsWithoutReplay`, `coreReplacementRecoversOriginalPiTurnWithoutReplayingAndKeepsEditedDraft`, and `coreReplacementChecksAnUnacknowledgedTurnAndClearsItsDraftOnlyAfterStatus`. The replacement sequences use the flat browser. `scopedSendRequiresFreshMembershipAndKeepsRejectedDraft` separately covers the space write guard. |

@@ -10,26 +10,24 @@ import jp.ydog.kelpi.session.ForegroundConnection.Phase
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustFailure.Reason.CHANGED
 import jp.ydog.kelpi.transport.HostTrustFailure.Reason.UNKNOWN
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.DisposableHandle
-import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,6 +43,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
+import kotlin.coroutines.Continuation
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.resume
@@ -747,24 +746,25 @@ class ForegroundConnectionTest {
             for (delivery in RetryDelivery.entries) {
                 val trace = "connect -> loss -> duplicate Connect; timer delivery: $delivery"
                 val dispatcher = HoldDispatches(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
-                val clock = ControlledDelays(dispatcher)
-                val scope = CoroutineScope(coroutineContext + clock)
+                val clock = ControlledRetryWaits()
+                val scope = CoroutineScope(coroutineContext + dispatcher)
                 val cores = mutableListOf<CoreReplies>()
-                val owner = scope.owner(structuredTarget = null) { CoreReplies().also(cores::add) }
+                val owner = scope.owner(structuredTarget = null, retryWait = { clock.wait() }) { CoreReplies().also(cores::add) }
                 owner.connect()
                 owner.ready()
                 assertEquals(trace, 1, cores.size)
                 cores.single().endInput()
-                clock.awaitDelay(500)
+                clock.awaitNext(trace)
                 assertEquals(trace, Phase.Reconnecting, owner.state.value.phase)
                 owner.connect()
                 owner.connect()
                 assertEquals(trace, 1, cores.size)
+                assertEquals("$trace: duplicate connect scheduled no retry", 1, clock.requestCount)
                 if (delivery == RetryDelivery.QueuedBeforeExit) {
                     dispatcher.hold = true
                     val stopping =
                         try {
-                            clock.fire(500)
+                            clock.fireNext()
                             assertEquals(trace, 1, cores.size)
                             async(start = CoroutineStart.UNDISPATCHED) { owner.disconnect() }.also {
                                 assertEquals(trace, Phase.Disconnecting, owner.state.value.phase)
@@ -776,46 +776,48 @@ class ForegroundConnectionTest {
                 } else {
                     owner.disconnect()
                     assertEquals(trace, Phase.Disconnected, owner.state.value.phase)
-                    if (delivery == RetryDelivery.AfterExit) clock.fire(500)
+                    if (delivery == RetryDelivery.AfterExit) clock.fireNext()
                 }
                 yield()
                 assertEquals(trace, 1, cores.size)
                 assertEquals(trace, Phase.Disconnected, owner.state.value.phase)
                 owner.connect()
                 val replacement = owner.ready()
-                if (delivery == RetryDelivery.AfterReplacement) clock.fire(500)
+                if (delivery == RetryDelivery.AfterReplacement) clock.fireNext()
                 yield()
                 assertEquals("$trace -> explicit Connect", 2, cores.size)
+                assertEquals("$trace: no extra retry scheduled", 1, clock.requestCount)
                 assertSame(trace, replacement, owner.state.value.phase)
                 owner.close()
             }
         }
 
     @Test
-    fun retryBudgetStopsAfterFiveScheduledRetries() =
+    fun defaultRetryPolicyStopsAfterFiveScheduledRetries() =
         foregroundTest {
-            val clock = ControlledDelays(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
-            val scope = CoroutineScope(coroutineContext + clock)
+            val clock = ControlledRetryWaits()
             val first = CoreReplies()
             var opens = 0
             val owner =
-                scope.owner(structuredTarget = null) {
+                owner(structuredTarget = null, retryWait = { clock.wait() }) {
                     if (++opens == 1) first else throw SavedHostOpenException(SavedHostOpenException.Reason.OPEN_TIMEOUT)
                 }
             owner.connect()
             owner.ready()
             first.endInput()
-            val delays = listOf(500L, 1_000L, 2_000L, 4_000L, 8_000L)
-            for ((index, delay) in delays.withIndex()) {
-                clock.awaitDelay(delay)
-                assertEquals("loss -> retries ${delays.take(index)} -> queued $delay", Phase.Reconnecting, owner.state.value.phase)
-                assertEquals("attempts before retry $delay", index + 1, opens)
+            val retryCount = 5
+            for (index in 0 until retryCount) {
+                val trace = "loss -> retry ${index + 1} of $retryCount"
+                clock.awaitNext(trace)
+                assertEquals(trace, Phase.Reconnecting, owner.state.value.phase)
+                assertEquals(trace, index + 1, opens)
                 owner.connect()
-                assertEquals("duplicate request before retry $delay", index + 1, opens)
-                clock.fire(delay)
+                assertEquals("$trace: duplicate connect", index + 1, opens)
+                clock.fireNext()
             }
             owner.state.first { it.phase == Phase.Failed }
-            assertEquals("loss -> retries $delays -> exhausted", 6, opens)
+            assertEquals("default retry budget exhausted", retryCount + 1, opens)
+            assertEquals("no further retry scheduled", retryCount, clock.requestCount)
             owner.close()
         }
 
@@ -824,8 +826,7 @@ class ForegroundConnectionTest {
         foregroundTest {
             for (result in listOf("success", "timeout", "trust failure")) {
                 val trace = "ready -> loss -> retry A -> cancel -> B requested during cleanup -> late A $result -> B connect"
-                val clock = ControlledDelays(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
-                val scope = CoroutineScope(coroutineContext + clock)
+                val clock = ControlledRetryWaits()
                 val initial = CoreReplies()
                 val entered = CompletableDeferred<Unit>()
                 val cancelled = CompletableDeferred<Unit>()
@@ -833,7 +834,7 @@ class ForegroundConnectionTest {
                 val late = CoreReplies()
                 var opens = 0
                 val owner =
-                    scope.owner(structuredTarget = null) {
+                    owner(structuredTarget = null, retryWait = { clock.wait() }) {
                         if (++opens == 2) {
                             entered.complete(Unit)
                             try {
@@ -856,8 +857,8 @@ class ForegroundConnectionTest {
                         owner.connect()
                         owner.ready()
                         initial.endInput()
-                        clock.awaitDelay(500)
-                        clock.fire(500)
+                        clock.awaitNext(trace)
+                        clock.fireNext()
                         entered.await()
                         assertEquals(trace, Phase.Reconnecting, owner.state.value.phase)
                         async(start = CoroutineStart.UNDISPATCHED) { owner.disconnect() }.also {
@@ -877,7 +878,7 @@ class ForegroundConnectionTest {
                 val ready = owner.ready()
                 assertEquals(trace, 3, opens)
                 yield()
-                assertEquals("$trace: no retry queued by A", 0, clock.count(1_000))
+                assertEquals("$trace: no retry queued by A", 1, clock.requestCount)
                 assertSame(trace, ready, owner.state.value.phase)
                 assertEquals(trace, 3, opens)
                 owner.close()
@@ -889,12 +890,14 @@ class ForegroundConnectionTest {
         structuredTarget: TerminalTarget? = target,
         chatDispatcher: CoroutineDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
         liveness: CoreLiveness = CoreLiveness(),
+        retryWait: suspend (Long) -> Unit = ::delay,
         open: suspend (Command) -> ByteStreamTransport,
     ) = ForegroundConnection(
         profileId,
         this,
         chatDispatcher,
         { DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined) },
+        retryWait = retryWait,
         connectionFactory = { guarded ->
             CoreConnection(
                 structuredTarget,
@@ -949,55 +952,29 @@ class ForegroundConnectionTest {
 
 private enum class RetryDelivery { QueuedBeforeExit, AfterExit, AfterReplacement }
 
-@OptIn(InternalCoroutinesApi::class)
-private class ControlledDelays(
-    private val delegate: CoroutineDispatcher,
-) : CoroutineDispatcher(),
-    Delay {
-    private data class Timer(
-        val millis: Long,
-        val run: () -> Unit,
-    )
+private class ControlledRetryWaits {
+    private val waits = ArrayDeque<Continuation<Unit>>()
+    var requestCount = 0
+        private set
 
-    private val timers = mutableListOf<Timer>()
-
-    override fun dispatch(
-        context: CoroutineContext,
-        block: Runnable,
-    ) = delegate.dispatch(context, block)
-
-    override fun scheduleResumeAfterDelay(
-        timeMillis: Long,
-        continuation: CancellableContinuation<Unit>,
-    ) {
-        timers += Timer(timeMillis) { continuation.resume(Unit) }
+    suspend fun wait() {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            requestCount++
+            waits.addLast(continuation)
+        }
     }
 
-    override fun invokeOnTimeout(
-        timeMillis: Long,
-        block: Runnable,
-        context: CoroutineContext,
-    ): DisposableHandle {
-        val timer = Timer(timeMillis) { block.run() }
-        timers += timer
-        return DisposableHandle { timers.remove(timer) }
-    }
-
-    suspend fun awaitDelay(millis: Long) {
+    suspend fun awaitNext(trace: String) {
         val found =
             withTimeoutOrNull(3_000) {
-                while (timers.none { it.millis == millis }) yield()
+                while (waits.isEmpty()) yield()
                 true
             }
-        check(found == true) { "timed out waiting for retry delay $millis; queued=${timers.map { it.millis }}" }
+        check(found == true) { "$trace: timed out waiting for retry; requests=$requestCount" }
     }
 
-    fun count(millis: Long) = timers.count { it.millis == millis }
-
-    fun fire(millis: Long) {
-        val timer = timers.first { it.millis == millis }
-        timers.remove(timer)
-        timer.run()
+    fun fireNext() {
+        waits.removeFirst().resume(Unit)
     }
 }
 
