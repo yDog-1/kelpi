@@ -10,6 +10,7 @@ private const val PI_SOCKET_DIR = ".kelpi-pi"
 internal fun savedHostCoreConnection(open: suspend (Command) -> ByteStreamTransport): CoreConnection =
     CoreConnection(
         openCore = { open(Command.CORE) },
+        inventorySource = ::observeCoreInventory,
         openSocket = { pid -> openVerifiedPiSocket(pid, open) },
     )
 

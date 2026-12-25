@@ -7,6 +7,7 @@ import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatText
+import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
@@ -85,6 +86,27 @@ class ChatControllerTest {
                 store.release.countDown()
                 scope.cancel()
             }
+        }
+
+    @Test
+    fun inventoryFreshnessUpdatesWithoutChangingTheSelectedChatOrDraft() =
+        scenario {
+            assertEquals(InventoryFreshness.UNKNOWN, chat.state.value.inventoryFreshness)
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
+            chat.await { it.inventoryFreshness == InventoryFreshness.CURRENT }
+            selectAndEdit(first, "draft")
+            val selected = chat.await { it.draft?.text == "draft" }
+
+            client.inventoryFreshness.value = InventoryFreshness.STALE
+            val stale = chat.await { it.inventoryFreshness == InventoryFreshness.STALE }
+            assertEquals(selected.sessions, stale.sessions)
+            assertEquals(first, stale.option?.chat)
+            assertEquals("draft", stale.draft?.text)
+
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
+            val refreshed = chat.await { it.inventoryFreshness == InventoryFreshness.CURRENT }
+            assertEquals(first, refreshed.option?.chat)
+            assertEquals("draft", refreshed.draft?.text)
         }
 
     @Test
@@ -583,6 +605,7 @@ class ChatControllerTest {
         )
 
         override val sessions = MutableStateFlow(sessions.map { SessionOption(it.terminal, it) })
+        override val inventoryFreshness = MutableStateFlow(InventoryFreshness.UNKNOWN)
         override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
         val prompts = mutableListOf<Prompt>()
         val statusChecks = mutableListOf<RequestId>()

@@ -18,8 +18,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -37,11 +39,18 @@ internal class DynamicCoreSessions private constructor(
     initial: List<TerminalTarget>,
     private val nowMillis: () -> Long,
     private val turns: PiTurnCheckpoints?,
+    private val watchesInventory: Boolean,
 ) : SessionClient {
     private val stateLock = Mutex()
     private val targetLocks = mutableMapOf<TerminalTarget, Mutex>()
     private val probeLimit = Semaphore(4)
     override val layout = MutableStateFlow(LayoutState())
+    override val inventoryFreshness = MutableStateFlow(if (watchesInventory) InventoryFreshness.UNKNOWN else InventoryFreshness.CURRENT)
+    private val refreshRequested = Channel<Unit>(Channel.CONFLATED)
+    private var watchedTargets = initial
+    private var watchedLayout = LayoutState()
+    private var watchedLayoutRevision = 0L
+    private var rejectedMembership: Pair<String, TerminalTarget>? = null
     override val sessions = MutableStateFlow(initial.map { SessionOption(it, null, ChatUnavailableReason.CHECKING) })
     override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
     private var bindings = emptyMap<TerminalTarget, Binding>()
@@ -111,10 +120,12 @@ internal class DynamicCoreSessions private constructor(
             scope: CoroutineScope,
             nowMillis: () -> Long,
             turns: PiTurnCheckpoints? = null,
+            inventory: Flow<CoreInventory>? = null,
             openSocket: suspend (Int) -> ByteStreamTransport,
         ): DynamicCoreSessions {
-            val targets = liveTerminals(core).targets()
-            return DynamicCoreSessions(core, scope, openSocket, targets, nowMillis, turns).also { client ->
+            val targets = if (inventory == null) liveTerminals(core).targets() else emptyList()
+            return DynamicCoreSessions(core, scope, openSocket, targets, nowMillis, turns, inventory != null).also { client ->
+                if (inventory != null) scope.launch { inventory.collect(client::acceptInventory) }
                 scope.launch {
                     while (true) {
                         try {
@@ -124,7 +135,7 @@ internal class DynamicCoreSessions private constructor(
                         } catch (_: Exception) {
                             // A failed background sample must not erase a healthy binding.
                         }
-                        delay(5_000)
+                        if (inventory == null) delay(5_000) else withTimeoutOrNull(5_000) { client.refreshRequested.receive() }
                     }
                 }
             }
@@ -212,9 +223,43 @@ internal class DynamicCoreSessions private constructor(
             Discovery(candidate, if (reason == null) attachments.single() else null, reason)
         }
 
+    private suspend fun acceptInventory(snapshot: CoreInventory) {
+        stateLock.withLock {
+            val targets = snapshot.targets ?: watchedTargets
+            val targetsChanged = watchedTargets != targets
+            val freshnessChanged = inventoryFreshness.value != snapshot.freshness
+            if (targetsChanged || freshnessChanged) {
+                generation++
+                snapshotGeneration++
+                if (snapshot.freshness == InventoryFreshness.CURRENT) refreshRequested.trySend(Unit)
+            }
+            if (targetsChanged) {
+                watchedTargets = targets
+                bindings = bindings.filterKeys { it in targets }
+                positive = positive.filterKeys { it in targets }
+                workingTargets = workingTargets.intersect(targets.toSet())
+                val options = sessions.value.associateBy { it.terminal }
+                sessions.value = targets.map { options[it] ?: SessionOption(it, null, ChatUnavailableReason.CHECKING) }
+            }
+            inventoryFreshness.value = snapshot.freshness
+            if (snapshot.freshness != InventoryFreshness.CURRENT) clearWorking()
+            if (targetsChanged || watchedLayout != snapshot.layout) watchedLayoutRevision++
+            watchedLayout = snapshot.layout
+            layout.value = watchedLayout.copy(current = watchedLayout.current && rejectedMembership == null)
+        }
+    }
+
+    private fun clearWorking() {
+        workingTargets = emptySet()
+        sessions.value = sessions.value.map { it.copy(coreWorking = false) }
+    }
+
     internal suspend fun refresh() {
         val (version, snapshotVersion, layoutVersion) =
-            stateLock.withLock { Triple(++generation, ++snapshotGeneration, ++layoutGeneration) }
+            stateLock.withLock {
+                if (watchesInventory && inventoryFreshness.value != InventoryFreshness.CURRENT) return
+                Triple(++generation, ++snapshotGeneration, ++layoutGeneration)
+            }
         try {
             refreshSample(version, snapshotVersion, layoutVersion)
         } catch (failure: HostTrustFailure) {
@@ -236,10 +281,10 @@ internal class DynamicCoreSessions private constructor(
             } catch (failure: Exception) {
                 stateLock.withLock {
                     if (snapshotVersion == snapshotGeneration) {
-                        workingTargets = emptySet()
-                        sessions.value = sessions.value.map { it.copy(coreWorking = false) }
+                        clearWorking()
+                        if (!watchesInventory) inventoryFreshness.value = InventoryFreshness.STALE
                     }
-                    if (layoutVersion == layoutGeneration) layout.value = layout.value.copy(current = false)
+                    if (!watchesInventory && layoutVersion == layoutGeneration) layout.value = layout.value.copy(current = false)
                 }
                 throw failure
             }
@@ -253,22 +298,36 @@ internal class DynamicCoreSessions private constructor(
                         null
                     }
                 }.toSet()
-        stateLock.withLock {
-            if (snapshotVersion == snapshotGeneration) {
-                workingTargets = working
-                sessions.value = sessions.value.map { it.copy(coreWorking = it.terminal in workingTargets) }
-            }
-        }
-        scope.launch {
-            val document = readLayoutDocument()
+        val targets =
             stateLock.withLock {
-                if (layoutVersion != layoutGeneration) return@withLock
-                val currentDocument = document ?: lastLayoutDocument ?: return@withLock
-                lastLayoutDocument = currentDocument
-                layout.value = LayoutState(HerdrAppLayout.resolve(terminals, currentDocument), current = document != null)
+                if (snapshotVersion == snapshotGeneration &&
+                    (!watchesInventory || inventoryFreshness.value == InventoryFreshness.CURRENT)
+                ) {
+                    workingTargets = working
+                    if (!watchesInventory) inventoryFreshness.value = InventoryFreshness.CURRENT
+                    sessions.value = sessions.value.map { it.copy(coreWorking = it.terminal in workingTargets) }
+                }
+                if (watchesInventory) {
+                    if (inventoryFreshness.value != InventoryFreshness.CURRENT) return
+                    watchedTargets
+                } else {
+                    terminals.targets()
+                }
             }
+        if (!watchesInventory) {
+            scope.launch {
+                val document = readLayoutDocument()
+                stateLock.withLock {
+                    if (layoutVersion != layoutGeneration) return@withLock
+                    val currentDocument = document ?: lastLayoutDocument ?: return@withLock
+                    lastLayoutDocument = currentDocument
+                    layout.value = LayoutState(HerdrAppLayout.resolve(terminals, currentDocument), current = document != null)
+                }
+            }
+        } else {
+            recheckRejectedMembership()
         }
-        val candidates = sample(terminals.targets())
+        val candidates = sample(targets)
         val cached =
             stateLock.withLock {
                 if (version != generation) return
@@ -439,6 +498,23 @@ internal class DynamicCoreSessions private constructor(
             targetLocks.getOrPut(target) { Mutex() }
         }
 
+    private suspend fun recheckRejectedMembership() {
+        val (rejected, observed) =
+            stateLock.withLock {
+                val rejected = rejectedMembership ?: return
+                if (!watchedLayout.current) return
+                rejected to watchedLayout
+            }
+        val (space, target) = rejected
+        if (observed.snapshot?.hasPaneMembership(space, target.id.value) == true && !verifySpaceMembership(space, target)) return
+        stateLock.withLock {
+            if (rejectedMembership === rejected && watchedLayout == observed) {
+                rejectedMembership = null
+                layout.value = watchedLayout
+            }
+        }
+    }
+
     private suspend fun verifySpaceMembership(
         spaceId: String,
         target: TerminalTarget,
@@ -479,10 +555,12 @@ internal class DynamicCoreSessions private constructor(
         spaceId: String?,
     ): SendOutcome =
         targetLock(session.terminal).withLock {
-            stateLock.withLock {
-                generation++
-                positive = positive - session.terminal
-            }
+            val layoutRevision =
+                stateLock.withLock {
+                    generation++
+                    positive = positive - session.terminal
+                    watchedLayoutRevision
+                }
             if (runs.value[session.key]?.let { it !is ChatRun.Settled } == true) {
                 return@withLock SendOutcome.Rejected("run in progress or unconfirmed")
             }
@@ -498,6 +576,7 @@ internal class DynamicCoreSessions private constructor(
                 } ?: return@withLock SendOutcome.Stale
             val selectedBinding =
                 stateLock.withLock {
+                    if (watchesInventory && session.terminal !in watchedTargets) return@withLock null
                     discardCachedProbes(discovery.candidate)
                     val binding = discovery.attachment?.let { bindingFor(discovery) }
                     bindings = bindings - session.terminal + listOfNotNull(binding?.let { session.terminal to it })
@@ -528,12 +607,14 @@ internal class DynamicCoreSessions private constructor(
             if (spaceId != null && !verifySpaceMembership(spaceId, session.terminal)) {
                 stateLock.withLock {
                     layoutGeneration++
+                    if (watchesInventory) rejectedMembership = spaceId to session.terminal
                     layout.value = layout.value.copy(current = false)
                 }
                 return@withLock SendOutcome.Rejected("Space membership unverified. To send directly, select the agent in All terminals.")
             }
             val binding =
                 stateLock.withLock {
+                    if (!catalogAllowsSend(session.terminal, spaceId, layoutRevision)) return@withLock null
                     selectedBinding.also { binding ->
                         clients[session.key] = binding.client
                         runs.value = runs.value - session.key
@@ -549,8 +630,11 @@ internal class DynamicCoreSessions private constructor(
                                 }
                             }
                     }
+                } ?: return@withLock SendOutcome.Stale
+            val result =
+                binding.client.sendIf(session, request, text) {
+                    stateLock.withLock { catalogAllowsSend(session.terminal, spaceId, layoutRevision) }
                 }
-            val result = binding.client.send(session, request, text)
             stateLock.withLock {
                 if (clients[session.key] === binding.client) {
                     runs.value = runs.value - session.key + binding.client.runs.value
@@ -562,6 +646,12 @@ internal class DynamicCoreSessions private constructor(
             }
             result
         }
+
+    private fun catalogAllowsSend(
+        terminal: TerminalTarget,
+        spaceId: String?,
+        layoutRevision: Long,
+    ): Boolean = !watchesInventory || (terminal in watchedTargets && (spaceId == null || layoutRevision == watchedLayoutRevision))
 
     override suspend fun reconnect(session: LiveSession) =
         targetLock(session.terminal).withLock {

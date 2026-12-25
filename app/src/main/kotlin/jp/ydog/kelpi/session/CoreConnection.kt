@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
@@ -41,6 +42,7 @@ internal class CoreConnection private constructor(
     private val openCore: suspend () -> ByteStreamTransport,
     private val openBridge: suspend () -> ByteStreamTransport,
     private val openSocket: (suspend (Int) -> ByteStreamTransport)?,
+    private val inventorySource: (HerdrSession) -> Flow<CoreInventory>?,
     private val liveness: CoreLiveness,
 ) {
     constructor(
@@ -48,12 +50,13 @@ internal class CoreConnection private constructor(
         openCore: suspend () -> ByteStreamTransport,
         openBridge: suspend () -> ByteStreamTransport,
         liveness: CoreLiveness = CoreLiveness(),
-    ) : this(structuredTarget, openCore, openBridge, null, liveness)
+    ) : this(structuredTarget, openCore, openBridge, null, { null }, liveness)
 
     constructor(
         openCore: suspend () -> ByteStreamTransport,
+        inventorySource: (HerdrSession) -> Flow<CoreInventory>? = { null },
         openSocket: suspend (Int) -> ByteStreamTransport,
-    ) : this(null, openCore, { error("legacy bridge unavailable") }, openSocket, CoreLiveness())
+    ) : this(null, openCore, { error("legacy bridge unavailable") }, openSocket, inventorySource, CoreLiveness())
 
     suspend fun withCore(use: suspend (ConnectedCore) -> Unit) {
         val transport = openCore()
@@ -108,7 +111,16 @@ internal class CoreConnection private constructor(
             scope: CoroutineScope,
             turns: PiTurnCheckpoints?,
         ): SessionClient {
-            if (openSocket != null) return DynamicCoreSessions.create(core, scope, turns, openSocket)
+            if (openSocket != null) {
+                return DynamicCoreSessions.create(
+                    core,
+                    scope,
+                    nowMillis = { System.nanoTime() / 1_000_000 },
+                    turns = turns,
+                    inventory = inventorySource(core),
+                    openSocket = openSocket,
+                )
+            }
             val targets =
                 TerminalListRpc
                     .list(core)

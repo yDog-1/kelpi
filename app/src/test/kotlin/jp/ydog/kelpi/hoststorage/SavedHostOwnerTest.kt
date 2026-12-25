@@ -399,6 +399,7 @@ class SavedHostOwnerTest {
 
             val live = checkNotNull(checkNotNull(owner.connect(id)).first { it.live != null }.live)
             val terminal = TerminalId("term")
+            live.chat.state.first { it.sessions.any { row -> row.terminal.id == terminal } }
             live.chat.select(terminal)
             val reattached = checkNotNull(checkNotNull(owner.observe(id)).first().live)
             assertSame(live.chat, reattached.chat)
@@ -415,7 +416,8 @@ class SavedHostOwnerTest {
             assertNull(live.terminal)
             val next = checkNotNull(observer.first { it.live != null }.live)
             assertNotEquals(live.chat, next.chat)
-            assertNull(next.chat.state.value.option)
+            val nextCatalog = next.chat.state.first { it.sessions.any { row -> row.terminal.id == terminal } }
+            assertNull(nextCatalog.option)
             assertEquals(2, transports.size)
         }
 

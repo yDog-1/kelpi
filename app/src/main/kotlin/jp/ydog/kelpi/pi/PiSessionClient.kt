@@ -125,6 +125,13 @@ class PiSessionClient internal constructor(
         session: LiveSession,
         request: RequestId,
         text: String,
+    ): SendOutcome = sendIf(session, request, text) { true }
+
+    internal suspend fun sendIf(
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+        admit: suspend () -> Boolean,
     ): SendOutcome {
         if (request.value.isEmpty() || request.value.length > 256 || text.isEmpty()) {
             return SendOutcome.Rejected("invalid input")
@@ -155,6 +162,7 @@ class PiSessionClient internal constructor(
                     var refreshed: PiAttachment? = null
                     var terminalEvent = false
                     var rejection: SendOutcome? = null
+                    var notAdmitted = false
                     var trustFailure: HostTrustFailure? = null
                     try {
                         val transport =
@@ -167,6 +175,18 @@ class PiSessionClient internal constructor(
                                 rejection = SendOutcome.Rejected("host key rejected")
                                 return@launch
                             }
+                        val admitted =
+                            try {
+                                admit()
+                            } catch (failure: Throwable) {
+                                transport.close()
+                                throw failure
+                            }
+                        if (!admitted) {
+                            notAdmitted = true
+                            transport.close()
+                            return@launch
+                        }
                         var terminalRejection: SendOutcome? = null
                         exchange(transport, prompt) { message ->
                             check(!terminalEvent)
@@ -240,6 +260,12 @@ class PiSessionClient internal constructor(
                                         turns?.rollbackUnsent(expected.key, pending.token, previousCheckpoint)
                                         currentRun = null
                                         result.completeExceptionally(untrusted)
+                                    }
+
+                                    notAdmitted -> {
+                                        turns?.rollbackUnsent(expected.key, pending.token, previousCheckpoint)
+                                        currentRun = null
+                                        result.complete(SendOutcome.Stale)
                                     }
 
                                     rejected != null -> {

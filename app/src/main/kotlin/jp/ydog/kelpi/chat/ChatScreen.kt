@@ -24,13 +24,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.session.ChatUnavailableReason
+import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
@@ -185,6 +188,19 @@ private fun ChatBrowser(
     onScope: (SpaceScope, BrowserGroup) -> Unit,
 ) {
     Text(stringResource(R.string.chat_select_session))
+    val inventoryWarning =
+        when (state.inventoryFreshness) {
+            InventoryFreshness.UNKNOWN -> R.string.chat_inventory_unknown
+            InventoryFreshness.STALE -> R.string.chat_inventory_stale
+            InventoryFreshness.CURRENT -> null
+        }
+    if (inventoryWarning != null) {
+        Text(
+            stringResource(inventoryWarning),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
     val group = state.groups.first { it.scope == state.selectedScope }
     var expanded by remember { mutableStateOf(false) }
     if (state.groups.size > 1) {

@@ -9,6 +9,8 @@ plugins {
     id("org.jlleitschuh.gradle.ktlint")
 }
 
+val watchSdk = providers.gradleProperty("kelpiWatchSdkRepo").isPresent
+
 android {
     namespace = "jp.ydog.kelpi"
     compileSdk = 36
@@ -26,6 +28,12 @@ android {
         compose = true
     }
 
+    if (!watchSdk) {
+        sourceSets
+            .getByName("main")
+            .kotlin.directories
+            .add("src/coreInventoryPublished/kotlin")
+    }
     sourceSets.getByName("testDebug") {
         kotlin.directories.add("src/fixture/kotlin/jp/ydog/kelpi/session")
     }
@@ -50,7 +58,14 @@ ktlint {
 val ktlintCli by configurations.creating
 
 val herdrKtGroup = "jp.ydog.herdr-kt"
-val herdrKtVersion = "0.3.0"
+val herdrKtVersion =
+    if (watchSdk) {
+        val pin = rootProject.file("docs/evidence/163/monitoring-proof/sdk.properties")
+        val properties = Properties().apply { pin.inputStream().use(::load) }
+        checkNotNull(properties.getProperty("SDK_ANDROID_VERSION")) { "Missing SDK_ANDROID_VERSION in $pin" }
+    } else {
+        "0.3.0"
+    }
 val savedSshCryptoVersion = "1.87"
 // JAR SHA-256 values from https://repo.maven.apache.org/maven2/org/bouncycastle/.
 val savedSshCryptoDigests =
@@ -62,7 +77,7 @@ val savedSshCryptoDigests =
 
 dependencies {
     ktlintCli("com.pinterest.ktlint:ktlint-cli:1.8.0")
-    implementation("$herdrKtGroup:herdr-kt:$herdrKtVersion")
+    if (!watchSdk) implementation("$herdrKtGroup:herdr-kt:$herdrKtVersion")
     implementation("org.bouncycastle:bcpkix-jdk18on:$savedSshCryptoVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
@@ -129,7 +144,10 @@ androidComponents {
 }
 
 dependencyLocking {
-    if (production) lockFile = file("gradle-production-terminal.lockfile")
+    when {
+        watchSdk -> lockFile = file("gradle-source-watch.lockfile")
+        production -> lockFile = file("gradle-production-terminal.lockfile")
+    }
     if (developmentTypes.isEmpty()) lockMode = LockMode.STRICT
 }
 
@@ -166,6 +184,10 @@ if (fixture || jvmOnly) {
     }
     android.sourceSets.getByName(type) {
         kotlin.directories.add("src/connectedFallback/kotlin")
+        if (watchSdk) kotlin.directories.add("src/coreInventoryWatch/kotlin")
+    }
+    if (watchSdk) {
+        dependencies.add("${type}Implementation", "$herdrKtGroup:herdr-kt-android:$herdrKtVersion")
     }
     if (jvmOnly) {
         android.sourceSets.getByName("testJvm") {

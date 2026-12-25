@@ -5,6 +5,7 @@ import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.ChatViewState
 import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.chat.SpaceScope
 import jp.ydog.kelpi.persistence.DraftController
@@ -20,8 +21,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
@@ -433,6 +436,36 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
+    fun scheduledStatusRefreshUpdatesWorkingWithoutCatalogChanges() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val layout = LayoutState(current = true)
+            val catalog = flowOf(currentInventory("t1").copy(layout = layout))
+            withSessions(core, setOf(42), inventory = catalog, timeoutMillis = 20_000) { client ->
+                val pi = checkNotNull(resolved(client).single().chat)
+                val chat = chatController(client)
+                chat.select(pi.terminal.id)
+                val initial = chat.state.first { it.option?.chat == pi }
+                assertFalse(checkNotNull(initial.option).coreWorking)
+                assertEquals(Phase.Idle, initial.phase)
+                assertEquals(layout, client.layout.value)
+
+                core.records = listOf(recordWithStatus("t1", 42, "working", "pi"))
+                val working = chat.state.first { it.option?.coreWorking == true }
+                assertEquals(pi, working.option?.chat)
+                assertEquals(InventoryFreshness.CURRENT, working.inventoryFreshness)
+                assertEquals(Phase.Idle, working.phase)
+
+                core.records = listOf(record("t1", 42))
+                val cleared = chat.state.first { it.option?.coreWorking == false }
+                assertEquals(pi, cleared.option?.chat)
+                assertEquals(InventoryFreshness.CURRENT, cleared.inventoryFreshness)
+                assertEquals(Phase.Idle, cleared.phase)
+                assertEquals(layout, client.layout.value)
+            }
+        }
+
+    @Test
     fun coreWorkingClearsWhenPiReportsFailure() =
         runBlocking {
             val core = DiscoveryCore(listOf(recordWithStatus("t1", 42, "working", "pi")))
@@ -462,6 +495,142 @@ class DynamicCoreSessionsTest {
                 val cleared = client.sessions.value.single()
                 assertFalse(cleared.coreWorking)
                 assertEquals(working.chat, cleared.chat)
+            }
+        }
+
+    @Test
+    fun staleInventoryKeepsRowsSelectedPiAndDraftUntilCurrentInventoryOmitsIt() =
+        runBlocking {
+            val catalog = MutableStateFlow(currentInventory("t1", "t2"))
+            val core = DiscoveryCore(listOf(recordWithStatus("t1", 42, "working", "pi"), record("t2", 50)))
+            withSessions(core, setOf(42, 50), inventory = catalog) { client ->
+                val pi = checkNotNull(resolved(client).first().chat)
+                val chat = chatController(client)
+                chat.select(pi.terminal.id)
+                val initial = chat.state.first { it.option?.coreWorking == true && it.draft?.editable == true }
+                assertEquals(InventoryFreshness.CURRENT, initial.inventoryFreshness)
+                assertTrue(chat.editDraft(pi, "keep this draft"))
+                chat.state.first { it.draft?.text == "keep this draft" }
+
+                catalog.value = CoreInventory(freshness = InventoryFreshness.STALE)
+                val stale = chat.state.first { it.inventoryFreshness == InventoryFreshness.STALE && it.option?.coreWorking == false }
+                assertEquals(listOf("t1", "t2"), stale.terminalIds())
+                assertEquals(pi, stale.option?.chat)
+                assertEquals("keep this draft", stale.draft?.text)
+
+                core.records = listOf(record("t2", 50))
+                (client as DynamicCoreSessions).refresh()
+                assertEquals(listOf("t1", "t2"), client.sessions.value.map { it.terminal.id.value })
+
+                catalog.value = currentInventory("t2")
+                val current = chat.state.first { it.inventoryFreshness == InventoryFreshness.CURRENT && it.sessions.size == 1 }
+                assertEquals(listOf("t2"), current.terminalIds())
+                assertNull(current.option)
+                assertNull(current.draft)
+            }
+        }
+
+    @Test
+    fun currentInventoryOmissionCannotBeUndoneByAnInFlightPiProbeOrOldSelection() =
+        runBlocking {
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val probeStarted = CompletableDeferred<Unit>()
+            val releaseProbe = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            withSessions(
+                core,
+                setOf(42, 43),
+                writes,
+                openDelay = { pid ->
+                    if (pid == 43) {
+                        probeStarted.complete(Unit)
+                        releaseProbe.await()
+                    }
+                },
+                inventory = catalog,
+            ) { client ->
+                val pi = checkNotNull(resolved(client).single().chat)
+                core.records = listOf(record("t1", 43))
+                val refresh = async { (client as DynamicCoreSessions).refresh() }
+                probeStarted.await()
+
+                catalog.value = currentInventory()
+                client.sessions.first { it.isEmpty() }
+                releaseProbe.complete(Unit)
+                refresh.await()
+                assertTrue(client.sessions.value.isEmpty())
+
+                core.records = listOf(record("t1", 42))
+                assertEquals(SendOutcome.Stale, client.send(pi, RequestId("removed"), "do not send"))
+                assertTrue(client.sessions.value.isEmpty())
+                assertTrue(promptWrites(writes).isEmpty())
+            }
+        }
+
+    @Test
+    fun scopedSendCannotWriteAfterWatchOmitsTargetDuringMembershipRead() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                    {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42), writes = writes, inventory = catalog) { client ->
+                val pi = checkNotNull(resolved(client).single().chat)
+                core.documentHangs = true
+                val pending = async { client.sendInSpace("s1", pi, RequestId("removed"), "do not send") }
+                withTimeout(2_000) { core.documentHeld.await() }
+                catalog.value = currentInventory()
+                client.sessions.first { it.isEmpty() }
+
+                core.releaseDocument()
+                withTimeout(2_000) { pending.await() }
+                assertEquals(
+                    "No prompt may cross the bridge after the catalog retires the target",
+                    emptyList<String>(),
+                    promptWrites(writes),
+                )
+                assertTrue(client.sessions.value.isEmpty())
+            }
+        }
+
+    @Test
+    fun removedWatchRowCannotDispatchFromASocketThatWasStillOpening() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            core.document =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                    {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            val socketOpening = CompletableDeferred<Unit>()
+            val openSocket = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                openDelay = {
+                    if (core.documentHeld.isCompleted) {
+                        socketOpening.complete(Unit)
+                        openSocket.await()
+                    }
+                },
+                inventory = catalog,
+            ) { client ->
+                val pi = checkNotNull(resolved(client).single().chat)
+                core.documentHangs = true
+                val pending = async { client.sendInSpace("s1", pi, RequestId("removed"), "do not send") }
+                withTimeout(2_000) { core.documentHeld.await() }
+                core.releaseDocument()
+                withTimeout(2_000) { socketOpening.await() }
+
+                catalog.value = currentInventory()
+                client.sessions.first { it.isEmpty() }
+                openSocket.complete(Unit)
+                assertEquals(SendOutcome.Stale, withTimeout(2_000) { pending.await() })
+                assertEquals(emptyList<String>(), promptWrites(writes))
             }
         }
 
@@ -562,6 +731,39 @@ class DynamicCoreSessionsTest {
                 withTimeout(2_000) { older.await() }
                 val cleared = client.sessions.value.single()
                 assertFalse(cleared.coreWorking)
+            }
+        }
+
+    @Test
+    fun oldWorkingStatusCannotReturnAfterWatchReportsStaleThenCurrent() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(recordWithStatus("t1", 42, "working", "pi")))
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            withSessions(core, setOf(42), inventory = catalog) { client ->
+                assertTrue(resolved(client).single().coreWorking)
+                core.holdNextListSuccess = true
+                val older = async { (client as DynamicCoreSessions).refresh() }
+                withTimeout(2_000) { core.listSuccessHeld.await() }
+
+                catalog.value = CoreInventory(freshness = InventoryFreshness.STALE)
+                client.inventoryFreshness.first { it == InventoryFreshness.STALE }
+                assertFalse(
+                    client.sessions.value
+                        .single()
+                        .coreWorking,
+                )
+                core.records = listOf(record("t1", 42))
+                catalog.value = currentInventory("t1")
+                client.inventoryFreshness.first { it == InventoryFreshness.CURRENT }
+
+                core.releaseListSuccess()
+                older.await()
+                assertFalse(
+                    "Old status must not restore Working after watcher invalidation",
+                    client.sessions.value
+                        .single()
+                        .coreWorking,
+                )
             }
         }
 
@@ -856,17 +1058,28 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
-    fun completedReplySurvivesAutomaticReconnectButNotExplicitDisconnect() =
+    fun completedReplySurvivesAutomaticReconnectButNotExplicitDisconnect() = recoverCompletedReply(watched = false)
+
+    @Test
+    fun watchedReconnectUsesNewCatalogAndDoesNotTransferReplyOrDraftToReplacementPi() = recoverCompletedReply(watched = true)
+
+    private fun recoverCompletedReply(watched: Boolean) =
         runBlocking {
             val drafts = DraftController(InMemoryDraftPersistence(), this, Dispatchers.Unconfined)
             val writes = mutableListOf<String>()
             val finishReply = CompletableDeferred<Unit>()
-            val cores = List(4) { DiscoveryCore(listOf(record("t1", 42))) }
+            val cores = List(4) { DiscoveryCore(listOf(record("t1", 42), record("remote/poll-only", 80))) }
             var index = 0
+
+            fun expectedCatalog() = listOf("t1", if (watched) "remote/attempt-$index" else "remote/poll-only")
+
             val identity = """{"pid":42,"startTicks":"100","sessionId":"pi-42","leafId":"leaf"}"""
             val settledIdentity = identity.replace("\"leaf\"", "\"advanced\"")
             val connection =
-                foregroundConnection(drafts) { command ->
+                foregroundConnection(
+                    drafts,
+                    inventorySource = { if (watched) MutableStateFlow(currentInventory("t1", "remote/attempt-$index")) else null },
+                ) { command ->
                     when (command) {
                         ForegroundConnection.Command.CORE -> {
                             cores[index]
@@ -879,6 +1092,7 @@ class DynamicCoreSessionsTest {
                                 if (index == 2) "101" else "100",
                                 "t1",
                                 if (index == 0) "leaf" else "advanced",
+                                sessionId = if (index == 2) "replacement-pi" else "pi-42",
                                 awaitTurnEnd = { finishReply.await() },
                                 turnReply = { request ->
                                     val correlation = """"version":4,"requestId":${request["requestId"]},"token":${request["token"]}"""
@@ -898,6 +1112,7 @@ class DynamicCoreSessionsTest {
                 withTimeout(5_000) {
                     connection.connect()
                     val (chat, pi) = connection.discoveredChat()
+                    assertEquals(expectedCatalog(), chat.state.value.terminalIds())
                     chat.select(pi.terminal.id)
                     chat.state.first { it.draft?.editable == true }
                     assertTrue(chat.editDraft(pi, "original prompt"))
@@ -910,8 +1125,10 @@ class DynamicCoreSessionsTest {
 
                     cores[index++].close()
                     val (restoredChat, samePi) = connection.discoveredChat(after = chat)
+                    assertEquals(expectedCatalog(), restoredChat.state.value.terminalIds())
                     assertEquals(pi.key, samePi.key)
                     val restored = restoredChat.state.first { it.draft?.editable == true }
+                    assertEquals(InventoryFreshness.CURRENT, restored.inventoryFreshness)
                     assertEquals(completed.phase, restored.phase)
                     assertFalse(restored.canReconnect)
                     assertTrue(restored.canSend)
@@ -922,12 +1139,18 @@ class DynamicCoreSessionsTest {
                     assertFalse(pi.key == replacement.key)
                     assertNull(replacementChat.state.value.option)
                     replacementChat.select(replacement.terminal.id)
-                    assertEquals(Phase.Idle, replacementChat.state.first { it.option?.chat == replacement }.phase)
+                    val replaced = replacementChat.state.first { it.option?.chat == replacement && it.draft?.editable == true }
+                    assertEquals(expectedCatalog(), replaced.terminalIds())
+                    assertEquals(Phase.Idle, replaced.phase)
+                    assertEquals("", replaced.draft?.text)
+                    assertFalse(replaced.canSend)
+                    assertFalse(replaced.canReconnect)
 
                     connection.disconnect()
                     index++
                     connection.connect()
                     val (freshChat, originalPi) = connection.discoveredChat(after = replacementChat)
+                    assertEquals(expectedCatalog(), freshChat.state.value.terminalIds())
                     assertEquals(pi.key, originalPi.key)
                     assertNull(freshChat.state.value.option)
                     freshChat.select(originalPi.terminal.id)
@@ -956,6 +1179,7 @@ class DynamicCoreSessionsTest {
 
     private fun CoroutineScope.foregroundConnection(
         drafts: DraftController,
+        inventorySource: (HerdrSession) -> Flow<CoreInventory>? = { null },
         open: suspend (ForegroundConnection.Command) -> ByteStreamTransport,
     ) = ForegroundConnection(
         java.util.UUID.randomUUID(),
@@ -963,16 +1187,18 @@ class DynamicCoreSessionsTest {
         Dispatchers.Unconfined,
         { drafts },
         connectionFactory = { openTransport ->
-            CoreConnection({ openTransport(ForegroundConnection.Command.CORE) }) { pid ->
-                openTransport(ForegroundConnection.Command.PiSocket(pid.toString()))
-            }
+            CoreConnection(
+                openCore = { openTransport(ForegroundConnection.Command.CORE) },
+                openSocket = { pid -> openTransport(ForegroundConnection.Command.PiSocket(pid.toString())) },
+                inventorySource = inventorySource,
+            )
         },
     ) { _, command -> open(command) }
 
     private suspend fun ForegroundConnection.discoveredChat(after: ChatController? = null): Pair<ChatController, LiveSession> {
         val chat = checkNotNull(access.first { it.live?.chat?.let { chat -> chat !== after } == true }.live).chat
-        val state = chat.state.first { it.sessions.singleOrNull()?.chat != null }
-        return chat to checkNotNull(state.sessions.single().chat)
+        val state = chat.state.first { it.sessions.count { row -> row.chat != null } == 1 }
+        return chat to checkNotNull(state.sessions.single { it.chat != null }.chat)
     }
 
     @Test
@@ -1310,17 +1536,23 @@ class DynamicCoreSessionsTest {
         identityTerminal: (Int) -> String = { core.terminalFor(it) },
         identityLeaf: (Int) -> String = { "leaf" },
         openDelay: suspend (Int) -> Unit = {},
+        inventory: Flow<CoreInventory>? = null,
+        timeoutMillis: Long = 12_000,
         test: suspend CoroutineScope.(SessionClient) -> Unit,
     ) {
         val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
         try {
-            withTimeout(12_000) {
-                CoreConnection({ core }) { pid ->
-                    beforeOpen()
-                    openDelay(pid)
-                    if (pid !in available) throw IOException("no socket")
-                    IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
-                }.withCore { connected -> background.test(connected.sessions(background)) }
+            withTimeout(timeoutMillis) {
+                CoreConnection(
+                    openCore = { core },
+                    openSocket = { pid ->
+                        beforeOpen()
+                        openDelay(pid)
+                        if (pid !in available) throw IOException("no socket")
+                        IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
+                    },
+                    inventorySource = { inventory },
+                ).withCore { connected -> background.test(connected.sessions(background)) }
             }
         } finally {
             background.cancel()
@@ -1342,6 +1574,10 @@ class DynamicCoreSessionsTest {
             this,
             MutableStateFlow(HostTrustState.Snapshot()),
         )
+
+    private fun currentInventory(vararg ids: String) = CoreInventory(ids.map { TerminalTarget(TerminalId(it)) }, InventoryFreshness.CURRENT)
+
+    private fun ChatViewState.terminalIds() = sessions.map { it.terminal.id.value }
 
     private fun promptWrites(writes: List<String>): List<String> =
         writes.filter {
@@ -1382,7 +1618,7 @@ class DynamicCoreSessionsTest {
 }
 
 private class DiscoveryCore(
-    var records: List<String>,
+    @Volatile var records: List<String>,
 ) : ByteStreamTransport {
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
@@ -1514,7 +1750,8 @@ private class DiscoveryCore(
                 }
             }
         val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"result":$result}"""
-        replies.send(if (framed) codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray())) else (reply + "\n").encodeToByteArray())
+        // A racing RPC must not mask the EOF that drives reconnection in this fixture.
+        replies.trySend(if (framed) codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray())) else (reply + "\n").encodeToByteArray())
         framed = true
         return length
     }

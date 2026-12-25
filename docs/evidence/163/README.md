@@ -1,6 +1,31 @@
 # Prove the one-host monitoring adapter
 
-This opt-in JVM proof covers the inventory and layout boundary in [Kelpi #163](https://github.com/yDog-1/kelpi/issues/163). It does not change the app, the Android dependency, or the ordinary build and release workflows. A separate path-filtered monitoring workflow runs the framed fixture in CI. The disposable Core smoke is a separate local check. The baseline is Kelpi `1d5bebf919137abb2d9c52f2e11658e72e62bc62`. The app still uses Maven Central `jp.ydog.herdr-kt:herdr-kt:0.3.0` and its Android AAR.
+[Kelpi #163](https://github.com/yDog-1/kelpi/issues/163) has two validation paths: a standalone JVM protocol proof and an opt-in Android app build. Ordinary debug and release builds still use Maven Central `herdr-kt-android:0.3.0` and the existing polling path. That artifact does not expose `HerdrAppLayout.watch`.
+
+## Test the Android integration
+
+Use JDK 17, Android SDK 36, and a local herdr-kt Git repository with the pinned revision below. Run from the Kelpi root with a private Gradle home. Build and test against the source-pinned AAR:
+
+```sh
+scratch=$(mktemp -d)
+export GRADLE_USER_HOME="$scratch/gradle"
+bash docs/evidence/163/prepare-android-sdk.sh /path/to/herdr-kt "$scratch/maven"
+./gradlew -PkelpiJvmOnly=true -PkelpiWatchSdkRepo="$scratch/maven" \
+    :app:verifyAndroidArtifact :app:testJvmUnitTest
+```
+
+The opt-in lane uses the `jvm` Android build type. It does not enable a release variant. It resolves herdr-kt only from the supplied repository and uses a separate lockfile. It does not change the ordinary SDK pins or locks. Use the development shell's AAPT2 override on NixOS.
+
+Run the app smoke against the official archive described below. The runner builds the pinned SDK and runs the app test against disposable Core. It fails if the smoke test is skipped.
+
+```sh
+bash docs/evidence/163/run-app-core-smoke.sh \
+    /path/to/herdr-kt /path/to/herdr-core-linux-x86_64.tar.gz
+```
+
+The watcher owns list and layout for this build. The chat screen labels an unverified list and keeps the last successful rows on transient failure. A subscription-only failure retries on the same Core session with bounded backoff. Reconnect starts a new watcher. The periodic Pi discovery and positive Working sample are separate from inventory. A scoped send still requires fresh Core identity and pane membership. A list or layout change during admission can reject a scoped send without dispatch.
+
+The pinned SDK refreshes the two sources in one worker. A slow document read can delay an already queued inventory refresh until the read finishes or times out. The UI reports the latest emitted observation, not a guarantee that the worker has no pending reads. The smoke uses the Android app's session code on the JVM, not a phone, live Pi, or an SSH transport. App fixtures cover reply and draft isolation across replacement.
 
 ## Build and test the proof
 
