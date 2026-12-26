@@ -1,0 +1,120 @@
+name: PR 155 offline Japanese IME probe
+
+on:
+  pull_request:
+    branches: ['fix/terminal-ime-113']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  preflight:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/155-japanese-ime-emulator'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: '17891300049'
+          run-id: '51893169914'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/kelpi-155
+      - name: Verify the exact Kelpi APK and enable offline Japanese IME
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image='system-images;android-36;google_apis_playstore;x86_64'
+          report="$RUNNER_TEMP/ime-preflight.txt"
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          "$sdkmanager" --install 'platform-tools' 'emulator' 'build-tools;36.0.0' "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          unset ANDROID_SDK_HOME
+          avd_name=kelpi-ime-preflight
+          printf 'no\n' | "$avdmanager" create avd --force -n "$avd_name" -p "$ANDROID_AVD_HOME/$avd_name.avd" -k "$image" --device pixel_6
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$avd_name"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          export ADB_VENDOR_KEYS="$ANDROID_USER_HOME/adbkey"
+          adb keygen "$ADB_VENDOR_KEYS"
+          chmod 600 "$ADB_VENDOR_KEYS"
+          adb start-server
+          emulator -avd kelpi-ime-preflight -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/ime-emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..90}; do
+            if ! kill -0 "$pid" 2>/dev/null; then cat "$RUNNER_TEMP/ime-emulator.log"; exit 1; fi
+            if [[ "$(adb get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          if [[ "$(adb get-state 2>/dev/null || true)" != device ]]; then cat "$RUNNER_TEMP/ime-emulator.log"; exit 1; fi
+          for i in {1..60}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+
+          apk=$(find "$RUNNER_TEMP/kelpi-155" -type f -name app-debug.apk -print -quit)
+          test -n "$apk"
+          printf '%s  %s\n' 'fd51f8447c951ace5acc085b2c974e2b266c5f2750b32d2964d71d138644c77d' "$apk" | sha256sum -c -
+          ime_pkg=com.kazumaproject.markdownhelperkeyboard.lite.fdroid
+          ime_apk="$RUNNER_TEMP/sumire-978.apk"
+          curl --fail --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            "https://f-droid.org/repo/${ime_pkg}_978.apk" -o "$ime_apk"
+          printf '%s  %s\n' 'c10a2662051c057abcbc0124947c070ba2165dad7c6624a7849eb54a41fe8661' "$ime_apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$ime_apk" >> "$report"
+          adb install "$apk"
+          adb install "$ime_apk"
+          sdk_tools="$ANDROID_HOME/build-tools/36.0.0"
+          actual_pkg=$("$sdk_tools/aapt2" dump packagename "$ime_apk" | tr -d '\r')
+          [[ "$actual_pkg" == "$ime_pkg" ]]
+          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$ime_pkg" >> "$report" 2>&1 || true
+          component=''
+          for i in {1..10}; do
+            adb shell ime list -a -s | tr -d '\r' > "$RUNNER_TEMP/ime-services.txt"
+            component=$(awk -v prefix="$ime_pkg/" 'index($0,prefix)==1 {print; exit}' "$RUNNER_TEMP/ime-services.txt")
+            [[ -n "$component" ]] && break
+            sleep 2
+          done
+          if [[ -z "$component" ]]; then
+            cat "$RUNNER_TEMP/ime-services.txt"
+            adb shell cmd package query-services --user 0 -a android.view.InputMethod -p "$ime_pkg" || true
+            echo 'Signed APK installed, but Android did not register an input-method service.' >&2
+            exit 1
+          fi
+          adb shell ime enable "$component"
+          adb shell ime set "$component"
+          [[ "$(adb shell settings get secure default_input_method | tr -d '\r')" == "$component" ]]
+          # This is a disposable emulator. The tested IME is offline.
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell am start -W -n jp.ydog.kelpi/.MainActivity
+          {
+            adb shell getprop ro.build.fingerprint
+            adb shell dumpsys package "$ime_pkg" | grep -E 'versionName=|versionCode='
+            adb shell settings get secure default_input_method
+            echo 'APK and offline IME are installed and selected. No candidate or PTY assertions in this setup probe.'
+          } >> "$report"
+          cat "$report"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: ime-offline-probe
+          path: |
+            ${{ runner.temp }}/ime-preflight.txt
+            ${{ runner.temp }}/ime-emulator.log
+            ${{ runner.temp }}/ime-services.txt
+          retention-days: 5
+          if-no-files-found: warn
