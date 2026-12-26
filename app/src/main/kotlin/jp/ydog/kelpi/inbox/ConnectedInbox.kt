@@ -17,8 +17,8 @@ import androidx.compose.ui.res.stringResource
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.chat.ChatRoute
+import jp.ydog.kelpi.chat.TerminalDestination
 import jp.ydog.kelpi.session.ChatSessionKey
-import jp.ydog.kelpi.session.TerminalTarget
 
 internal sealed interface InboxDestination {
     data object Browser : InboxDestination
@@ -35,7 +35,7 @@ internal sealed interface InboxDestination {
 @Composable
 internal fun ConnectedInbox(
     chat: ChatController,
-    onTerminal: ((TerminalTarget) -> Unit)? = null,
+    onTerminal: ((TerminalDestination) -> Unit)? = null,
     navigation: MutableState<InboxDestination> = remember(chat) { mutableStateOf<InboxDestination>(InboxDestination.Browser) },
 ) {
     var destination by navigation

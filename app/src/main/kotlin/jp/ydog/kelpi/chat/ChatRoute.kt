@@ -6,13 +6,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.res.stringResource
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.session.ChatSessionKey
-import jp.ydog.kelpi.session.TerminalTarget
 
 @Composable
 internal fun ChatRoute(
     controller: ChatController,
     enableReconnect: Boolean = false,
-    onTerminal: ((TerminalTarget) -> Unit)? = null,
+    onTerminal: ((TerminalDestination) -> Unit)? = null,
     agent: ChatSessionKey? = null,
 ) {
     val state = controller.state.collectAsState().value
@@ -28,7 +27,8 @@ internal fun ChatRoute(
         state = state,
         showBrowser = agent == null,
         enableReconnect = enableReconnect,
-        onTerminal = onTerminal?.let { open -> { target -> if (selected()) open(target) } },
+        onTerminal = onTerminal?.let { open -> { target -> if (selected()) open(TerminalDestination.Direct(target)) } },
+        onPane = onTerminal?.let { open -> { route -> open(TerminalDestination.Pane(route)) } },
         onSelect = { group, option -> controller.select(group, option, state.selectionEpoch) },
         onScope = { previous, group -> controller.selectScope(previous, group, state.selectionEpoch) },
         onEdit = { text -> if (chat != null && selected()) controller.editDraft(chat, text) },
