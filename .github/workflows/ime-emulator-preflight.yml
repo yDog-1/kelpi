@@ -1,0 +1,59 @@
+name: PR 155 Japanese IME emulator preflight
+
+on:
+  pull_request:
+    branches: ['fix/terminal-ime-113']
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/155-japanese-ime-emulator'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Boot official Android 16 image and identify installed IME
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image='system-images;android-36;google_apis_playstore;x86_64'
+          report="$RUNNER_TEMP/ime-preflight.txt"
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          "$sdkmanager" --install 'platform-tools' 'emulator' "$image"
+          printf 'no\n' | "$avdmanager" create avd --force -n kelpi-ime-preflight -k "$image" --device pixel_6
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          emulator -avd kelpi-ime-preflight -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/ime-emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 120 adb wait-for-device
+          for i in {1..60}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          {
+            echo 'Preflight only: no candidate entry or PTY assertions'
+            adb shell getprop ro.build.fingerprint
+            adb shell ime list -a -s
+            adb shell dumpsys package com.google.android.inputmethod.latin | grep -E 'versionName=|versionCode=' || true
+          } | tee "$report"
+          grep -Fq 'com.google.android.inputmethod.latin/' "$report"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: ime-emulator-preflight
+          path: |
+            ${{ runner.temp }}/ime-preflight.txt
+            ${{ runner.temp }}/ime-emulator.log
+          retention-days: 5
+          if-no-files-found: warn
