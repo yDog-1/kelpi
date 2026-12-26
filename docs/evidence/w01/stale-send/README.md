@@ -32,6 +32,14 @@ For a different APK, record its source revision and digest, and pass that digest
 3. Tap the enabled **Send** in the stale selection. Send-time `terminal.get` and `doc.get` replies come from Core unchanged. Require **Send failed.** and the exact reason **Space membership unverified. To send directly, select the agent in All terminals.** The generic layout warning or a cleared selection does not pass.
 4. Confirm the draft remains and neither Pi nor the model received it. Release the delayed response and select the same Pi under **All terminals**. Verify the original draft is unchanged, append `directmarker`, and confirm no delivery before tapping **Send**. Require the marked reply and one delivery to the original Pi. Check again after six seconds. The marker distinguishes the deliberate send from any unmarked delivery of the stale draft.
 
+## Check the evidence reader offline
+
+```sh
+python3 -B -m unittest discover -s docs/evidence/w01/stale-send -p test_fixture.py
+```
+
+These tests check nested Space membership, delivery counts from the Pi transcript and model log, and rejection when Pi identity changes. They do not run Android or hold the membership notification on the published SDK's subscription channel. [#188](https://github.com/yDog-1/kelpi/issues/188) tracks that ordinary-APK replay.
+
 ## Result
 
 The ordinary APK built from `b80996d` had SHA-256 `116443b62457a2eaadaf5d4b7aba5c9824b79311f6286e5eb825915b3e5e3a7e`. The run used API 36 image `BE2A.250530.026.D1`, emulator 37.3.9, Core 0.1.23, Herdr App 0.1.21, Pi 1.10.0, and herdr-kt 0.3.0.
