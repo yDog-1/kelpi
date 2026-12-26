@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.inbox
 
+import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatUnavailableReason
 import jp.ydog.kelpi.session.InventoryFreshness
@@ -48,6 +49,7 @@ internal data class InboxRow(
 internal fun liveInboxRows(
     sessions: List<SessionOption>,
     freshness: InventoryFreshness,
+    phases: Map<ChatSessionKey, Phase>,
 ): List<InboxRow> =
     inboxRows(
         sessions,
@@ -56,7 +58,7 @@ internal fun liveInboxRows(
                 option.chat?.key?.let { key ->
                     key to
                         InboxObservation(
-                            status = InboxStatus.Unknown,
+                            status = if (phases[key] is Phase.Receiving) InboxStatus.Working else InboxStatus.Unknown,
                             stale = freshness != InventoryFreshness.CURRENT,
                         )
                 }
