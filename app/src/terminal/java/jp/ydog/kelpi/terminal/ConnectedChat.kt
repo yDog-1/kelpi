@@ -16,7 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import jp.ydog.kelpi.chat.ChatController
-import jp.ydog.kelpi.chat.ChatRoute
+import jp.ydog.kelpi.inbox.ConnectedInbox
+import jp.ydog.kelpi.inbox.InboxDestination
 import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalTarget
 import kotlinx.coroutines.CoroutineScope
@@ -28,9 +29,10 @@ internal fun ConnectedChat(
     ownerScope: CoroutineScope,
 ) {
     var target by remember(chat) { mutableStateOf<TerminalTarget?>(null) }
+    val navigation = remember(chat) { mutableStateOf<InboxDestination>(InboxDestination.Browser) }
     val terminal = target
     if (terminal == null) {
-        ChatRoute(chat, enableReconnect = true, onTerminal = { target = it })
+        ConnectedInbox(chat, onTerminal = { target = it }, navigation = navigation)
     } else {
         var keyboard by remember(terminal) { mutableStateOf(false) }
         BackHandler { target = null }

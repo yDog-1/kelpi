@@ -26,6 +26,7 @@ internal fun InboxScreen(
     rows: List<InboxRow>,
     agentName: (ChatSessionKey) -> String,
     onOpen: (ChatSessionKey) -> Unit,
+    emptyState: InboxEmptyState,
     modifier: Modifier = Modifier,
 ) {
     val groups = rows.groupBy { it.status }
@@ -38,7 +39,18 @@ internal fun InboxScreen(
             )
         }
         if (rows.isEmpty()) {
-            item { Text(stringResource(R.string.inbox_empty), Modifier.padding(16.dp)) }
+            item {
+                Text(
+                    stringResource(
+                        when (emptyState) {
+                            InboxEmptyState.ConfirmedEmpty -> R.string.inbox_empty
+                            InboxEmptyState.Checking -> R.string.inbox_empty_checking
+                            InboxEmptyState.Unavailable -> R.string.inbox_empty_unavailable
+                        },
+                    ),
+                    Modifier.padding(16.dp),
+                )
+            }
         }
         for (status in InboxStatus.entries) {
             val group = groups[status] ?: continue

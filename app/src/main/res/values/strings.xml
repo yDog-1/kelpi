@@ -46,6 +46,8 @@
     <string name="draft_saving">Saving draft…</string>
     <string name="inbox_title">Inbox</string>
     <string name="inbox_empty">No agents available</string>
+    <string name="inbox_empty_checking">Checking terminals for agents…</string>
+    <string name="inbox_empty_unavailable">Agent list unavailable. Refresh or reconnect to check for agents.</string>
     <string name="inbox_needs_you">Needs you</string>
     <string name="inbox_done">Done</string>
     <string name="inbox_working">Working</string>
@@ -53,5 +55,6 @@
     <string name="inbox_unknown">Unknown</string>
     <string name="inbox_stale">Unknown · Stale snapshot</string>
     <string name="inbox_back">Back to Inbox</string>
+    <string name="inbox_browser">Back to spaces and terminals</string>
     <string name="inbox_agent_unavailable">This agent is no longer available.</string>
 </resources>

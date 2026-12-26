@@ -150,6 +150,23 @@ class ChatControllerTest {
             assertEquals("original draft", reopened.draft?.text)
         }
 
+    @Test
+    fun missingExactAgentDoesNotRetargetOrReopenWhenItReturns() =
+        scenario {
+            assertTrue(chat.selectAgent(first.key))
+            chat.await { it.option?.chat == first }
+            client.sessions.value = listOf(SessionOption(other.terminal, other))
+            chat.await { it.option == null }
+            assertFalse(chat.selectAgent(first.key))
+            assertEquals(null, chat.state.value.option)
+
+            client.sessions.value = listOf(SessionOption(first.terminal, first), SessionOption(other.terminal, other))
+            chat.await { it.sessions.any { option -> option.chat == first } }
+            assertEquals(null, chat.state.value.option)
+            assertTrue(chat.selectAgent(first.key))
+            chat.await { it.option?.chat == first }
+        }
+
     private class ControlledStore : DraftPersistence {
         private val delegate = InMemoryDraftPersistence()
         val started = CompletableDeferred<Unit>()

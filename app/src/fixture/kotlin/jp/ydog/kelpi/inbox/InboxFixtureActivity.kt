@@ -71,6 +71,7 @@ class InboxFixtureActivity : ComponentActivity() {
                             InboxScreen(
                                 rows = inboxRows(sessions, fixture.observations),
                                 agentName = fixture.names::getValue,
+                                emptyState = InboxEmptyState.ConfirmedEmpty,
                                 onOpen = { target -> if (chat.selectAgent(target)) opened = target },
                                 modifier = Modifier.weight(1f),
                             )
