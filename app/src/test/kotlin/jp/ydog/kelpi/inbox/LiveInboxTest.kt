@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.inbox
 
+import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.session.ChatUnavailableReason
 import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.LiveSession
@@ -18,16 +19,49 @@ class LiveInboxTest {
 
     @Test
     fun terminalWorkingMarkerDoesNotEstablishAgentStatus() {
-        assertEquals(InboxStatus.Unknown, liveInboxRows(listOf(working), InventoryFreshness.CURRENT).single().status)
+        assertEquals(InboxStatus.Unknown, liveInboxRows(listOf(working), InventoryFreshness.CURRENT, emptyMap()).single().status)
         assertEquals(
             InboxStatus.Unknown,
-            liveInboxRows(listOf(working.copy(coreWorking = false)), InventoryFreshness.CURRENT).single().status,
+            liveInboxRows(listOf(working.copy(coreWorking = false)), InventoryFreshness.CURRENT, emptyMap()).single().status,
         )
         for (freshness in listOf(InventoryFreshness.STALE, InventoryFreshness.UNKNOWN)) {
-            val row = liveInboxRows(listOf(working), freshness).single()
+            val row = liveInboxRows(listOf(working), freshness, emptyMap()).single()
             assertEquals(InboxStatus.Unknown, row.status)
             assertEquals(true, row.stale)
         }
+    }
+
+    @Test
+    fun receivingIsWorkingOnlyForTheExactCurrentAgent() {
+        val other = agent.copy(terminal = TerminalTarget(TerminalId("terminal-2")))
+        val replacement = agent.copy(process = PiProcess(43, "124"))
+        val phases = mapOf(agent.key to Phase.Receiving("response"))
+        val options = listOf(working, SessionOption(other.terminal, other))
+
+        assertEquals(
+            listOf(InboxStatus.Working, InboxStatus.Unknown),
+            liveInboxRows(options, InventoryFreshness.CURRENT, phases).map { it.status },
+        )
+        val stale = liveInboxRows(options, InventoryFreshness.STALE, phases)
+        assertEquals(listOf(InboxStatus.Unknown, InboxStatus.Unknown), stale.map { it.status })
+        assertEquals(listOf(true, true), stale.map { it.stale })
+        assertEquals(
+            InboxStatus.Unknown,
+            liveInboxRows(listOf(working.copy(chat = replacement)), InventoryFreshness.CURRENT, phases).single().status,
+        )
+        assertEquals(InboxStatus.Unknown, liveInboxRows(listOf(working), InventoryFreshness.CURRENT, emptyMap()).single().status)
+        assertEquals(
+            InboxStatus.Unknown,
+            liveInboxRows(listOf(working), InventoryFreshness.CURRENT, mapOf(agent.key to Phase.Awaiting)).single().status,
+        )
+        assertEquals(
+            InboxStatus.Unknown,
+            liveInboxRows(
+                listOf(working),
+                InventoryFreshness.CURRENT,
+                mapOf(agent.key to Phase.Interrupted("response")),
+            ).single().status,
+        )
     }
 
     @Test
@@ -62,11 +96,11 @@ class LiveInboxTest {
 
     @Test
     fun omissionRemovesRowAndReplacementHasItsOwnIdentity() {
-        assertEquals(emptyList<InboxRow>(), liveInboxRows(emptyList(), InventoryFreshness.CURRENT))
+        assertEquals(emptyList<InboxRow>(), liveInboxRows(emptyList(), InventoryFreshness.CURRENT, emptyMap()))
         val replacement = agent.copy(process = PiProcess(43, "124"))
-        val row = liveInboxRows(listOf(working.copy(chat = replacement)), InventoryFreshness.CURRENT).single()
+        val row = liveInboxRows(listOf(working.copy(chat = replacement)), InventoryFreshness.CURRENT, emptyMap()).single()
         assertEquals(replacement.key, row.agent)
         assertEquals(InboxStatus.Unknown, row.status)
-        assertEquals(emptyList<InboxRow>(), liveInboxRows(listOf(working.copy(chat = null)), InventoryFreshness.CURRENT))
+        assertEquals(emptyList<InboxRow>(), liveInboxRows(listOf(working.copy(chat = null)), InventoryFreshness.CURRENT, emptyMap()))
     }
 }

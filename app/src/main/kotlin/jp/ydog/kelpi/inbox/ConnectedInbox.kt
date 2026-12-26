@@ -59,7 +59,7 @@ internal fun ConnectedInbox(
             InboxDestination.Inbox -> {
                 TextButton(onClick = { destination = InboxDestination.Browser }) { Text(stringResource(R.string.inbox_browser)) }
                 InboxScreen(
-                    rows = liveInboxRows(state.sessions, state.inventoryFreshness),
+                    rows = liveInboxRows(state.sessions, state.inventoryFreshness, state.phases),
                     agentName = { it.terminal.id.value },
                     onOpen = { key ->
                         destination = if (chat.selectAgent(key)) InboxDestination.Agent(key) else InboxDestination.Unavailable
