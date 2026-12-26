@@ -37,10 +37,13 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$avd_name"
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_SERIAL=emulator-5554
+          export ADB_VENDOR_KEYS="$ANDROID_USER_HOME/adbkey"
+          adb keygen "$ADB_VENDOR_KEYS"
+          chmod 600 "$ADB_VENDOR_KEYS"
+          adb start-server
           emulator -avd kelpi-ime-preflight -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/ime-emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          adb start-server
           for i in {1..90}; do
             if ! kill -0 "$pid" 2>/dev/null; then cat "$RUNNER_TEMP/ime-emulator.log"; exit 1; fi
             if [[ "$(adb get-state 2>/dev/null || true)" == device ]]; then break; fi
@@ -122,3 +125,38 @@ jobs:
             ${{ runner.temp }}/ime-*.xml
           retention-days: 5
           if-no-files-found: warn
+
+  exact-debug-apk:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/155-japanese-ime-emulator'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 91927c2d0a0db4f4aa8d29974e88554d0400c8e3
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Produce and identify ordinary debug APK from exact reviewed source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 91927c2d0a0db4f4aa8d29974e88554d0400c8e3
+          bash scripts/prepare-ci-renderer.sh
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          python3 -B docs/evidence/r01/check-apk.py --aapt2 "$ANDROID_HOME/build-tools/36.0.0/aapt2" --product-renderer .terminal-renderer-release "$apk"
+          {
+            git show -s --format='commit=%H tree=%T' HEAD
+            sha256sum "$apk"
+          } | tee "$RUNNER_TEMP/ime-apk-provenance.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: kelpi-155-exact-head-ordinary-debug
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            ${{ runner.temp }}/ime-apk-provenance.txt
+          retention-days: 5
+          if-no-files-found: error
