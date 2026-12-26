@@ -100,10 +100,32 @@ jobs:
 
           dump_ui
           cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-start.xml"
-          if tap_label 'Additional settings in the app'; then
-            dump_ui
-            cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-gboard-settings.xml"
+          # The previous capture showed Android's toolbar label is non-clickable.
+          # Use the selected IME's declared settings activity, if exported.
+          gboard='com.google.android.inputmethod.latin'
+          adb shell dumpsys input_method > "$RUNNER_TEMP/ime-methods.txt"
+          setting=$(python3 - "$RUNNER_TEMP/ime-methods.txt" "$gboard" <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          package = sys.argv[2]
+          for block in re.split(r'(?=InputMethodInfo\{)', text):
+              if package + "/" not in block[:300]:
+                  continue
+              m = re.search(r'(?:mSettingsActivityName|mSettingsActivity|settingsActivityName|settingsActivity)\s*=\s*([.\w$]+)', block)
+              if m and m.group(1) != "null":
+                  print(package + "/" + m.group(1))
+                  break
+          PY
+          )
+          if [[ -n "$setting" ]]; then
+            adb shell am start -W -n "$setting"
+          else
+            adb shell am start -W -a android.intent.action.APPLICATION_PREFERENCES -p "$gboard"
           fi
+          sleep 3
+          dump_ui
+          cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-gboard-settings.xml"
+          grep -Fq "package=\"$gboard\"" "$RUNNER_TEMP/ime-window.xml"
           if tap_label Languages; then dump_ui; fi
           if ! grep -Eq 'text="(Japanese|日本語)"' "$RUNNER_TEMP/ime-window.xml"; then
             tap_label 'Add keyboard'
@@ -134,6 +156,7 @@ jobs:
             ${{ runner.temp }}/ime-preflight.txt
             ${{ runner.temp }}/ime-emulator.log
             ${{ runner.temp }}/ime-*.xml
+            ${{ runner.temp }}/ime-methods.txt
           retention-days: 5
           if-no-files-found: warn
 
