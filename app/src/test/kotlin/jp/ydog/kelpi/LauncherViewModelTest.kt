@@ -1,5 +1,6 @@
 package jp.ydog.kelpi
 
+import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.hoststorage.HostProfile
 import jp.ydog.kelpi.hoststorage.HostProfileStore
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
@@ -9,16 +10,21 @@ import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.CoreReplies
 import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.session.PiSessionId
+import jp.ydog.kelpi.setup.ConfigPickState
 import jp.ydog.kelpi.setup.SetupDraft
+import jp.ydog.kelpi.setup.applySuggestion
+import jp.ydog.kelpi.setup.parseSshConfigSuggestions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -30,11 +36,177 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 
 class LauncherViewModelTest {
     @get:Rule
     val temp = TemporaryFolder()
+
+    @Test
+    fun `picker return restores the setup form but a later setup starts empty`() =
+        launcherTest {
+            val initial = launcher()
+            val credential = input.credential
+            checkNotNull(initial.settled().setupDraft).apply {
+                host = "manual.example"
+                port = "2207"
+                username = "manual-user"
+                hostKey = credential.authorizedKey
+                this.credential = credential
+                confirmed = true
+            }
+            initial.beginConfigPick()
+            val pickId = checkNotNull(initial.configPickId)
+
+            val restored = launcher(pickId)
+            val draft = checkNotNull(restored.settled().setupDraft)
+            restored.finishConfigPick()
+            assertEquals("manual.example", draft.host)
+            assertEquals("2207", draft.port)
+            assertEquals("manual-user", draft.username)
+            assertEquals(credential.authorizedKey, draft.hostKey)
+            assertTrue(draft.confirmed)
+            val submitted = checkNotNull(draft.consume())
+            assertEquals(credential.authorizedKey, submitted.credential.authorizedKey)
+
+            assertEquals("", checkNotNull(launcher(pickId).settled().setupDraft).host)
+            restored.save(submitted) { true }
+            val saved = restored.settled()
+            assertNull(saved.setupDraft)
+            restored.remove(checkNotNull(saved.id))
+            val next = checkNotNull(restored.settled().setupDraft)
+            assertEquals("", next.host)
+            assertEquals("22", next.port)
+            assertEquals("", next.username)
+            assertEquals("", next.hostKey)
+            assertNull(next.credential)
+        }
+
+    @Test
+    fun `unrelated launchers cannot discard each other's config picks`() =
+        launcherTest {
+            val first = launcher()
+            val firstDraft = checkNotNull(first.settled().setupDraft)
+            firstDraft.host = "first.example"
+            firstDraft.hostKey = input.credential.authorizedKey
+            firstDraft.credential = input.credential
+            firstDraft.confirmed = true
+            val fingerprint = checkNotNull(firstDraft.hostKeyPreview()).fingerprint
+            assertTrue(first.beginConfigPick())
+            val firstId = checkNotNull(first.configPickId)
+
+            try {
+                assertEquals("", checkNotNull(launcher().settled().setupDraft).host)
+                assertEquals("", checkNotNull(launcher("unknown-token").settled().setupDraft).host)
+                assertEquals("first.example", checkNotNull(launcher(firstId).settled().setupDraft).host)
+
+                val second = launcher()
+                checkNotNull(second.settled().setupDraft).host = "second.example"
+                assertTrue(second.beginConfigPick())
+                val secondId = checkNotNull(second.configPickId)
+                try {
+                    assertTrue(firstId != secondId)
+                    assertEquals("first.example", checkNotNull(launcher(firstId).settled().setupDraft).host)
+                    val restoredSecond = launcher(secondId)
+                    assertEquals("second.example", checkNotNull(restoredSecond.settled().setupDraft).host)
+                    restoredSecond.configPickReturned(null)
+                    assertEquals("", checkNotNull(launcher(secondId).settled().setupDraft).host)
+
+                    val restoredFirst = launcher(firstId)
+                    val draft = checkNotNull(restoredFirst.settled().setupDraft)
+                    assertEquals("first.example", draft.host)
+                    assertEquals(fingerprint, checkNotNull(draft.hostKeyPreview()).fingerprint)
+                    assertEquals(input.credential.authorizedKey, draft.credential?.authorizedKey)
+                    assertTrue(draft.confirmed)
+                    restoredFirst.finishConfigPick()
+                    assertEquals("", checkNotNull(launcher(firstId).settled().setupDraft).host)
+                } finally {
+                    second.finishConfigPick()
+                }
+            } finally {
+                first.finishConfigPick()
+            }
+        }
+
+    @Test
+    fun `a slow config read finishes on the reattached setup form only`() =
+        launcherTest {
+            val initial = launcher()
+            checkNotNull(initial.settled().setupDraft).host = "manual.example"
+            assertTrue(initial.beginConfigPick())
+            val token = checkNotNull(initial.configPickId)
+            val entered = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            try {
+                initial.configPickReturned {
+                    entered.complete(Unit)
+                    check(release.await(10, TimeUnit.SECONDS))
+                    parseSshConfigSuggestions("Host demo\n  HostName imported.example\n  User example\n")
+                }
+                entered.await()
+                initial.viewModelScope.cancel()
+                val unrelated = launcher()
+                assertNull(unrelated.settled().configPick)
+
+                val restored = launcher(token)
+                val state = restored.settled()
+                val pick = checkNotNull(state.configPick)
+                val draft = checkNotNull(state.setupDraft)
+                assertEquals("manual.example", draft.host)
+                assertEquals(ConfigPickState.Reading, pick.state.value)
+                release.countDown()
+                val result = pick.state.first { it is ConfigPickState.Result } as ConfigPickState.Result
+                assertNull(result.message)
+                assertEquals("manual.example", draft.host)
+                val suggestion = result.suggestions.single()
+                assertEquals("demo", suggestion.alias)
+                draft.applySuggestion(suggestion)
+                assertEquals("imported.example", draft.host)
+                assertEquals("", checkNotNull(unrelated.state.value.setupDraft).host)
+                restored.finishConfigPick()
+            } finally {
+                release.countDown()
+                initial.finishConfigPick()
+            }
+        }
+
+    @Test
+    fun `leaving setup releases the token and interrupts the document read`() =
+        launcherTest {
+            val initial = launcher()
+            checkNotNull(initial.settled().setupDraft).host = "manual.example"
+            assertTrue(initial.beginConfigPick())
+            val token = checkNotNull(initial.configPickId)
+            val entered = CompletableDeferred<Unit>()
+            val interrupted = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            try {
+                initial.configPickReturned {
+                    runInterruptible {
+                        entered.complete(Unit)
+                        try {
+                            check(release.await(10, TimeUnit.SECONDS))
+                            parseSshConfigSuggestions("Host stale\n")
+                        } catch (cancelled: InterruptedException) {
+                            interrupted.complete(Unit)
+                            throw cancelled
+                        }
+                    }
+                }
+                entered.await()
+                initial.finishConfigPick()
+                interrupted.await()
+
+                val next = launcher(token).settled()
+                assertNull(next.configPick)
+                assertEquals("", checkNotNull(next.setupDraft).host)
+            } finally {
+                release.countDown()
+                initial.finishConfigPick()
+            }
+        }
 
     @Test
     fun `stale removal reveals the replacement without opening it`() =
@@ -289,7 +461,8 @@ class LauncherViewModelTest {
 
         fun draft(id: UUID) = stores.getOrPut(id, ::InMemoryDraftPersistence)
 
-        fun launcher() = LauncherViewModel(owner, CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job])))
+        fun launcher(restoredConfigPickId: String? = null) =
+            LauncherViewModel(owner, CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job])), restoredConfigPickId)
 
         suspend fun saveHost(): UUID {
             assertNull(owner.load())

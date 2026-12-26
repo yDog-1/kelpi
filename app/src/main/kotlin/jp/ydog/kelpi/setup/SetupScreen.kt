@@ -42,16 +42,20 @@ import kotlinx.coroutines.runInterruptible
 /** Internal setup surface. The caller owns the key after submission. */
 @Composable
 internal fun SetupScreen(
+    draft: SetupDraft,
     saving: Boolean = false,
+    configPick: ConfigPickState?,
+    onChooseConfig: () -> Unit,
     onSubmit: (SetupInput) -> Unit,
     onNotificationSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val draft = remember { SetupDraft() }
     var operation by remember { mutableStateOf<KeyOperation?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
+    val configBusy = configPick is ConfigPickState.Picking || configPick == ConfigPickState.Reading
+    val configResult = (configPick as? ConfigPickState.Result) ?: (configPick as? ConfigPickState.Picking)?.previous
 
     fun loadKey(
         error: String,
@@ -107,6 +111,19 @@ internal fun SetupScreen(
             onClick = onNotificationSettings,
             modifier = Modifier.testTag("notification-settings"),
         ) { Text("Activity notification settings") }
+        TextButton(
+            onClick = onChooseConfig,
+            enabled = !saving && !configBusy,
+            modifier = Modifier.testTag("setup-import-config"),
+        ) { Text("Choose SSH config") }
+        if (configPick == ConfigPickState.Reading) Text("Reading SSH config…")
+        configResult?.message?.let { Text(it) }
+        configResult?.suggestions.orEmpty().forEach { suggestion ->
+            TextButton(
+                onClick = { draft.applySuggestion(suggestion) },
+                enabled = !saving && !configBusy,
+            ) { Text(suggestion.alias) }
+        }
         OutlinedTextField(
             value = draft.host,
             onValueChange = { draft.host = it },
