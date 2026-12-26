@@ -45,16 +45,23 @@ import jp.ydog.kelpi.terminal.TerminalComposerDialog
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    private lateinit var model: LauncherViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val model =
+        val restoredConfigPickId = savedStateRegistry.consumeRestoredStateForKey(CONFIG_PICK_STATE)?.getString(CONFIG_PICK_ID)
+        model =
             ViewModelProvider(
                 this,
                 object : ViewModelProvider.Factory {
                     @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T = LauncherViewModel(applicationContext) as T
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        LauncherViewModel(applicationContext, restoredConfigPickId) as T
                 },
             )[LauncherViewModel::class.java]
+        savedStateRegistry.registerSavedStateProvider(CONFIG_PICK_STATE) {
+            Bundle().apply { model.configPickId?.let { putString(CONFIG_PICK_ID, it) } }
+        }
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
@@ -72,11 +79,19 @@ class MainActivity : ComponentActivity() {
         Log.i("KelpiConnection", "activity hidden")
     }
 
+    override fun onDestroy() {
+        if (isFinishing) model.finishConfigPick()
+        super.onDestroy()
+    }
+
     private fun startConnection(id: UUID): Boolean {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
         return SshConnectionService.start(this, id)
     }
 }
+
+private const val CONFIG_PICK_STATE = "ssh-config-picker"
+private const val CONFIG_PICK_ID = "id"
 
 @Composable
 private fun LauncherScreen(
@@ -87,6 +102,7 @@ private fun LauncherScreen(
     val canStart = SshConnectionService.canStart.collectAsState(initial = false).value
     val pendingRemoval = state.pendingRemoval
     val savedHostId = state.id
+    val setupDraft = state.setupDraft
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
     var notificationSettingsOpen by remember { mutableStateOf(false) }
     val terminalComposer = model.terminalComposer
@@ -115,15 +131,18 @@ private fun LauncherScreen(
                     }
                 }
 
-                savedHostId == null -> {
+                setupDraft != null -> {
                     SetupScreen(
+                        draft = setupDraft,
                         saving = state.busy,
+                        onConfigPickStarted = model::beginConfigPick,
+                        onConfigPickFinished = model::finishConfigPick,
                         onSubmit = { model.save(it, startConnection) },
                         onNotificationSettings = { notificationSettingsOpen = true },
                     )
                 }
 
-                else -> {
+                savedHostId != null -> {
                     val access = state.access
                     val live = access?.live
                     val terminal = live?.terminal

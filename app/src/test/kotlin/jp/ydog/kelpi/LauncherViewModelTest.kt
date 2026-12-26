@@ -37,6 +37,46 @@ class LauncherViewModelTest {
     val temp = TemporaryFolder()
 
     @Test
+    fun `picker return restores the setup form but a later setup starts empty`() =
+        launcherTest {
+            val initial = launcher()
+            val credential = input.credential
+            checkNotNull(initial.settled().setupDraft).apply {
+                host = "manual.example"
+                port = "2207"
+                username = "manual-user"
+                hostKey = credential.authorizedKey
+                this.credential = credential
+                confirmed = true
+            }
+            initial.beginConfigPick()
+            val pickId = checkNotNull(initial.configPickId)
+
+            val restored = launcher(pickId)
+            val draft = checkNotNull(restored.settled().setupDraft)
+            restored.finishConfigPick()
+            assertEquals("manual.example", draft.host)
+            assertEquals("2207", draft.port)
+            assertEquals("manual-user", draft.username)
+            assertEquals(credential.authorizedKey, draft.hostKey)
+            assertTrue(draft.confirmed)
+            val submitted = checkNotNull(draft.consume())
+            assertEquals(credential.authorizedKey, submitted.credential.authorizedKey)
+
+            assertEquals("", checkNotNull(launcher(pickId).settled().setupDraft).host)
+            restored.save(submitted) { true }
+            val saved = restored.settled()
+            assertNull(saved.setupDraft)
+            restored.remove(checkNotNull(saved.id))
+            val next = checkNotNull(restored.settled().setupDraft)
+            assertEquals("", next.host)
+            assertEquals("22", next.port)
+            assertEquals("", next.username)
+            assertEquals("", next.hostKey)
+            assertNull(next.credential)
+        }
+
+    @Test
     fun `stale removal reveals the replacement without opening it`() =
         launcherTest {
             val initial = saveHost()
@@ -289,7 +329,8 @@ class LauncherViewModelTest {
 
         fun draft(id: UUID) = stores.getOrPut(id, ::InMemoryDraftPersistence)
 
-        fun launcher() = LauncherViewModel(owner, CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job])))
+        fun launcher(restoredConfigPickId: String? = null) =
+            LauncherViewModel(owner, CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job])), restoredConfigPickId)
 
         suspend fun saveHost(): UUID {
             assertNull(owner.load())

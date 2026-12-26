@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.session.ForegroundConnection
+import jp.ydog.kelpi.setup.SetupConfigPick
+import jp.ydog.kelpi.setup.SetupDraft
 import jp.ydog.kelpi.terminal.TerminalComposerHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,10 +25,12 @@ import java.util.UUID
 internal class LauncherViewModel(
     private val owner: SavedHostOwner,
     scope: CoroutineScope,
+    restoredConfigPickId: String? = null,
 ) : ViewModel(scope) {
-    constructor(context: Context) : this(
+    constructor(context: Context, restoredConfigPickId: String?) : this(
         SavedHostOwner.get(context.applicationContext),
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        restoredConfigPickId,
     )
 
     val terminalComposer = TerminalComposerHost(viewModelScope)
@@ -34,6 +38,8 @@ internal class LauncherViewModel(
     val state = mutableState.asStateFlow()
     private var observation: Job? = null
     private var submit: (suspend (SetupInput) -> UUID?)? = null
+    private var configPick = SetupConfigPick.restore(restoredConfigPickId)
+    val configPickId get() = configPick?.id
 
     init {
         viewModelScope.launch { reload() }
@@ -52,6 +58,8 @@ internal class LauncherViewModel(
             val initial = access?.first()
             currentCoroutineContext().ensureActive()
             submit = save
+            val inSetup = id == null && pending == null
+            if (!inSetup) finishConfigPick()
             mutableState.value =
                 LauncherState(
                     loading = false,
@@ -59,6 +67,7 @@ internal class LauncherViewModel(
                     pendingRemoval = pending,
                     profile = profile,
                     access = initial,
+                    setupDraft = if (inSetup) state.value.setupDraft ?: configPick?.draft ?: SetupDraft() else null,
                     error = if (pending != null) REMOVAL_INCOMPLETE else null,
                 )
             if (access != null) {
@@ -72,6 +81,7 @@ internal class LauncherViewModel(
         } catch (_: Exception) {
             val pending = owner.pendingRemovalId()
             currentCoroutineContext().ensureActive()
+            finishConfigPick()
             mutableState.value =
                 LauncherState(
                     loading = false,
@@ -79,6 +89,16 @@ internal class LauncherViewModel(
                     error = if (pending == null) "Could not load the saved host. Retry." else REMOVAL_INCOMPLETE,
                 )
         }
+    }
+
+    fun beginConfigPick() {
+        val draft = state.value.setupDraft ?: return
+        configPick = SetupConfigPick.start(draft)
+    }
+
+    fun finishConfigPick() {
+        configPick?.clear()
+        configPick = null
     }
 
     fun retryLoad() {
@@ -95,6 +115,7 @@ internal class LauncherViewModel(
         if (current.loading || current.busy) return
         val save = submit ?: return
         submit = null
+        finishConfigPick()
         mutableState.value = current.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
@@ -105,7 +126,11 @@ internal class LauncherViewModel(
                 throw cancelled
             } catch (_: Exception) {
                 reload()
-                mutableState.value = state.value.copy(error = "Save could not be confirmed. Review the saved host before connecting.")
+                mutableState.value =
+                    state.value.copy(
+                        setupDraft = null,
+                        error = "Save could not be confirmed. Review the saved host before connecting.",
+                    )
             }
         }
     }
@@ -175,5 +200,6 @@ internal data class LauncherState(
     val busy: Boolean = false,
     val profile: SavedHostOwner.ProfileSummary? = null,
     val access: ForegroundConnection.Access? = null,
+    val setupDraft: SetupDraft? = null,
     val error: String? = null,
 )

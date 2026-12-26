@@ -112,6 +112,20 @@ class SetupDraftTest {
     }
 
     @Test
+    fun selectingDifferentEndpointKeepsKeyAndCredentialButRequiresConfirmation() {
+        val draft = ready()
+        draft.applySuggestion(SshConfigSuggestion("demo", "new.example", "2222", "bob"))
+        assertFalse(draft.confirmed)
+        assertEquals(pin, draft.hostKey)
+        assertSame(credential, draft.credential)
+        assertNull(draft.consume())
+        draft.confirmed = true
+        val input = draft.consume()!!
+        assertEquals("new.example", input.host)
+        assertEquals("bob", input.username)
+    }
+
+    @Test
     fun changesToEndpointOrPinRequireConfirmationAgain() {
         val draft = ready()
         draft.host = "other.example"
