@@ -3,9 +3,35 @@ set -euo pipefail
 evidence=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$evidence" rev-parse --show-toplevel)
 source "$evidence/private-core.sh"
-sdk=${1:?pass a local herdr-kt Git repository}
-archive=${2:?path to the official Core v0.1.23 Linux x86-64 archive required}
-shift 2
+archive=${1:?path to the official Core v0.1.23 Linux x86-64 archive required}
+shift
+
+# The caller must also ensure Gradle configuration and init scripts do not set this
+# property indirectly; this smoke is intended to use the published SDK artifact.
+property_arg=false
+for arg in "$@"; do
+    if "$property_arg"; then
+        property_arg=false
+        case "$arg" in
+            kelpiWatchSdkRepo|kelpiWatchSdkRepo=*)
+                echo 'ERROR: kelpiWatchSdkRepo is incompatible with the published SDK smoke.' >&2
+                exit 2
+                ;;
+        esac
+    fi
+    case "$arg" in
+        -P|--project-prop) property_arg=true ;;
+        -PkelpiWatchSdkRepo|-PkelpiWatchSdkRepo=*|--project-prop=kelpiWatchSdkRepo|--project-prop=kelpiWatchSdkRepo=*)
+            echo 'ERROR: kelpiWatchSdkRepo is incompatible with the published SDK smoke.' >&2
+            exit 2
+            ;;
+    esac
+done
+if [[ ${ORG_GRADLE_PROJECT_kelpiWatchSdkRepo+x} ]]; then
+    echo 'ERROR: ORG_GRADLE_PROJECT_kelpiWatchSdkRepo is incompatible with the published SDK smoke.' >&2
+    exit 2
+fi
+
 : "${JAVA_HOME:?set JDK 17 JAVA_HOME}"
 : "${ANDROID_HOME:?set an Android SDK with platform 36 and build tools 36.0.0}"
 : "${GRADLE_USER_HOME:?set a private Gradle user home}"
@@ -23,10 +49,8 @@ scratch=$(mktemp -d /tmp/k163.XXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
 prepare_private_core "$scratch" "$archive"
 
-repository="$scratch/maven"
-bash "$evidence/prepare-android-sdk.sh" "$(realpath "$sdk")" "$repository" "$@" --no-daemon
 test_class=jp.ydog.kelpi.session.CoreInventorySmokeTest
-app_args=("$@" --no-daemon -PkelpiJvmOnly=true "-PkelpiWatchSdkRepo=$repository"
+app_args=("$@" --no-daemon -PkelpiJvmOnly=true
     :app:verifyAndroidArtifact :app:testJvmUnitTest --rerun --tests "$test_class")
 
 # Resolve runtime dependencies before disabling external networking. The smoke skips without KELPI_163_CORE.
