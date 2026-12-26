@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.session.ForegroundConnection
+import jp.ydog.kelpi.setup.ConfigPickState
 import jp.ydog.kelpi.setup.SetupConfigPick
 import jp.ydog.kelpi.setup.SetupDraft
+import jp.ydog.kelpi.setup.SshConfigSuggestion
 import jp.ydog.kelpi.terminal.TerminalComposerHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,12 +36,11 @@ internal class LauncherViewModel(
     )
 
     val terminalComposer = TerminalComposerHost(viewModelScope)
-    private val mutableState = MutableStateFlow(LauncherState())
+    private val mutableState = MutableStateFlow(LauncherState(configPick = SetupConfigPick.restore(restoredConfigPickId)))
     val state = mutableState.asStateFlow()
     private var observation: Job? = null
     private var submit: (suspend (SetupInput) -> UUID?)? = null
-    private var configPick = SetupConfigPick.restore(restoredConfigPickId)
-    val configPickId get() = configPick?.id
+    val configPickId get() = state.value.configPick?.id
 
     init {
         viewModelScope.launch { reload() }
@@ -60,6 +61,7 @@ internal class LauncherViewModel(
             submit = save
             val inSetup = id == null && pending == null
             if (!inSetup) finishConfigPick()
+            val configPick = state.value.configPick
             mutableState.value =
                 LauncherState(
                     loading = false,
@@ -68,6 +70,7 @@ internal class LauncherViewModel(
                     profile = profile,
                     access = initial,
                     setupDraft = if (inSetup) state.value.setupDraft ?: configPick?.draft ?: SetupDraft() else null,
+                    configPick = configPick,
                     error = if (pending != null) REMOVAL_INCOMPLETE else null,
                 )
             if (access != null) {
@@ -91,14 +94,36 @@ internal class LauncherViewModel(
         }
     }
 
-    fun beginConfigPick() {
-        val draft = state.value.setupDraft ?: return
-        configPick = SetupConfigPick.start(draft)
+    fun beginConfigPick(): Boolean {
+        val current = state.value
+        val draft = current.setupDraft ?: return false
+        val pick = current.configPick
+        val previous = pick?.state?.value
+        if (current.busy || previous is ConfigPickState.Picking || previous == ConfigPickState.Reading) return false
+        pick?.clear()
+        mutableState.value = current.copy(configPick = SetupConfigPick.start(draft, previous as? ConfigPickState.Result))
+        return true
+    }
+
+    fun configPickReturned(load: (suspend () -> List<SshConfigSuggestion>?)?) {
+        val pick = state.value.configPick ?: return
+        if (load == null) {
+            pick.cancelPicker()
+            if (pick.state.value == null) finishConfigPick()
+        } else {
+            pick.read(load)
+        }
+    }
+
+    fun configPickerUnavailable() {
+        state.value.configPick?.pickerUnavailable()
     }
 
     fun finishConfigPick() {
-        configPick?.clear()
-        configPick = null
+        val current = state.value
+        val pick = current.configPick ?: return
+        pick.clear()
+        mutableState.value = current.copy(configPick = null)
     }
 
     fun retryLoad() {
@@ -116,7 +141,7 @@ internal class LauncherViewModel(
         val save = submit ?: return
         submit = null
         finishConfigPick()
-        mutableState.value = current.copy(busy = true, error = null)
+        mutableState.value = state.value.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
                 val id = save(input)
@@ -201,5 +226,6 @@ internal data class LauncherState(
     val profile: SavedHostOwner.ProfileSummary? = null,
     val access: ForegroundConnection.Access? = null,
     val setupDraft: SetupDraft? = null,
+    val configPick: SetupConfigPick? = null,
     val error: String? = null,
 )

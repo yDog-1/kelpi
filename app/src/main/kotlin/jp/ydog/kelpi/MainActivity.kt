@@ -1,11 +1,13 @@
 package jp.ydog.kelpi
 
+import android.content.ActivityNotFoundException
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,11 +43,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupScreen
+import jp.ydog.kelpi.setup.readSshConfigDocument
 import jp.ydog.kelpi.terminal.TerminalComposerDialog
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: LauncherViewModel
+    private val configPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val resolver = applicationContext.contentResolver
+            model.configPickReturned(
+                uri?.let { document ->
+                    { readSshConfigDocument(resolver, document) }
+                },
+            )
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +77,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colors) { LauncherScreen(model, ::startConnection) }
+            MaterialTheme(colorScheme = colors) { LauncherScreen(model, ::chooseConfig, ::startConnection) }
         }
     }
 
@@ -84,6 +96,15 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun chooseConfig() {
+        if (!model.beginConfigPick()) return
+        try {
+            configPicker.launch(arrayOf("*/*"))
+        } catch (_: ActivityNotFoundException) {
+            model.configPickerUnavailable()
+        }
+    }
+
     private fun startConnection(id: UUID): Boolean {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
         return SshConnectionService.start(this, id)
@@ -96,6 +117,7 @@ private const val CONFIG_PICK_ID = "id"
 @Composable
 private fun LauncherScreen(
     model: LauncherViewModel,
+    chooseConfig: () -> Unit,
     startConnection: (UUID) -> Boolean,
 ) {
     val state = model.state.collectAsState().value
@@ -135,8 +157,12 @@ private fun LauncherScreen(
                     SetupScreen(
                         draft = setupDraft,
                         saving = state.busy,
-                        onConfigPickStarted = model::beginConfigPick,
-                        onConfigPickFinished = model::finishConfigPick,
+                        configPick =
+                            state.configPick
+                                ?.state
+                                ?.collectAsState()
+                                ?.value,
+                        onChooseConfig = chooseConfig,
                         onSubmit = { model.save(it, startConnection) },
                         onNotificationSettings = { notificationSettingsOpen = true },
                     )

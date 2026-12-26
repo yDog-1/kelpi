@@ -44,8 +44,8 @@ import kotlinx.coroutines.runInterruptible
 internal fun SetupScreen(
     draft: SetupDraft,
     saving: Boolean = false,
-    onConfigPickStarted: () -> Unit,
-    onConfigPickFinished: () -> Unit,
+    configPick: ConfigPickState?,
+    onChooseConfig: () -> Unit,
     onSubmit: (SetupInput) -> Unit,
     onNotificationSettings: () -> Unit,
 ) {
@@ -54,41 +54,8 @@ internal fun SetupScreen(
     val scope = rememberCoroutineScope()
     var operation by remember { mutableStateOf<KeyOperation?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
-    var suggestions by remember { mutableStateOf<List<SshConfigSuggestion>>(emptyList()) }
-    var configLoading by remember { mutableStateOf(false) }
-    var configMessage by remember { mutableStateOf<String?>(null) }
-
-    val configPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            onConfigPickFinished()
-            if (uri != null) {
-                configLoading = true
-                scope.launch {
-                    try {
-                        val loaded =
-                            runInterruptible(Dispatchers.IO) {
-                                loadSshConfigSuggestions {
-                                    context.contentResolver.openInputStream(uri) ?: throw java.io.IOException("Document unavailable")
-                                }
-                            }
-                        suggestions = loaded.orEmpty()
-                        configMessage =
-                            when {
-                                loaded == null -> "Could not read SSH config."
-                                loaded.isEmpty() -> "No supported SSH config entries found."
-                                else -> null
-                            }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        suggestions = emptyList()
-                        configMessage = "Could not read SSH config."
-                    } finally {
-                        configLoading = false
-                    }
-                }
-            }
-        }
+    val configBusy = configPick is ConfigPickState.Picking || configPick == ConfigPickState.Reading
+    val configResult = (configPick as? ConfigPickState.Result) ?: (configPick as? ConfigPickState.Picking)?.previous
 
     fun loadKey(
         error: String,
@@ -145,24 +112,16 @@ internal fun SetupScreen(
             modifier = Modifier.testTag("notification-settings"),
         ) { Text("Activity notification settings") }
         TextButton(
-            onClick = {
-                onConfigPickStarted()
-                try {
-                    configPicker.launch(arrayOf("*/*"))
-                } catch (_: ActivityNotFoundException) {
-                    onConfigPickFinished()
-                    configMessage = "No document picker is available."
-                }
-            },
-            enabled = !saving && !configLoading,
+            onClick = onChooseConfig,
+            enabled = !saving && !configBusy,
             modifier = Modifier.testTag("setup-import-config"),
         ) { Text("Choose SSH config") }
-        if (configLoading) Text("Reading SSH config…")
-        configMessage?.let { Text(it) }
-        suggestions.forEach { suggestion ->
+        if (configPick == ConfigPickState.Reading) Text("Reading SSH config…")
+        configResult?.message?.let { Text(it) }
+        configResult?.suggestions.orEmpty().forEach { suggestion ->
             TextButton(
                 onClick = { draft.applySuggestion(suggestion) },
-                enabled = !saving && !configLoading,
+                enabled = !saving && !configBusy,
             ) { Text(suggestion.alias) }
         }
         OutlinedTextField(
