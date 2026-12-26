@@ -41,6 +41,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupScreen
+import jp.ydog.kelpi.terminal.TerminalComposerDialog
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -88,6 +89,7 @@ private fun LauncherScreen(
     val savedHostId = state.id
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
     var notificationSettingsOpen by remember { mutableStateOf(false) }
+    val terminalComposer = model.terminalComposer
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when {
@@ -226,7 +228,7 @@ private fun LauncherScreen(
                                 }
                             }
                             if (live != null && terminal != null && controls.showConnected) {
-                                OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope)
+                                OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope, terminalComposer)
                             }
                         }
                     }
@@ -234,6 +236,7 @@ private fun LauncherScreen(
             }
         }
     }
+    TerminalComposerDialog(terminalComposer)
     if (notificationSettingsOpen) {
         NotificationSettings(onDismiss = { notificationSettingsOpen = false })
     }
