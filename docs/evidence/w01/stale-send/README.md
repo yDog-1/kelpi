@@ -32,6 +32,41 @@ For a different APK, record its source revision and digest, and pass that digest
 3. Tap the enabled **Send** in the stale selection. Send-time `terminal.get` and `doc.get` replies come from Core unchanged. Require **Send failed.** and the exact reason **Space membership unverified. To send directly, select the agent in All terminals.** The generic layout warning or a cleared selection does not pass.
 4. Confirm the draft remains and neither Pi nor the model received it. Release the delayed response and select the same Pi under **All terminals**. Verify the original draft is unchanged, append `directmarker`, and confirm no delivery before tapping **Send**. Require the marked reply and one delivery to the original Pi. Check again after six seconds. The marker distinguishes the deliberate send from any unmarked delivery of the stale draft.
 
+## Replay the published SDK subscription path
+
+The historical replay above holds a `terminal.list` response. For #188, use the `subscription` scenario instead. Before parking, the fixture records the `herdr-app` document version while the terminal is still a member. It holds only a document event whose integer version exactly matches a subsequently observed document without that member and is strictly newer than the recorded version. The gate log records both versions. Older queued events pass through rather than satisfying the hold. Send-time RPC replies remain unchanged. A missed event, loss of the staged selection, or failure to observe the held event is not a pass.
+
+Use the [shared ordinary APK entry point](../../android-replay/README.md) with the `w01` scenario. To run the published subscription scenario directly with the supplied historical CI artifact, verify the digest and use the prerequisites and environment exports above:
+
+```sh
+sha256sum /path/to/ci/app-debug.apk
+export W01_APK_SHA256=c7f0e45c64aa586e40dd65bcb4a4bd6843c6377bcc970665aff7c0371d60fcda
+nix develop --offline --command bash docs/evidence/w01/stale-send/replay.sh /path/to/ci/app-debug.apk subscription
+```
+
+The tested APK came from the [#195 CI artifact](https://github.com/yDog-1/kelpi/actions/runs/51931331952/artifacts/17905602097). The workflow recorded checkout `a3492aee9c1d28df8e7b7d9aee40c9eacc6a1d4b`, tree `8dc6d11131c4f2bdb2296a0bec8aa9982d0fc79d`, and the same APK digest. No source SDK override was used.
+
+After validating the selected Space, terminal, retained draft, and enabled Send in the UI hierarchy, the driver arms the trace immediately before issuing the ADB tap. It requires both the correlated `terminal.get` and `doc.get` request/reply pairs and the exact membership-specific refusal with the draft retained. Positive trace lines include the sanitized terminal address, Pi PID and start ticks, and the returned document version. Arming, the ADB input, and Core requests are not atomic: an unrelated matching request could occur after arming and before or after the tap. The paired trace and refusal corroborate the attempt but do not prove causation. Membership can also change after the send-time document read.
+
+### Published subscription result, 2026-12-26
+
+The replay passed on Android 16 API 36 x86_64 image `BE2A.250530.026.D1`, emulator 37.3.9, Core 0.1.23, Herdr App 0.1.21, Pi 1.10.0, and published herdr-kt 0.4.0. The guest and emulator ran in private namespaces.
+
+- The guest confirmed `t2` was a member at document version 2. It parked the pane and independently read version 3 without `t2`. The gate held the matching version 3 event on subscription channel 1, sequence 17. The original Pi remained live with PID `907` and start ticks `1488`.
+- Kelpi kept the scoped selection, staged draft, and enabled **Send**. The driver tapped **Send**. The trace recorded unchanged live terminal and document replies, including `terminal.get` ID 50 and `doc.get` ID 51 returning version 3 with `t2` absent. The UI showed **Sending…**, then **Send failed.** and the membership-specific refusal. The selection and exact draft were still present.
+- The stale prompt reached neither the model nor the Pi session. After the event was released, **All terminals** showed the retained draft without sending it. An explicit send with `directmarker` reached the same Pi exactly once. A later check found no unmarked delivery or replay.
+- The runner exited `0`. Both namespace and scratch cleanup checks passed.
+
+Two earlier leases reached the stale tap and recorded zero writes but did not see the required refusal within four UI samples. Neither passed. The passing replay waits up to 22 seconds for the exact refusal before failing. It does not establish behavior on physical hardware or atomicity after the last membership read.
+
+## Check the evidence reader offline
+
+```sh
+python3 -B -m unittest discover -s docs/evidence/w01/stale-send -p 'test*.py'
+```
+
+These tests check Space membership, delivery counts, Pi identity, and the subscription gate. They do not run Android. [#188](https://github.com/yDog-1/kelpi/issues/188) tracks the ordinary-APK replay.
+
 ## Result
 
 The ordinary APK built from `b80996d` had SHA-256 `116443b62457a2eaadaf5d4b7aba5c9824b79311f6286e5eb825915b3e5e3a7e`. The run used API 36 image `BE2A.250530.026.D1`, emulator 37.3.9, Core 0.1.23, Herdr App 0.1.21, Pi 1.10.0, and herdr-kt 0.3.0.

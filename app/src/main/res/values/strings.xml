@@ -7,6 +7,8 @@
     <string name="preview_label">Message preview</string>
     <string name="chat_title">Chat</string>
     <string name="chat_select_session">Select a session</string>
+    <string name="chat_inventory_unknown">Terminal list not yet verified.</string>
+    <string name="chat_inventory_stale">Terminal list may be out of date.</string>
     <string name="chat_all_terminals">All terminals</string>
     <string name="chat_unplaced_terminals">Unplaced</string>
     <string name="chat_space_selector">Space: %1$s</string>
@@ -21,6 +23,7 @@
     <string name="chat_remote_machine">This terminal is on a different Core machine. Connect to that machine directly to chat.</string>
     <string name="chat_idle">Ready to send</string>
     <string name="chat_local_activity">Kelpi: %1$s</string>
+    <string name="chat_core_working">Core: Pi working</string>
     <string name="chat_sending">Sending…</string>
     <string name="chat_awaiting">Sent. Waiting for response…</string>
     <string name="chat_unknown">Send outcome unknown. It may have been received; it will not be resent automatically.</string>
@@ -41,4 +44,17 @@
     <string name="draft_memory_only">Drafts are in memory only</string>
     <string name="draft_saved">Draft saved</string>
     <string name="draft_saving">Saving draft…</string>
+    <string name="inbox_title">Inbox</string>
+    <string name="inbox_empty">No agents available</string>
+    <string name="inbox_empty_checking">Checking terminals for agents…</string>
+    <string name="inbox_empty_unavailable">Agent list unavailable. Refresh or reconnect to check for agents.</string>
+    <string name="inbox_needs_you">Needs you</string>
+    <string name="inbox_done">Done</string>
+    <string name="inbox_working">Working</string>
+    <string name="inbox_idle">Idle</string>
+    <string name="inbox_unknown">Unknown</string>
+    <string name="inbox_stale">Unknown · Stale snapshot</string>
+    <string name="inbox_back">Back to Inbox</string>
+    <string name="inbox_browser">Back to spaces and terminals</string>
+    <string name="inbox_agent_unavailable">This agent is no longer available.</string>
 </resources>

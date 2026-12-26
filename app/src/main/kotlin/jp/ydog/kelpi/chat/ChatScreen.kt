@@ -24,13 +24,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.session.ChatUnavailableReason
+import jp.ydog.kelpi.session.InventoryFreshness
+import jp.ydog.kelpi.session.SessionOption
 import jp.ydog.kelpi.session.TerminalTarget
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -48,9 +52,10 @@ private fun BrowserGroup.label(): String =
 @Composable
 internal fun ChatScreen(
     state: ChatViewState,
+    showBrowser: Boolean,
     enableReconnect: Boolean,
     onTerminal: ((TerminalTarget) -> Unit)?,
-    onSelect: (BrowserGroup, jp.ydog.kelpi.session.SessionOption) -> Unit,
+    onSelect: (BrowserGroup, SessionOption) -> Unit,
     onScope: (SpaceScope, BrowserGroup) -> Unit,
     onEdit: (String) -> Unit,
     onRetry: () -> Unit,
@@ -76,61 +81,10 @@ internal fun ChatScreen(
                     HostTrustFailure.Reason.CHANGED -> Text(stringResource(R.string.chat_host_key_changed))
                     null -> Unit
                 }
-                Text(stringResource(R.string.chat_select_session))
-                val group = state.groups.first { it.scope == state.selectedScope }
-                var expanded by remember { mutableStateOf(false) }
-                if (state.groups.size > 1) {
-                    val label = group.label()
-                    val description = stringResource(R.string.chat_space_selector, label)
-                    TextButton(
-                        onClick = { expanded = true },
-                        modifier = Modifier.semantics { contentDescription = description },
-                    ) { Text(label) }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        state.groups.forEach { candidate ->
-                            DropdownMenuItem(
-                                text = { Text(candidate.label()) },
-                                modifier = Modifier.semantics { selected = candidate.scope == group.scope },
-                                onClick = {
-                                    expanded = false
-                                    onScope(group.scope, candidate)
-                                },
-                            )
-                        }
-                    }
-                }
-                group.sessions.forEach { item ->
-                    val phase = item.chat?.let { state.phases[it.key] }
-                    TextButton(onClick = { onSelect(group, item) }) {
-                        Column {
-                            Text(
-                                if (option?.terminal?.id == item.terminal.id) {
-                                    stringResource(R.string.chat_selected_session, item.terminal.id.value)
-                                } else {
-                                    item.terminal.id.value
-                                },
-                            )
-                            val status =
-                                when (phase) {
-                                    Phase.Sending -> R.string.chat_sending
-                                    Phase.Awaiting -> R.string.chat_awaiting
-                                    Phase.Unknown -> R.string.chat_unknown
-                                    is Phase.Rejected -> R.string.chat_failed
-                                    is Phase.Receiving -> R.string.chat_receiving
-                                    is Phase.Interrupted -> R.string.chat_interrupted
-                                    is Phase.Settled -> R.string.chat_complete
-                                    Phase.Idle, null -> null
-                                }
-                            if (status !=
-                                null
-                            ) {
-                                Text(
-                                    stringResource(R.string.chat_local_activity, stringResource(status)),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
+                if (showBrowser) {
+                    ChatBrowser(state, onSelect, onScope)
+                } else if (option != null) {
+                    Text(option.terminal.id.value)
                 }
                 if (option != null) {
                     if (onTerminal != null) {
@@ -222,6 +176,86 @@ internal fun ChatScreen(
             }
             if (option?.chat != null) {
                 ChatComposer(draftState, state.canSend, onEdit, onSend, compact)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBrowser(
+    state: ChatViewState,
+    onSelect: (BrowserGroup, SessionOption) -> Unit,
+    onScope: (SpaceScope, BrowserGroup) -> Unit,
+) {
+    Text(stringResource(R.string.chat_select_session))
+    val inventoryWarning =
+        when (state.inventoryFreshness) {
+            InventoryFreshness.UNKNOWN -> R.string.chat_inventory_unknown
+            InventoryFreshness.STALE -> R.string.chat_inventory_stale
+            InventoryFreshness.CURRENT -> null
+        }
+    if (inventoryWarning != null) {
+        Text(
+            stringResource(inventoryWarning),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    val group = state.groups.first { it.scope == state.selectedScope }
+    var expanded by remember { mutableStateOf(false) }
+    if (state.groups.size > 1) {
+        val label = group.label()
+        val description = stringResource(R.string.chat_space_selector, label)
+        TextButton(
+            onClick = { expanded = true },
+            modifier = Modifier.semantics { contentDescription = description },
+        ) { Text(label) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            state.groups.forEach { candidate ->
+                DropdownMenuItem(
+                    text = { Text(candidate.label()) },
+                    modifier = Modifier.semantics { selected = candidate.scope == group.scope },
+                    onClick = {
+                        expanded = false
+                        onScope(group.scope, candidate)
+                    },
+                )
+            }
+        }
+    }
+    group.sessions.forEach { item ->
+        val phase = item.chat?.let { state.phases[it.key] }
+        TextButton(onClick = { onSelect(group, item) }) {
+            Column {
+                Text(
+                    if (state.option?.terminal?.id == item.terminal.id) {
+                        stringResource(R.string.chat_selected_session, item.terminal.id.value)
+                    } else {
+                        item.terminal.id.value
+                    },
+                )
+                if (item.coreWorking) {
+                    Text(stringResource(R.string.chat_core_working), style = MaterialTheme.typography.bodySmall)
+                }
+                val status =
+                    when (phase) {
+                        Phase.Sending -> R.string.chat_sending
+                        Phase.Awaiting -> R.string.chat_awaiting
+                        Phase.Unknown -> R.string.chat_unknown
+                        is Phase.Rejected -> R.string.chat_failed
+                        is Phase.Receiving -> R.string.chat_receiving
+                        is Phase.Interrupted -> R.string.chat_interrupted
+                        is Phase.Settled -> R.string.chat_complete
+                        Phase.Idle, null -> null
+                    }
+                if (status !=
+                    null
+                ) {
+                    Text(
+                        stringResource(R.string.chat_local_activity, stringResource(status)),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }

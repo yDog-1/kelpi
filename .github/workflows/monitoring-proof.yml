@@ -1,0 +1,59 @@
+name: One-host monitoring proof
+
+on:
+  pull_request:
+    paths:
+      - 'docs/evidence/163/**'
+      - '.github/workflows/monitoring-proof.yml'
+      - 'app/**'
+      - '*.gradle.kts'
+      - '*.lockfile'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch the pinned SDK source
+        shell: bash
+        run: |
+          source docs/evidence/163/monitoring-proof/sdk.properties
+          scratch="$RUNNER_TEMP/monitoring-proof"
+          mkdir -p "$scratch"
+          git init -q "$scratch/sdk"
+          git -C "$scratch/sdk" fetch --depth=1 https://github.com/yDog-1/herdr-kt.git "$SDK_REVISION"
+          printf 'MONITORING_SCRATCH=%s\nGRADLE_USER_HOME=%s\n' "$scratch" "$scratch/gradle" >> "$GITHUB_ENV"
+      - name: Test the pinned JVM watcher against the framed fixture
+        shell: bash
+        run: |
+          proof="$GITHUB_WORKSPACE/docs/evidence/163/monitoring-proof"
+          bundle="$MONITORING_SCRATCH/bundle"
+          bash "$proof/prepare-bundle.sh" "$MONITORING_SCRATCH/sdk" "$bundle"
+          sha=$(sha256sum "$bundle/manifest.json" | cut -d ' ' -f 1)
+          ./gradlew -p "$proof" --no-daemon \
+            -PmonitoringBundle="$bundle" \
+            -PmonitoringManifestSha256="$sha" \
+            test
+      - name: Test the app against the pinned Android SDK
+        shell: bash
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+            'platforms;android-36' 'build-tools;36.0.0'
+          repo="$MONITORING_SCRATCH/maven"
+          bash docs/evidence/163/prepare-android-sdk.sh "$MONITORING_SCRATCH/sdk" "$repo" --no-daemon
+          ./gradlew --no-daemon -PkelpiJvmOnly=true -PkelpiWatchSdkRepo="$repo" \
+            :app:verifyAndroidArtifact :app:testJvmUnitTest

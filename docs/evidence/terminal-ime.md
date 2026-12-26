@@ -1,34 +1,29 @@
-# Verify Japanese input in Terminal
+# Verify direct Japanese input in Terminal
 
-Use an isolated Core host with two disposable terminals and a physical Android device with a Japanese IME. Follow the [test isolation guide](test-isolation.md). Run [the byte recorder](terminal-ime-capture.py) as the foreground program in both terminals, not a shell. It reads the PTY in raw mode and makes no terminal queries.
+Use the ordinary debug APK, a Japanese IME, and [isolated test resources](test-isolation.md). Run [the raw PTY recorder](terminal-paste-capture.py) as the foreground program in two disposable Core terminals. Leave bracketed paste off for this check. For the **Paste text** editor, use the [separate paste procedure](terminal-paste.md).
 
-On the isolated Core host, run these commands from the checkout:
+From the checkout on the test host, run:
 
 ```bash
 capture_a=$(mktemp -d)
 capture_b=$(mktemp -d)
-hc run --bg --no-parent --name ime-a -- python3 "$PWD/docs/evidence/terminal-ime-capture.py" "$capture_a"
-hc run --bg --no-parent --name ime-b -- python3 "$PWD/docs/evidence/terminal-ime-capture.py" "$capture_b"
+hc run --bg --no-parent --name ime-a -- python3 "$PWD/docs/evidence/terminal-paste-capture.py" "$capture_a"
+hc run --bg --no-parent --name ime-b -- python3 "$PWD/docs/evidence/terminal-paste-capture.py" "$capture_b"
 ```
 
-The recorder captures all PTY input. Send input only from the Kelpi instance under test. Use the host shell to inspect each capture with `od -An -v -tx1 "$capture_a/input.bin"` and the equivalent command for `capture_b`. Note the byte count with `wc -c` before each action if you need to distinguish new bytes from earlier input. After recording the results, stop the recorders with `hc kill ime-a` and `hc kill ime-b`, then delete the captures.
+Send input only from the Kelpi instance under test. Use `wc -c` on both `input.bin` files before and after each action. Inspect new bytes with `od -An -v -tx1`.
 
-1. Open the first terminal and tap **Keyboard**. Compose `にほんご`, cycle through candidates, and cancel. Check that the capture is empty. Repeat and commit `日本語`. Check that the capture contains `e6 97 a5 e6 9c ac e8 aa 9e` once with no CR or LF.
-2. Press Enter separately and check for the terminal's normal Enter bytes. Check Backspace, Ctrl+C, and Esc with no preedit. Check that Backspace during preedit changes only the local text.
-3. Start a new composition. Switch terminals and check that neither capture contains the unfinished text. Repeat with a connection loss during composition. Reconnect and check that Kelpi does not replay the text.
-4. Reopen **ime-a** in Kelpi. Run `touch "$capture_a/bracketed-paste"` on the host. Wait for a new **Bracketed paste: on** line in **ime-a**. Tap **Paste text**, enter two lines, and tap **Cancel**. Check that no bytes were added. Open the editor again, enter `一行目` and `二行目` on separate lines, and tap **Paste**. Check for `ESC[200~`, the UTF-8 text with one LF between the lines, and `ESC[201~`. Verify that no Enter follows the closing marker.
-5. Run `rm "$capture_a/bracketed-paste"` on the host. Wait for a new **Bracketed paste: off** line in **ime-a**. Try the same multiline paste. Check that the capture did not change and that the editor still contains the draft. Drop the connection while the editor is open. Check that the draft is still visible and cannot be sent to a replacement attachment.
+1. Open `ime-a` in Kelpi and tap **Keyboard**. Compose `にほんご`, cycle through candidates, and cancel. Verify that neither PTY received bytes.
+2. Repeat and select `日本語`. Verify that `ime-a` received exactly `e6 97 a5 e6 9c ac e8 aa 9e` and `ime-b` received nothing. No CR or LF should follow the text. Press Enter separately and check for the terminal's normal Enter bytes.
+3. Check Backspace, Ctrl+C, and Esc with no preedit. Check that Backspace during preedit changes only the local text.
+4. Start another composition and dismiss the keyboard or move focus away. Verify that neither PTY received bytes. Repeat while switching to `ime-b`, then while interrupting the SSH connection. Reconnect and verify that Kelpi does not replay the unfinished text.
 
-Bracketed paste relies on the foreground program enabling and honoring the terminal protocol. Switch programs only between checks so the capture has one known recipient.
+Record the exact APK commit and SHA-256, Android build, IME name and version, host setup, and byte deltas. Record setup failures as not run. Stop the recorders with `hc kill ime-a` and `hc kill ime-b`, then delete the captures.
 
-Record the APK version and SHA-256, Android version, IME name and version, host setup, and observed results. Record candidate confirmation, cancellation, pane switching, and disconnect separately. If setup blocks a step, record it as not run.
-
-To identify the Android callback path, repeat the direct-input checks on the debug APK with non-suspending Android Studio logpoints in `TerminalImeInputView`. Mark `commitText`, `finishComposingText`, the Enter branch in `handlePreeditKey`, and `retire`. Record callback order for each action alongside the PTY byte delta. Log callback names only, not text or buffer contents. Use the run without the debugger for the pass or fail result.
+To identify the Android callback path, repeat the direct-input checks with non-suspending logpoints in `TerminalImeInputView`. Log callback names and order, not text or buffer contents. Include `commitText`, `finishComposingText`, the Enter branch in `handlePreeditKey`, and `retire`. Use the run without the debugger for the PTY result.
 
 ## Direct input limitation
 
-Kelpi sends a candidate when the IME calls `commitText`, or when Enter confirms an active preedit in Kelpi's editor. That Enter sends the candidate, not a terminal Enter. Kelpi does not send text on `finishComposingText` alone. Android can call it when focus is lost, so it is not proof of candidate confirmation. An IME that confirms a candidate only with `finishComposingText` loses that candidate in direct input. Use **Paste text** with such an IME.
+Kelpi sends a candidate when the IME calls `commitText` or when Enter confirms an active preedit in Kelpi's editor. That Enter sends the candidate without sending a terminal Enter. Android's [`finishComposingText`](https://developer.android.com/reference/android/view/inputmethod/InputConnection#finishComposingText()) does not carry a reason or text. Kelpi does not send on that callback alone because the same callback can end an unfinished composition. An IME that uses only this callback to confirm a candidate is not supported for direct input. Use **Paste text** with that IME.
 
-## Physical-device result
-
-Not run. ADB listed the USB device as `no permissions`. The JVM fake-sink tests do not establish which `InputConnection` callbacks a real Japanese IME uses.
+Track physical-device results in [#189](https://github.com/yDog-1/kelpi/issues/189). A JVM fake sink cannot establish which callbacks a real IME uses. The [Sumire replay on `91927c2`](https://github.com/yDog-1/kelpi/pull/155#discussion_r5059017703) is historical evidence for the `commitText` path, not a result for the current build or the target physical device.

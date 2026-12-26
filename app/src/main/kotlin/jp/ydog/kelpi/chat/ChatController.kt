@@ -5,6 +5,7 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
+import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
@@ -57,9 +58,10 @@ internal class ChatController(
     private data class SelectedTerminal(
         val id: TerminalId,
         val chat: ChatSessionKey?,
+        val allowUnavailableChat: Boolean = true,
     ) {
         fun matches(option: SessionOption): Boolean =
-            id == option.terminal.id && (chat == null || option.chat == null || chat == option.chat.key)
+            id == option.terminal.id && (chat == null || chat == option.chat?.key || (allowUnavailableChat && option.chat == null))
     }
 
     private data class Local(
@@ -72,9 +74,10 @@ internal class ChatController(
         fun navigate(
             scope: SpaceScope,
             option: SessionOption? = null,
+            exactAgent: ChatSessionKey? = null,
         ): Local {
-            val chat = option?.chat?.key?.takeUnless { scope == SpaceScope.Flat }
-            val terminal = option?.let { SelectedTerminal(it.terminal.id, chat) }
+            val chat = exactAgent ?: option?.chat?.key?.takeUnless { scope == SpaceScope.Flat }
+            val terminal = option?.let { SelectedTerminal(it.terminal.id, chat, allowUnavailableChat = exactAgent == null) }
             if (scope == selectedScope && terminal == selected) return this
             return copy(selected = terminal, selectedScope = scope, selectionEpoch = selectionEpoch + 1)
         }
@@ -112,16 +115,17 @@ internal class ChatController(
     private fun navigate(
         scope: SpaceScope,
         option: SessionOption? = null,
+        exactAgent: ChatSessionKey? = null,
     ) {
         pendingSelection = null
         recovery?.selection = option?.chat?.let { ChatRecovery.Selection(scope, it.key) }
-        local.value = local.value.navigate(scope, option)
+        local.value = local.value.navigate(scope, option, exactAgent)
     }
 
     val state =
         combine(
             local,
-            combine(client.sessions, client.layout, ::Pair),
+            combine(client.sessions, client.layout, client.inventoryFreshness) { _, _, _ -> Unit },
             client.runs,
             drafts.drafts,
             trust,
@@ -153,6 +157,12 @@ internal class ChatController(
         val flat = currentView().groups.first()
         val option = flat.sessions.firstOrNull { it.terminal.id == terminal } ?: return
         navigate(flat.scope, option)
+    }
+
+    fun selectAgent(agent: ChatSessionKey): Boolean {
+        val option = client.sessions.value.singleOrNull { it.chat?.key == agent } ?: return false
+        navigate(SpaceScope.Flat, option, exactAgent = agent)
+        return true
     }
 
     fun selectScope(
@@ -302,7 +312,17 @@ internal class ChatController(
                 previous
             }
         local.value = selection
-        return view(selection, sessions, groups, option, layout, client.runs.value, drafts.drafts.value, trust.value)
+        return view(
+            selection,
+            sessions,
+            groups,
+            option,
+            layout,
+            client.inventoryFreshness.value,
+            client.runs.value,
+            drafts.drafts.value,
+            trust.value,
+        )
     }
 
     private fun restoreSelection(
@@ -322,6 +342,7 @@ internal class ChatController(
         groups: List<BrowserGroup>,
         option: SessionOption?,
         layout: LayoutState,
+        inventoryFreshness: InventoryFreshness,
         runs: Map<ChatSessionKey, ChatRun>,
         drafts: Map<PiSessionId, DraftState>,
         trust: HostTrustState,
@@ -352,6 +373,7 @@ internal class ChatController(
                 (!layout.current || layout.snapshot?.hasPaneMembership(local.selectedScope.id, chat.terminal.id.value) != true)
         return ChatViewState(
             sessions = sessions,
+            inventoryFreshness = inventoryFreshness,
             phases = phases,
             groups = groups,
             selectedScope = local.selectedScope,
@@ -373,6 +395,7 @@ internal class ChatController(
 
 internal data class ChatViewState(
     val sessions: List<SessionOption>,
+    val inventoryFreshness: InventoryFreshness,
     val phases: Map<ChatSessionKey, Phase>,
     val groups: List<BrowserGroup>,
     val selectedScope: SpaceScope,

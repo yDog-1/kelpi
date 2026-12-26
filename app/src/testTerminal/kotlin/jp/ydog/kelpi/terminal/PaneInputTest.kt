@@ -1,5 +1,6 @@
 package jp.ydog.kelpi.terminal
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -149,6 +150,36 @@ class PaneInputTest {
             writer.cancelAndJoin()
             queue.discard()
             assertEquals(listOf("draft"), attempts)
+        }
+
+    @Test
+    fun timedOutWriteBlocksNewPasteUntilWriteFinishes() =
+        runBlocking {
+            val queue = PaneInputQueue(pasteWaitMillis = 25)
+            val finish = CompletableDeferred<Unit>()
+            val attempts = mutableListOf<String>()
+            val writer =
+                launch {
+                    queue.drain(
+                        pasteBytes = { it.encode(bracketed = false) },
+                        write = {
+                            attempts += it.decodeToString()
+                            finish.await()
+                            true
+                        },
+                        reply = {},
+                        resize = {},
+                    )
+                }
+            assertEquals(TerminalPasteResult.DeliveryUnknown, queue.paste("first"))
+            assertEquals(TerminalPasteResult.NotSent, queue.paste("second"))
+            assertEquals(listOf("first"), attempts)
+            finish.complete(Unit)
+            yield()
+            assertEquals(TerminalPasteResult.Sent, queue.paste("third"))
+            queue.discard()
+            writer.join()
+            assertEquals(listOf("first", "third"), attempts)
         }
 
     private suspend fun PaneInputQueue.recordKeyboard(sent: MutableList<Byte>) =

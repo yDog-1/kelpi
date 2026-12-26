@@ -7,6 +7,7 @@ import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatText
+import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
@@ -88,6 +89,27 @@ class ChatControllerTest {
         }
 
     @Test
+    fun inventoryFreshnessUpdatesWithoutChangingTheSelectedChatOrDraft() =
+        scenario {
+            assertEquals(InventoryFreshness.UNKNOWN, chat.state.value.inventoryFreshness)
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
+            chat.await { it.inventoryFreshness == InventoryFreshness.CURRENT }
+            selectAndEdit(first, "draft")
+            val selected = chat.await { it.draft?.text == "draft" }
+
+            client.inventoryFreshness.value = InventoryFreshness.STALE
+            val stale = chat.await { it.inventoryFreshness == InventoryFreshness.STALE }
+            assertEquals(selected.sessions, stale.sessions)
+            assertEquals(first, stale.option?.chat)
+            assertEquals("draft", stale.draft?.text)
+
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
+            val refreshed = chat.await { it.inventoryFreshness == InventoryFreshness.CURRENT }
+            assertEquals(first, refreshed.option?.chat)
+            assertEquals("draft", refreshed.draft?.text)
+        }
+
+    @Test
     fun draftEditSurvivesBranchAdvanceButNotProcessReplacement() =
         scenario {
             selectAndEdit(first, "original")
@@ -106,6 +128,43 @@ class ChatControllerTest {
                 chat.state.value.draft
                     ?.text,
             )
+        }
+
+    @Test
+    fun openingAnAgentKeepsItsDraftOnBranchAdvanceButRequiresReselectionAfterProcessReplacement() =
+        scenario {
+            assertTrue(chat.selectAgent(first.key))
+            chat.await { it.option?.chat == first && it.draft?.editable == true }
+            assertTrue(chat.editDraft(first, "original draft"))
+
+            val advanced = first.copy(leaf = BranchLeafId("advanced"))
+            client.sessions.value = listOf(SessionOption(first.terminal, advanced))
+            assertEquals("original draft", chat.await { it.option?.chat == advanced }.draft?.text)
+
+            val replacement = advanced.copy(process = other.process)
+            client.sessions.value = listOf(SessionOption(first.terminal, replacement))
+            chat.await { it.option == null }
+            assertFalse(chat.selectAgent(first.key))
+            assertTrue(chat.selectAgent(replacement.key))
+            val reopened = chat.await { it.option?.chat == replacement && it.draft?.editable == true }
+            assertEquals("original draft", reopened.draft?.text)
+        }
+
+    @Test
+    fun missingExactAgentDoesNotRetargetOrReopenWhenItReturns() =
+        scenario {
+            assertTrue(chat.selectAgent(first.key))
+            chat.await { it.option?.chat == first }
+            client.sessions.value = listOf(SessionOption(other.terminal, other))
+            chat.await { it.option == null }
+            assertFalse(chat.selectAgent(first.key))
+            assertEquals(null, chat.state.value.option)
+
+            client.sessions.value = listOf(SessionOption(first.terminal, first), SessionOption(other.terminal, other))
+            chat.await { it.sessions.any { option -> option.chat == first } }
+            assertEquals(null, chat.state.value.option)
+            assertTrue(chat.selectAgent(first.key))
+            chat.await { it.option?.chat == first }
         }
 
     private class ControlledStore : DraftPersistence {
@@ -563,6 +622,7 @@ class ChatControllerTest {
         )
 
         override val sessions = MutableStateFlow(sessions.map { SessionOption(it.terminal, it) })
+        override val inventoryFreshness = MutableStateFlow(InventoryFreshness.UNKNOWN)
         override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
         val prompts = mutableListOf<Prompt>()
         val statusChecks = mutableListOf<RequestId>()

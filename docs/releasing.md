@@ -31,6 +31,8 @@ Base64 is not encryption. Do not put the keystore, passwords, or base64 data in 
 
 Before pushing the tag, complete the [R01 public release checks](roadmap.md#r01-public-release-checks) for the candidate. Use an installable ordinary debug APK from the candidate commit for the smoke check. The unsigned release rehearsal APK is for build and packaging checks. Confirm that the [compatibility notes](compatibility.md) list only verified capabilities as supported.
 
+The [physical-device check table](evidence/r01/physical-device-check.md) records keyboard and resume results against one exact APK. It supplements R01. The pinned PR APK is for internal verification only, not the release candidate.
+
 A tag push starts the release. Obtain explicit authorization to push the exact tag and publish the APK before pushing. Create an annotated tag at the approved commit, then push only that tag to the canonical repository. Do not move or replace an existing tag.
 
 The workflow builds the tagged commit with the pinned production renderer and checks the unsigned APK with the same product renderer checker used for PR debug APKs. PR debug builds do not use release signing material. The protected release job signs the APK, verifies its signer, and attaches `kelpi-${tag}.apk` to a draft prerelease. It does not upload the signed APK as an Actions artifact. The release notes include the APK SHA-256 digest and signer fingerprint. The job downloads and checks the asset before and after publication. Do not edit the tag, release, or assets while the run is in progress.

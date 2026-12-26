@@ -5,9 +5,14 @@ import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -113,6 +118,51 @@ class CoreConnectionTest {
             }
         }
 
+    @Test
+    fun pinnedWatcherRetainsRowsAfterEventCloseAndReplacesThemAfterResubscribe() =
+        runBlocking {
+            withTimeout(10_000) {
+                val retryStarted = CompletableDeferred<Unit>()
+                val releaseRetry = CompletableDeferred<Unit>()
+                val transport =
+                    CoreReplies(beforeSubscribe = { attempt ->
+                        if (attempt == 2u) {
+                            retryStarted.complete(Unit)
+                            releaseRetry.await()
+                        }
+                    })
+                val connection =
+                    CoreConnection(
+                        openCore = { transport },
+                        inventorySource = ::observeCoreInventory,
+                        openSocket = { throw IOException("no Pi socket") },
+                    )
+                connection.withCore { core ->
+                    val background = CoroutineScope(coroutineContext + Job(coroutineContext.job))
+                    try {
+                        val client = core.sessions(background)
+                        client.inventoryFreshness.first { it == InventoryFreshness.CURRENT }
+                        assertEquals(listOf(target), client.sessions.value.map { it.terminal })
+
+                        transport.closeFirstEventSubscription()
+                        client.inventoryFreshness.first { it == InventoryFreshness.STALE }
+                        assertEquals(listOf(target), client.sessions.value.map { it.terminal })
+                        assertFalse(core.isClosed)
+
+                        retryStarted.await()
+                        transport.omitTerminal()
+                        releaseRetry.complete(Unit)
+                        client.inventoryFreshness.first { it == InventoryFreshness.CURRENT }
+                        assertTrue(client.sessions.value.isEmpty())
+                        assertFalse(core.isClosed)
+                    } finally {
+                        releaseRetry.complete(Unit)
+                        background.cancel()
+                    }
+                }
+            }
+        }
+
     private fun discover(openBridge: suspend () -> ByteStreamTransport): List<SessionOption> =
         runBlocking {
             withTimeout(5_000) {
@@ -126,10 +176,13 @@ class CoreConnectionTest {
 
 internal class CoreReplies(
     pid: Int = 42,
+    private val beforeSubscribe: suspend (UInt) -> Unit = {},
 ) : ByteStreamTransport {
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
     private val codec = BinaryFrameCodec()
+    private val terminalOmitted = CompletableDeferred<Unit>()
     private var framed = false
+    private var subscriptions = 0u
     val transportClosed = CompletableDeferred<Unit>()
     val attachParams = CompletableDeferred<JsonObject>()
     val closed: Boolean
@@ -145,7 +198,14 @@ internal class CoreReplies(
         val payload =
             if (framed) {
                 val frame = codec.feed(source, offset, length).single()
-                if (frame.channel != 0u && frame.kind == 1.toUByte()) return length
+                if (frame.channel != 0u) {
+                    if (frame.kind == CREDIT) return length
+                    check(frame.kind == CLOSE && frame.channel in FIRST_EVENT_CHANNEL until (FIRST_EVENT_CHANNEL + subscriptions)) {
+                        "unexpected Core channel frame: ${frame.channel}/${frame.kind}"
+                    }
+                    replies.trySend(codec.encode(BinaryFrame(frame.channel, CLOSE, byteArrayOf())))
+                    return length
+                }
                 frame.payload.decodeToString()
             } else {
                 source.decodeToString(offset, offset + length)
@@ -164,7 +224,8 @@ internal class CoreReplies(
                 }
 
                 "terminal.list" -> {
-                    """{"terminals":[$terminal],"hidden_finished":0,"machines":[]}"""
+                    val listed = if (terminalOmitted.isCompleted) "" else terminal
+                    """{"terminals":[$listed],"hidden_finished":0,"machines":[]}"""
                 }
 
                 "terminal.get" -> {
@@ -173,6 +234,13 @@ internal class CoreReplies(
 
                 "doc.get" -> {
                     """{"value":null,"version":0}"""
+                }
+
+                "events.subscribe" -> {
+                    check(framed)
+                    val channel = FIRST_EVENT_CHANNEL + subscriptions++
+                    beforeSubscribe(subscriptions)
+                    """{"seq":0,"terminals":[],"channel":$channel}"""
                 }
 
                 "terminal.attach" -> {
@@ -192,7 +260,7 @@ internal class CoreReplies(
                 (reply + "\n").encodeToByteArray()
             }
         framed = framed || requestedFraming
-        replies.send(encoded)
+        replies.trySend(encoded)
         return length
     }
 
@@ -209,6 +277,13 @@ internal class CoreReplies(
 
     suspend fun sendFrame(frame: BinaryFrame) = replies.send(codec.encode(frame))
 
+    suspend fun closeFirstEventSubscription() =
+        sendFrame(BinaryFrame(FIRST_EVENT_CHANNEL, CLOSE, """{"reason":"subscription_closed"}""".encodeToByteArray()))
+
+    fun omitTerminal() {
+        terminalOmitted.complete(Unit)
+    }
+
     fun endInput() {
         replies.close()
     }
@@ -216,5 +291,11 @@ internal class CoreReplies(
     override fun close() {
         endInput()
         transportClosed.complete(Unit)
+    }
+
+    private companion object {
+        const val FIRST_EVENT_CHANNEL = 7u
+        const val CREDIT: UByte = 1u
+        const val CLOSE: UByte = 2u
     }
 }

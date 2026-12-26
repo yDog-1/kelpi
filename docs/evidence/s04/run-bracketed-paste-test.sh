@@ -11,7 +11,6 @@ git clone -q --no-local --no-checkout "$1" "$tmp/source"
 git -C "$tmp/source" -c advice.detachedHead=false checkout -q e3f4bdc3b3b5563fee54b0eca4b50d0e611bfd07
 git -C "$tmp/source" apply "$here/connectbot-origin-close.patch"
 git -C "$tmp/source" apply "$here/../../../gradle/patches/connectbot-bracketed-paste.patch"
-git -C "$tmp/source" apply "$here/../../../gradle/patches/connectbot-ime-view.patch"
 lib="$tmp/source/lib/src/main/cpp/libvterm"
 cc -std=c99 -I"$lib/include" "$here/bracketed-paste-test.c" "$lib"/src/*.c -o "$tmp/test"
 "$tmp/test"

@@ -42,7 +42,6 @@ import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupScreen
 import jp.ydog.kelpi.terminal.TerminalComposerDialog
-import jp.ydog.kelpi.terminal.TerminalComposerHost
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -90,7 +89,7 @@ private fun LauncherScreen(
     val savedHostId = state.id
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
     var notificationSettingsOpen by remember { mutableStateOf(false) }
-    val terminalComposer = remember(savedHostId) { TerminalComposerHost() }
+    val terminalComposer = model.terminalComposer
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when {

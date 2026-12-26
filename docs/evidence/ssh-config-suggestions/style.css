@@ -1,0 +1,17 @@
+:root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #162b32; background: #f2f6f4; }
+body { margin: 0; }
+main { max-width: 42rem; padding: 2rem 1rem 4rem; margin: auto; }
+h1 { font-size: 2rem; margin-bottom: .2rem; }
+h2 { font-size: 1.25rem; margin-top: 0; }
+h2 span { font-size: .8rem; font-weight: normal; color: #52696d; }
+.eyebrow { color: #33685f; font-size: .75rem; letter-spacing: .12em; font-weight: bold; }
+section { background: white; border: 1px solid #cddbd6; border-radius: .8rem; padding: 1.25rem; margin-top: 1rem; }
+label:not(.button) { display: block; font-weight: 600; margin: .8rem 0; }
+input:not([type=file]) { box-sizing: border-box; display: block; width: 100%; padding: .7rem; border: 1px solid #8aa39c; border-radius: .35rem; font: inherit; }
+input[type=file] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+button, .button { display: inline-block; cursor: pointer; border: 1px solid #276759; border-radius: .35rem; padding: .6rem .9rem; background: #fff; color: #174b40; font: inherit; }
+.button { background: #205c4f; color: white; }
+body:has(#config:focus-visible) .button, button:focus-visible, input:focus-visible { outline: 3px solid #b26716; outline-offset: 2px; }
+#results { display: grid; gap: .5rem; }
+.suggestion { text-align: left; }
+.note { color: #52696d; font-size: .9rem; }

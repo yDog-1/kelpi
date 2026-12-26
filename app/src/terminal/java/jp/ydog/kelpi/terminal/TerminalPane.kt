@@ -188,7 +188,8 @@ internal class PaneAttachment(
                     launch {
                         input.drain(
                             pasteBytes = { paste -> paste.encode(bracketed = emulator.bracketedPasteEnabled) },
-                            write = { bytes -> ready && attachment.write(bytes) },
+                            write = attachment::write,
+                            pasteWrite = { bytes -> ready && attachment.write(bytes) },
                             reply = attachment::automaticInput,
                             resize = { attachment.viewportResize(it.columns, it.rows) },
                         )
