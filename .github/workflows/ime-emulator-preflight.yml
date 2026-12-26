@@ -100,13 +100,24 @@ jobs:
 
           dump_ui
           cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-start.xml"
+          if tap_label 'Additional settings in the app'; then
+            dump_ui
+            cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-gboard-settings.xml"
+          fi
+          if tap_label Languages; then dump_ui; fi
           if ! grep -Eq 'text="(Japanese|日本語)"' "$RUNNER_TEMP/ime-window.xml"; then
             tap_label 'Add keyboard'
             dump_ui
             cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-languages.xml"
             if ! tap_label Japanese && ! tap_label 日本語; then
-              echo 'Japanese not directly visible in the language picker' >&2
-              exit 1
+              if tap_label Search || tap_label 'Search languages'; then
+                # Only a settings search; the product candidate test must tap Gboard keys.
+                adb shell input text Japanese
+                sleep 2
+                dump_ui
+                cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-search.xml"
+              fi
+              tap_label Japanese || tap_label 日本語
             fi
             dump_ui
             cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-layout.xml"
