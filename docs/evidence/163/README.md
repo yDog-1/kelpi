@@ -1,29 +1,29 @@
 # Prove the one-host monitoring adapter
 
-[Kelpi #163](https://github.com/yDog-1/kelpi/issues/163) has two validation paths: a standalone JVM protocol proof and an opt-in Android app build. Ordinary debug and release builds still use Maven Central `herdr-kt-android:0.3.0` and the existing polling path. That artifact does not expose `HerdrAppLayout.watch`.
+[Kelpi #163](https://github.com/yDog-1/kelpi/issues/163) has two validation paths: a standalone JVM protocol proof and the app's monitoring adapter. Ordinary builds use Maven Central `herdr-kt-android:0.4.0` and `HerdrAppLayout.watch`.
 
 ## Test the Android integration
 
-Use JDK 17, Android SDK 36, and a local herdr-kt Git repository with the pinned revision below. Run from the Kelpi root with a private Gradle home. Build and test against the source-pinned AAR:
+Use JDK 17 and Android SDK 36. Run from the Kelpi root with a private Gradle home. Build and test against the published AAR:
 
 ```sh
 scratch=$(mktemp -d)
 export GRADLE_USER_HOME="$scratch/gradle"
-bash docs/evidence/163/prepare-android-sdk.sh /path/to/herdr-kt "$scratch/maven"
-./gradlew -PkelpiJvmOnly=true -PkelpiWatchSdkRepo="$scratch/maven" \
-    :app:verifyAndroidArtifact :app:testJvmUnitTest
+./gradlew -PkelpiJvmOnly=true :app:verifyAndroidArtifact :app:testJvmUnitTest
 ```
 
-The opt-in lane uses the `jvm` Android build type. It does not enable a release variant. It resolves herdr-kt only from the supplied repository and uses a separate lockfile. It does not change the ordinary SDK pins or locks. Use the development shell's AAPT2 override on NixOS.
+The renderer-free lane uses the `jvm` Android build type. It does not enable a release variant. Use the development shell's AAPT2 override on NixOS.
 
-Run the app smoke against the official archive described below. The runner builds the pinned SDK and runs the app test against disposable Core. It fails if the smoke test is skipped.
+Run the app smoke against the official archive described below. The runner resolves the published SDK and runs the app test against disposable Core. It fails if the smoke test is skipped. The runner rejects `kelpiWatchSdkRepo` in Gradle arguments and the `ORG_GRADLE_PROJECT_kelpiWatchSdkRepo` environment variable. Ensure Gradle properties and init scripts do not set it indirectly. On NixOS, pass the AAPT2 override as a Gradle argument because the namespace clears `GRADLE_OPTS`.
+
+To test the runner's property preflight without Gradle or Core, run `python3 docs/evidence/163/test-app-smoke-preflight.py`.
 
 ```sh
 bash docs/evidence/163/run-app-core-smoke.sh \
-    /path/to/herdr-kt /path/to/herdr-core-linux-x86_64.tar.gz
+    /path/to/herdr-core-linux-x86_64.tar.gz
 ```
 
-The watcher owns list and layout for this build. The chat screen labels an unverified list and keeps the last successful rows on transient failure. A subscription-only failure retries on the same Core session with bounded backoff. Reconnect starts a new watcher. The periodic Pi discovery and positive Working sample are separate from inventory. A scoped send still requires fresh Core identity and pane membership. A list or layout change during admission can reject a scoped send without dispatch.
+The watcher owns list and layout. The chat screen labels an unverified list and keeps the last successful rows on transient failure. A subscription-only failure retries on the same Core session with bounded backoff. Reconnect starts a new watcher. Pi discovery and positive Working samples run periodically while inventory is current. A scoped send still requires fresh Core identity and pane membership. A list or layout change during admission can reject a scoped send without dispatch.
 
 The pinned SDK refreshes the two sources in one worker. A slow document read can delay an already queued inventory refresh until the read finishes or times out. The UI reports the latest emitted observation, not a guarantee that the worker has no pending reads. The smoke uses the Android app's session code on the JVM, not a phone, live Pi, or an SSH transport. App fixtures cover reply and draft isolation across replacement.
 
@@ -76,7 +76,7 @@ The isolated Core smoke passed against the checksum-verified v0.1.23 archive. It
 
 - Collect `monitorInventory` once per connection owner. Set the owner's active session to null on loss or to the replacement **before** submitting it. Publish the view through `InventoryObservation.forOwner(activeSession)` whenever the owner changes or an observation arrives. A snapshot tagged with a different session retains its rows but is not current, even while the old watcher waits for CLOSE. The owner must also retire pending Pi probes. The watcher does not own the session or the reconnect policy.
 - Keep last-good rows on a failed list and surface their stale or unknown freshness. Remove rows on successful omission or finish. Retain a failed document's last good value and re-resolve it against the latest live inventory. Treat successful null as absence, not an RPC failure. `current` means both reads succeeded on a watching feed. It does not promise atomic membership.
-- Keep a separate status sample and Pi discovery path. The watcher does not invalidate on status or foreground changes. Kelpi currently clears the positive Working badge on a failed list but does not publish inventory freshness. Do not turn missing Working evidence into Idle or Done.
+- Keep a separate status sample and Pi discovery path. The watcher does not invalidate on status or foreground changes. Kelpi clears the positive Working badge on a failed list and publishes inventory freshness. Do not turn missing Working evidence into Idle or Done.
 - Preserve the existing Pi identity, run recovery, and draft keys. Runs use terminal, process PID and start ticks, and Pi session identity. Drafts use saved host and Pi session. A reused terminal address is not the same agent. Keep branch checks and do not replay prompts on reconnect.
 - Keep scoped send admission independent of monitor output. Re-read live identity and supported document pane membership before sending. Do not authorize from labels or cached reads. Keep the draft when the gate rejects the send.
 

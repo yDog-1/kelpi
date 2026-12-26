@@ -2,7 +2,6 @@ package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.protocol.BinaryFrame
 import jp.ydog.herdr.kt.protocol.BinaryFrameCodec
-import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CompletableDeferred
@@ -12,7 +11,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
@@ -25,7 +23,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.IOException
 
@@ -134,15 +131,10 @@ class CoreConnectionTest {
                             releaseRetry.await()
                         }
                     })
-                val inventorySource: (HerdrSession) -> Flow<CoreInventory>? = ::observeCoreInventory
                 val connection =
                     CoreConnection(
                         openCore = { transport },
-                        inventorySource = { core ->
-                            inventorySource(core).also {
-                                assumeTrue("Subscription retry requires the pinned -PkelpiWatchSdkRepo lane", it != null)
-                            }
-                        },
+                        inventorySource = ::observeCoreInventory,
                         openSocket = { throw IOException("no Pi socket") },
                     )
                 connection.withCore { core ->

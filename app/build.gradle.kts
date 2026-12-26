@@ -28,12 +28,10 @@ android {
         compose = true
     }
 
-    if (!watchSdk) {
-        sourceSets
-            .getByName("main")
-            .kotlin.directories
-            .add("src/coreInventoryPublished/kotlin")
-    }
+    sourceSets
+        .getByName("main")
+        .kotlin.directories
+        .add("src/coreInventoryWatch/kotlin")
     sourceSets.getByName("testDebug") {
         kotlin.directories.add("src/fixture/kotlin/jp/ydog/kelpi/session")
     }
@@ -64,7 +62,7 @@ val herdrKtVersion =
         val properties = Properties().apply { pin.inputStream().use(::load) }
         checkNotNull(properties.getProperty("SDK_ANDROID_VERSION")) { "Missing SDK_ANDROID_VERSION in $pin" }
     } else {
-        "0.3.0"
+        "0.4.0"
     }
 val savedSshCryptoVersion = "1.87"
 // JAR SHA-256 values from https://repo.maven.apache.org/maven2/org/bouncycastle/.
@@ -184,7 +182,6 @@ if (fixture || jvmOnly) {
     }
     android.sourceSets.getByName(type) {
         kotlin.directories.add("src/connectedFallback/kotlin")
-        if (watchSdk) kotlin.directories.add("src/coreInventoryWatch/kotlin")
     }
     if (watchSdk) {
         dependencies.add("${type}Implementation", "$herdrKtGroup:herdr-kt-android:$herdrKtVersion")
