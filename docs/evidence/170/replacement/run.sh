@@ -15,10 +15,11 @@ else
   expected=$2
   revision=$3
 fi
-store=/nix/store
-sdk=$store/3x7d9bx21ir9pm8hq7m4w0x1fiz4k4sv-androidsdk/libexec/android-sdk
-emulator=$store/7dmnnlj1wsc78fwmirdr7vzr2l4hrxwy-android-sdk-emulator-37.3.9/libexec/android-sdk/emulator/emulator
-image=$sdk/system-images/android-36/default/x86_64
+source "$repo/docs/evidence/android-replay/inputs.sh"
+load_replay_inputs
+sdk=$W01_SDK
+emulator=$W01_EMULATOR
+image=$W01_IMAGE
 scratch=$(mktemp -d /tmp/kelpi192-run.XXXXXXXX)
 printf 'Owned runtime directory: %s\n' "$scratch"
 cleanup() {
@@ -36,6 +37,7 @@ trap 'exit 124' TERM INT
 cd "$scratch"
 export TMPDIR="$scratch"
 cp "$src"/{guest.nix,inner.sh,setup_ui.py,drive.py} .
+cp "$repo/docs/evidence/android-replay/lease.sh" .
 cp "$repo/docs/evidence/w01/stale-send/vm-quit.py" .
 cp "$repo/host/pi/kelpi-bridge.ts" bridge.ts
 cp -r "$src/fixture" .
@@ -49,13 +51,13 @@ if [[ $mode == product ]]; then
 fi
 ssh-keygen -q -t ed25519 -N '' -C w01-disposable-provision -f client
 timeout -k 10 240 nix build --offline --timeout 120 --builders '' --option substitute false -f guest.nix \
-  --arg nixpkgs "$store/k4kd569zprh4iiyhjdj9dr75q4c76nia-agx186f1zsr1bwdq57bf1mcz1x4nr7x7-source" \
-  --argstr core "$store/2k6wivdphwnlliai1df0csgx96syiljw-herdr-core-0.1.23" \
-  --argstr herdr "$store/2mjqsa7ksv1y9gl8xx4x3qqn1wyn19yn-herdr-desktop-0.1.21" \
-  --argstr pi "$store/h27rjbijzailqyynvnrjq0jq9zpan72z-pi-1.10.0" \
-  --argstr python "$store/9qkpw9669q6w9nl6bmh2k35nq76i52nf-python3-3.13.18" \
-  --argstr xvfb "$store/l6m31fblckwsq4nbqpcwq23zhw8alga2-xvfb-21.1.25" \
-  --argstr mesa "$store/x1yrdhwasbwp1m6f02m4s6hy3nj4znkl-mesa-26.3.2" \
+  --arg nixpkgs "$W01_NIXPKGS" \
+  --argstr core "$W01_CORE" \
+  --argstr herdr "$W01_HERDR" \
+  --argstr pi "$W01_PI" \
+  --argstr python "$W01_PYTHON" \
+  --argstr xvfb "$W01_XVFB" \
+  --argstr mesa "$W01_MESA" \
   --argstr fixture "$PWD/fixture" --argstr bridge "$PWD/bridge.ts" \
   --argstr clientKey "$PWD/client.pub" -o vm
 for ns in user net pid mnt; do

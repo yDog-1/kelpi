@@ -4,6 +4,8 @@ This replay uses an ordinary renderer-enabled debug APK, not the synthetic Inbox
 
 ## Run the replay
 
+Use the [shared ordinary APK entry point](../../android-replay/README.md) with the `inbox` scenario. The direct command below also supports the lease-only check.
+
 Review the [Android SDK terms](https://developer.android.com/studio/terms) and use an isolated Linux machine with user, network, PID, and mount namespaces, KVM, Nix, and the tools in the [development shell](../../../../AGENTS.md#set-up-and-run). Follow the [test isolation guide](../../test-isolation.md). The runner creates a private ADB server, a fresh API 36 emulator, and a disposable NixOS guest on loopback without external routes. It uses synthetic sessions and credentials. Do not use a production host or user data.
 
 The runner pins local Nix store paths in `run.sh`. Realize those paths and their build dependencies before running. They match the [W01 replay inputs](../../w01/stale-send/README.md#replay), including the API 36 image and emulator. The offline guest build does not put the host Nix daemon in the private network namespace. The command needs an ordinary debug APK, its expected SHA-256, and its full source commit. A digest identifies the APK bytes, not their provenance. For a new build, prepare the [production renderer](../../s04-view/README.md#prepare-the-production-renderer), build `:app:assembleDebug`, and record the actual commit and digest.

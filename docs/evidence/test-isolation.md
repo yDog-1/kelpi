@@ -9,6 +9,8 @@ Use this guide when a Kelpi check needs Android, an SSH host, or another service
 5. **Run the smallest useful check.** Use the normal app entry point. Keep independent backup controls where needed to tell exclusion from a broken restore. Do not automate a prototype's screen sequence or treat a setup diagnostic as an app test. Reuse applicable evidence rather than repeating a passed check.
 6. **Record the outcome and tear down.** Record the tested artifact, configuration, product observation, and cleanup result without exposing keys or raw captures. If startup blocks the check, record the product result as not run. Verify that the resources owned by the test are gone and report any unverified cleanup separately. Do not reuse a failed lease.
 
+Use the [ordinary APK replay](android-replay/README.md) for the W01 stale-send and Inbox replacement scenarios. It records APK provenance and cleanup separately from the product result.
+
 ## Use standard Android device tooling
 
 - For a one-off manual Android check, give [Appium UiAutomator2](https://appium.github.io/appium-uiautomator2-driver/latest/reference/capabilities/#emulator-avd) the name of a dedicated Android Virtual Device (AVD). Let Appium start the AVD and wait for it to be ready, or attach to the identified emulator. Use [Appium Inspector](https://github.com/appium/appium-inspector) to inspect and operate the app without writing an end-to-end test. Do not rely on automatic device selection. Verify that you stop the device you started when the session ends. Follow the [focused K02 storage check](k02/backup/README.md#focused-r01k02-ordinary-apk-storage-verification) for its device, connection, and external-input controls.

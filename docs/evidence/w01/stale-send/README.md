@@ -36,7 +36,7 @@ For a different APK, record its source revision and digest, and pass that digest
 
 The historical replay above holds a `terminal.list` response. For #188, use the `subscription` scenario instead. Before parking, the fixture records the `herdr-app` document version while the terminal is still a member. It holds only a document event whose integer version exactly matches a subsequently observed document without that member and is strictly newer than the recorded version. The gate log records both versions. Older queued events pass through rather than satisfying the hold. Send-time RPC replies remain unchanged. A missed event, loss of the staged selection, or failure to observe the held event is not a pass.
 
-For the supplied CI artifact, verify the digest and run the same prerequisites and environment exports above:
+Use the [shared ordinary APK entry point](../../android-replay/README.md) with the `w01` scenario. To run the published subscription scenario directly with the supplied historical CI artifact, verify the digest and use the prerequisites and environment exports above:
 
 ```sh
 sha256sum /path/to/ci/app-debug.apk
