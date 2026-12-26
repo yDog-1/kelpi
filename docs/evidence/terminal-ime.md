@@ -15,8 +15,8 @@ Send input only from the Kelpi instance under test. Use `wc -c` on both `input.b
 
 1. Open `ime-a` in Kelpi and tap **Keyboard**. Compose `にほんご`, cycle through candidates, and cancel. Verify that neither PTY received bytes.
 2. Repeat and select `日本語`. Verify that `ime-a` received exactly `e6 97 a5 e6 9c ac e8 aa 9e` and `ime-b` received nothing. No CR or LF should follow the text. Press Enter separately and check for the terminal's normal Enter bytes.
-3. Check Backspace, Ctrl+C, and Esc with no preedit. Check that Backspace during preedit changes only the local text.
-4. Start another composition and dismiss the keyboard or move focus away. Verify that neither PTY received bytes. Repeat while switching to `ime-b`, then while interrupting the SSH connection. Reconnect and verify that Kelpi does not replay the unfinished text.
+3. Check Backspace, Ctrl+C, and Esc with no preedit. Check that Backspace during preedit changes only the local text. Check that Ctrl+Enter and Alt+Enter do not send the candidate.
+4. Start another composition. Hide the keyboard with Android Back and check both PTYs for zero bytes. Repeat with Kelpi's **Keyboard** toggle, loss of window focus, a switch to `ime-b`, and an interruption of the SSH connection. Reopen the keyboard or reconnect after each action and check that Kelpi did not send or replay the unfinished text.
 
 Record the exact APK commit and SHA-256, Android build, IME name and version, host setup, and byte deltas. Record setup failures as not run. Stop the recorders with `hc kill ime-a` and `hc kill ime-b`, then delete the captures.
 

@@ -5,8 +5,11 @@ import android.os.Looper
 import android.text.TextPaint
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -17,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -93,6 +97,7 @@ internal fun TerminalPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AttachedTerminal(
     pane: PaneAttachment,
@@ -123,6 +128,19 @@ private fun AttachedTerminal(
     }
     val ended = pane.ended
     if (ended == null) {
+        var imeView by remember { mutableStateOf<TerminalImeInputView?>(null) }
+        val keyboardRequested = rememberUpdatedState(showKeyboard)
+        val keyboardVisible = rememberUpdatedState(WindowInsets.isImeVisible)
+        LaunchedEffect(imeView) {
+            val view = imeView ?: return@LaunchedEffect
+            var wasRequested = keyboardRequested.value
+            var wasVisible = keyboardVisible.value
+            snapshotFlow { keyboardRequested.value to keyboardVisible.value }.collect { (requested, visible) ->
+                if ((wasRequested && !requested) || (wasVisible && !visible)) view.discardComposition()
+                wasRequested = requested
+                wasVisible = visible
+            }
+        }
         Terminal(
             terminalEmulator = pane.emulator,
             modifier = Modifier.fillMaxSize(),
@@ -130,7 +148,9 @@ private fun AttachedTerminal(
             keyboardEnabled = pane.ready,
             showSoftKeyboard = showKeyboard,
             forcedSize = pane.renderGrid.rendererSize,
-            imeViewFactory = { context, dispatchKey -> TerminalImeInputView(context, pane.ime, dispatchKey) },
+            imeViewFactory = { context, dispatchKey ->
+                TerminalImeInputView(context, pane.ime, dispatchKey).also { imeView = it }
+            },
         )
         if (pane.preedit.isNotEmpty()) {
             Box(Modifier.fillMaxSize()) {

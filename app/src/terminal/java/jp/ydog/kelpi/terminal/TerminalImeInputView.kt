@@ -39,10 +39,23 @@ internal class TerminalImeInputView(
             KeyEvent.ACTION_DOWN -> {
                 if (event.repeatCount != 0 && key in localKeys) return true
                 localKeys.remove(key)
-                if (connection?.handlePreeditKey(key) == true) {
-                    localKeys += key
-                    return true
+                val current = connection
+                if (event.hasNoModifiers()) {
+                    if (current?.handlePreeditKey(key) == true) {
+                        localKeys += key
+                        return true
+                    }
+                } else if (!KeyEvent.isModifierKey(key) && current?.hasPreedit() == true) {
+                    if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed ||
+                        key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER
+                    ) {
+                        discardComposition()
+                    }
                 }
+            }
+
+            else -> {
+                return false
             }
         }
         return sendKey(event)
@@ -67,9 +80,20 @@ internal class TerminalImeInputView(
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (!hasWindowFocus) resetInput()
+        super.onWindowFocusChanged(hasWindowFocus)
+    }
+
     override fun onDetachedFromWindow() {
         resetInput()
         super.onDetachedFromWindow()
+    }
+
+    fun discardComposition() {
+        if (connection == null) return
+        resetInput()
+        if (hasFocus() && hasWindowFocus()) inputManager?.restartInput(this)
     }
 
     private fun resetInput() {
@@ -145,7 +169,11 @@ internal class TerminalImeInputView(
             newCursorPosition: Int,
         ): Boolean {
             if (!valid()) return false
-            if (!session.commit(text?.toString().orEmpty())) return false
+            val committed = text?.toString().orEmpty()
+            if (committed == "\n" && !hasPreedit()) {
+                return sendKey(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            }
+            if (!session.commit(committed)) return false
             clearBuffer()
             return true
         }
@@ -167,7 +195,12 @@ internal class TerminalImeInputView(
         override fun deleteSurroundingText(
             beforeLength: Int,
             afterLength: Int,
-        ): Boolean = deleteSurrounding(beforeLength, afterLength, codePoints = false)
+        ): Boolean =
+            if (beforeLength == 0 && afterLength == 0) {
+                deleteSurrounding(1, 0, codePoints = false)
+            } else {
+                deleteSurrounding(beforeLength, afterLength, codePoints = false)
+            }
 
         override fun deleteSurroundingTextInCodePoints(
             beforeLength: Int,
@@ -210,6 +243,11 @@ internal class TerminalImeInputView(
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean = valid() && dispatchKeyEvent(event)
+
+        fun hasPreedit(): Boolean {
+            val start = getComposingSpanStart(buffer)
+            return start >= 0 && getComposingSpanEnd(buffer) > start
+        }
 
         fun handlePreeditKey(key: Int): Boolean {
             val start = getComposingSpanStart(buffer)
