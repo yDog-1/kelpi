@@ -1,4 +1,4 @@
-name: PR 155 Japanese IME emulator preflight
+name: PR 155 offline Japanese IME probe
 
 on:
   pull_request:
@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   preflight:
@@ -16,7 +17,13 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Boot official Android 16 image and identify installed IME
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: '17891300049'
+          run-id: '51893169914'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/kelpi-155
+      - name: Verify the exact Kelpi APK and enable offline Japanese IME
         shell: bash
         run: |
           set -euo pipefail
@@ -27,7 +34,7 @@ jobs:
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          "$sdkmanager" --install 'platform-tools' 'emulator' "$image"
+          "$sdkmanager" --install 'platform-tools' 'emulator' 'build-tools;36.0.0' "$image"
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -56,141 +63,42 @@ jobs:
           done
           [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
           adb shell settings put secure show_ime_with_hard_keyboard 1
-          {
-            echo 'Preflight only: no candidate entry or PTY assertions'
-            adb shell getprop ro.build.fingerprint
-            adb shell ime list -a -s
-            adb shell dumpsys package com.google.android.inputmethod.latin | grep -E 'versionName=|versionCode=' || true
-          } | tee "$report"
-          grep -Fq 'com.google.android.inputmethod.latin/' "$report"
-
-          # Use Android's public settings screen; do not edit Gboard-private data.
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          component='com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME'
+
+          apk=$(find "$RUNNER_TEMP/kelpi-155" -type f -name app-debug.apk -print -quit)
+          test -n "$apk"
+          printf '%s  %s\n' 'fd51f8447c951ace5acc085b2c974e2b266c5f2750b32d2964d71d138644c77d' "$apk" | sha256sum -c -
+          ime_pkg=com.kazumaproject.markdownhelperkeyboard.lite.fdroid
+          ime_apk="$RUNNER_TEMP/sumire-978.apk"
+          curl --fail --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            "https://f-droid.org/repo/${ime_pkg}_978.apk" -o "$ime_apk"
+          printf '%s  %s\n' 'c10a2662051c057abcbc0124947c070ba2165dad7c6624a7849eb54a41fe8661' "$ime_apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$ime_apk" >> "$report"
+          adb install "$apk"
+          adb install "$ime_apk"
+          component=$(adb shell ime list -a -s | tr -d '\r' | grep "^$ime_pkg/" | head -n 1)
+          test -n "$component"
           adb shell ime enable "$component"
           adb shell ime set "$component"
-          adb shell am start -W -a android.settings.INPUT_METHOD_SUBTYPE_SETTINGS --es input_method "$component"
-          sleep 3
-
-          dump_ui() {
-            adb shell uiautomator dump /sdcard/kelpi-ime-window.xml >/dev/null
-            adb pull /sdcard/kelpi-ime-window.xml "$RUNNER_TEMP/ime-window.xml" >/dev/null
-          }
-          tap_label() {
-            local point
-            point=$(python3 - "$RUNNER_TEMP/ime-window.xml" "$1" <<'PY'
-          import re, sys, xml.etree.ElementTree as ET
-          target = sys.argv[2]
-          for node in ET.parse(sys.argv[1]).iter("node"):
-              if target not in (node.get("text"), node.get("content-desc")):
-                  continue
-              nums = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
-              if len(nums) == 4 and nums[2] > nums[0] and nums[3] > nums[1]:
-                  print((nums[0]+nums[2])//2, (nums[1]+nums[3])//2)
-                  break
-          else:
-              raise SystemExit(1)
-          PY
-            ) || return 1
-            read -r x y <<< "$point"
-            adb shell input tap "$x" "$y"
-            sleep 2
-          }
-
-          dump_ui
-          cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-start.xml"
-          # The previous capture showed Android's toolbar label is non-clickable.
-          # Use the selected IME's declared settings activity, if exported.
-          gboard='com.google.android.inputmethod.latin'
-          adb shell dumpsys input_method > "$RUNNER_TEMP/ime-methods.txt"
-          setting=$(python3 - "$RUNNER_TEMP/ime-methods.txt" "$gboard" <<'PY'
-          import re, sys
-          text = open(sys.argv[1], encoding="utf-8").read()
-          package = sys.argv[2]
-          for block in re.split(r'(?=InputMethodInfo\{)', text):
-              if package + "/" not in block[:300]:
-                  continue
-              m = re.search(r'(?:mSettingsActivityName|mSettingsActivity|settingsActivityName|settingsActivity)\s*=\s*([.\w$]+)', block)
-              if m and m.group(1) != "null":
-                  print(package + "/" + m.group(1))
-                  break
-          PY
-          )
-          if [[ -n "$setting" ]]; then
-            adb shell am start -W -n "$setting"
-          else
-            adb shell am start -W -a android.intent.action.APPLICATION_PREFERENCES -p "$gboard"
-          fi
-          sleep 3
-          dump_ui
-          cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-gboard-settings.xml"
-          grep -Fq "package=\"$gboard\"" "$RUNNER_TEMP/ime-window.xml"
-          if tap_label Languages; then dump_ui; fi
-          if ! grep -Eq 'text="(Japanese|日本語)"' "$RUNNER_TEMP/ime-window.xml"; then
-            tap_label 'Add keyboard'
-            dump_ui
-            cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-languages.xml"
-            if ! tap_label Japanese && ! tap_label 日本語; then
-              if tap_label Search || tap_label 'Search languages'; then
-                # Only a settings search; the product candidate test must tap Gboard keys.
-                adb shell input text Japanese
-                sleep 2
-                dump_ui
-                cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-search.xml"
-              fi
-              tap_label Japanese || tap_label 日本語
-            fi
-            dump_ui
-            cp "$RUNNER_TEMP/ime-window.xml" "$RUNNER_TEMP/ime-settings-layout.xml"
-            tap_label Done
-          fi
-          dump_ui
-          grep -Eq 'text="(Japanese|日本語)"' "$RUNNER_TEMP/ime-window.xml"
-          echo 'Japanese keyboard appeared in configured languages; no typing or PTY assertions yet.' >> "$report"
+          [[ "$(adb shell settings get secure default_input_method | tr -d '\r')" == "$component" ]]
+          # This is a disposable emulator. The tested IME is offline.
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell am start -W -n jp.ydog.kelpi/.MainActivity
+          {
+            adb shell getprop ro.build.fingerprint
+            adb shell dumpsys package "$ime_pkg" | grep -E 'versionName=|versionCode='
+            adb shell settings get secure default_input_method
+            echo 'APK and offline IME are installed and selected. No candidate or PTY assertions in this setup probe.'
+          } >> "$report"
+          cat "$report"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: ime-emulator-preflight
+          name: ime-offline-probe
           path: |
             ${{ runner.temp }}/ime-preflight.txt
             ${{ runner.temp }}/ime-emulator.log
-            ${{ runner.temp }}/ime-*.xml
-            ${{ runner.temp }}/ime-methods.txt
           retention-days: 5
           if-no-files-found: warn
-
-  exact-debug-apk:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/155-japanese-ime-emulator'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: 91927c2d0a0db4f4aa8d29974e88554d0400c8e3
-          persist-credentials: false
-      - uses: actions/setup-java@v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Produce and identify ordinary debug APK from exact reviewed source
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 91927c2d0a0db4f4aa8d29974e88554d0400c8e3
-          bash scripts/prepare-ci-renderer.sh
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          python3 -B docs/evidence/r01/check-apk.py --aapt2 "$ANDROID_HOME/build-tools/36.0.0/aapt2" --product-renderer .terminal-renderer-release "$apk"
-          {
-            git show -s --format='commit=%H tree=%T' HEAD
-            sha256sum "$apk"
-          } | tee "$RUNNER_TEMP/ime-apk-provenance.txt"
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: kelpi-155-exact-head-ordinary-debug
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            ${{ runner.temp }}/ime-apk-provenance.txt
-          retention-days: 5
-          if-no-files-found: error
