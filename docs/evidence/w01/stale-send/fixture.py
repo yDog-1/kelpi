@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import signal
 import select
 import subprocess
@@ -167,6 +168,136 @@ def completed(prompt):
           'pid', entry['pid'], 'startTicks', entry['startTicks'])
 
 
+def tap_request_method(msg, entry):
+    method, params = msg.get('method'), msg.get('params')
+    if ((method == 'terminal.get' and params == {'terminal': entry['terminal']}) or
+            (method == 'doc.get' and params == {'name': 'herdr-app'})):
+        return method
+    return None
+
+
+def tap_result_valid(method, msg, entry):
+    try:
+        result = msg['result']
+        if method == 'terminal.get':
+            return (result['address'] == entry['terminal'] and result['state'] == 'live'
+                    and result['pid'] == entry['pid'] and ticks(entry['pid']) == entry['startTicks'])
+        if method == 'doc.get':
+            return (type(result['version']) is int and result['version'] >= 0
+                    and entry['terminal'] not in members(entry['space'], result))
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        pass
+    return False
+
+
+class SubscriptionGate:
+    def __init__(self, root, send, encode, trace, is_parked):
+        self.root, self.send, self.encode = root, send, encode
+        self.trace, self.is_parked = trace, is_parked
+        self.channels = set()
+        self.partial = {}
+        self.held_channel = None
+        self.queue = []
+        self.held_partial = b''
+        import threading
+        self.lock = threading.Lock()
+
+    def subscribed(self, msg):
+        result = msg.get('result')
+        if isinstance(result, dict) and type(result.get('channel')) is int and result['channel'] > 0:
+            self.channels.add(result['channel'])
+
+    def observe_held(self, body):
+        lines = (self.held_partial + body).split(b'\n')
+        self.held_partial = lines.pop()
+        for line in lines:
+            self.check_missed(line)
+
+    def check_missed(self, line):
+        try:
+            message = json.loads(line)
+            if message.get('method') == 'missed' and ((self.root / 'arm').exists() or self.held_channel is not None):
+                print('invalid missed', line.decode('utf-8', 'replace'), file=self.trace)
+                (self.root / 'invalid').touch()
+        except (ValueError, AttributeError, TypeError):
+            pass
+
+    def record(self, record):
+        channel, kind, body = record
+        with self.lock:
+            if channel == self.held_channel:
+                self.queue.append(record)
+                if kind == 0:
+                    self.observe_held(body)
+                if kind == 2:
+                    print('invalid subscription-close', channel, file=self.trace)
+                    (self.root / 'invalid').touch()
+                return
+            if channel not in self.channels or kind != 0:
+                if kind == 2 and channel in self.channels:
+                    if self.partial.get(channel):
+                        self.send(self.encode(channel, 0, self.partial[channel]))
+                    self.partial.pop(channel, None)
+                    self.channels.discard(channel)
+                    if (self.root / 'arm').exists():
+                        print('invalid subscription-close', channel, file=self.trace)
+                        (self.root / 'invalid').touch()
+                self.send(self.encode(*record))
+                return
+            data = self.partial.pop(channel, b'') + body
+            lines = data.split(b'\n')
+            self.partial[channel] = lines.pop()
+            for index, line in enumerate(lines):
+                self.check_missed(line)
+                try:
+                    event = json.loads(line)
+                    params = event.get('params', {})
+                    data = params.get('data', {})
+                    version = data.get('version')
+                    match = (event.get('method') == 'event' and params.get('type') == 'doc'
+                             and params.get('machine') is None
+                             and data.get('name') == 'herdr-app' and type(version) is int)
+                except (ValueError, AttributeError, TypeError):
+                    match = False
+                versions = self.is_parked() if match and (self.root / 'arm').exists() and not (self.root / 'invalid').exists() else None
+                if versions is not None and version == versions[1] and versions[1] > versions[0]:
+                    self.held_channel = channel
+                    rest = b'\n'.join(lines[index:]) + b'\n' + self.partial.pop(channel)
+                    self.queue.append((channel, kind, rest))
+                    self.observe_held(rest)
+                    print('held', channel, 'event', line.decode('utf-8', 'replace'),
+                          'pre-park-version', versions[0], 'observed-version', versions[1], file=self.trace)
+                    (self.root / 'arm').rename(self.root / 'held')
+                    return
+                self.send(self.encode(channel, kind, line + b'\n'))
+
+    def release(self):
+        with self.lock:
+            if self.held_channel is None or (self.root / 'invalid').exists():
+                return False
+            trailing = len(self.held_partial)
+            records = list(self.queue)
+            for i in range(len(records) - 1, -1, -1):
+                channel, kind, body = records[i]
+                if not trailing:
+                    break
+                if kind != 0:
+                    continue
+                count = min(trailing, len(body))
+                records[i] = (channel, kind, body[:len(body) - count])
+                trailing -= count
+            self.partial[self.held_channel] = self.held_partial
+            for channel, kind, body in records:
+                if kind != 0 or body:
+                    self.send(self.encode(channel, kind, body))
+            self.queue.clear()
+            self.held_channel = None
+            self.held_partial = b''
+            print('released', file=self.trace)
+            (self.root / 'released').touch()
+            return True
+
+
 def android():
     import shlex
     import threading
@@ -177,13 +308,38 @@ def android():
         os.execlp('bash', 'bash', '-c', command)
     core = subprocess.Popen(['hc', 'connect'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     pending = {}
+    tap_requests = {}
     lock = threading.Lock()
     trace = (ROOT / 'gate.log').open('a', buffering=1)
+    subscription_mode = (ROOT / 'subscription-mode').exists()
 
     def deliver(data):
         with lock:
             sys.stdout.buffer.write(data)
             sys.stdout.buffer.flush()
+
+    def is_parked():
+        try:
+            entry, = json.loads(STATE.read_text())
+            baseline = json.loads((ROOT / 'pre-park-version').read_text())
+            document = rpc('doc.get', {'name': 'herdr-app'})
+            version = document['version']
+            if (type(baseline) is int and type(version) is int and
+                    entry['terminal'] not in members(entry['space'], document)):
+                return baseline, version
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+            pass
+        return None
+
+    gate = SubscriptionGate(ROOT, deliver, frame, trace, is_parked)
+
+    def release_subscription():
+        while not (ROOT / 'release').exists():
+            time.sleep(.1)
+        gate.release()
+
+    if subscription_mode:
+        threading.Thread(target=release_subscription, daemon=True).start()
 
     def delayed(data):
         for _ in range(600):
@@ -204,6 +360,12 @@ def android():
                     msg = json.loads(body)
                     if 'id' in msg:
                         pending[msg['id']] = msg['method']
+                        if subscription_mode and (ROOT / 'tap-arm').exists():
+                            entry, = json.loads(STATE.read_text())
+                            method = tap_request_method(msg, entry)
+                            if method:
+                                tap_requests[msg['id']] = method
+                                print('tap-request', msg['id'], method, file=trace)
                 core.stdin.write(frame(*record))
                 core.stdin.flush()
         finally:
@@ -216,7 +378,26 @@ def android():
         if channel == kind == 0:
             msg = json.loads(body)
             method = pending.pop(msg.get('id'), None)
-            if method == 'terminal.list' and (ROOT / 'arm').exists() and 'result' in msg:
+            tap_method = tap_requests.pop(msg.get('id'), None)
+            if tap_method:
+                entry, = json.loads(STATE.read_text())
+                valid = tap_result_valid(tap_method, msg, entry)
+                print('tap-ok' if valid else 'tap-invalid', msg['id'], tap_method, file=trace)
+                if valid and tap_method == 'terminal.get':
+                    address, pid, start = entry['terminal'], entry['pid'], entry['startTicks']
+                    if not (re.fullmatch(r't\d+[a-z]*', address) and type(pid) is int and pid > 0
+                            and isinstance(start, str) and start.isascii() and start.isdigit()):
+                        raise RuntimeError('Invalid identity for tap trace')
+                    print('tap-identity', address, pid, start, file=trace)
+                if valid and tap_method == 'doc.get':
+                    print('tap-doc-version', msg['result']['version'], file=trace)
+                if tap_method == 'doc.get':
+                    print('parked' if valid else 'invalid', msg['id'], tap_method, file=trace)
+                deliver(frame(*record))
+                continue
+            if subscription_mode and method == 'events.subscribe':
+                gate.subscribed(msg)
+            if not subscription_mode and method == 'terminal.list' and (ROOT / 'arm').exists() and 'result' in msg:
                 print('held', msg['id'], method, file=trace)
                 (ROOT / 'arm').rename(ROOT / 'held')
                 threading.Thread(target=delayed, args=(frame(*record),), daemon=True).start()
@@ -232,7 +413,10 @@ def android():
                     print('parked' if absent else 'invalid', msg['id'], method, file=trace)
                     continue
                 print('ok' if 'result' in msg else 'error', msg['id'], method, file=trace)
-        deliver(frame(*record))
+        if subscription_mode:
+            gate.record(record)
+        else:
+            deliver(frame(*record))
 
 
 def park(address, pid):
@@ -243,12 +427,27 @@ def park(address, pid):
     def same():
         info = terminal(address)
         return info['state'] == 'live' and info['pid'] == pid and ticks(pid) == entry['startTicks']
-    if address not in members(entry['space']) or not same():
+    document = rpc('doc.get', {'name': 'herdr-app'})
+    if address not in members(entry['space'], document) or not same():
         raise RuntimeError('terminal not a live member with the original PID')
+    if (ROOT / 'subscription-mode').exists():
+        version = document['version']
+        if type(version) is not int:
+            raise RuntimeError('invalid pre-park document version')
+        (ROOT / 'pre-park-version').write_text(json.dumps(version))
     (ROOT / 'arm').touch(exist_ok=False)
-    wait((ROOT / 'held').exists, 'Android background list reply')
-    print('Held genuine Android background terminal.list reply', flush=True)
-    run('herdr-app', 'do', 'terminal.park', '--terminal', address)
+    if (ROOT / 'subscription-mode').exists():
+        run('herdr-app', 'do', 'terminal.park', '--terminal', address)
+        def held():
+            if (ROOT / 'invalid').exists():
+                raise RuntimeError('subscription invalidated while armed')
+            return (ROOT / 'held').exists()
+        wait(held, 'Android membership notification')
+        print('Held genuine Android membership notification', flush=True)
+    else:
+        wait((ROOT / 'held').exists, 'Android background list reply')
+        print('Held genuine Android background terminal.list reply', flush=True)
+        run('herdr-app', 'do', 'terminal.park', '--terminal', address)
     def parked():
         absent = address not in members(entry['space'])
         return absent and same()

@@ -4,11 +4,11 @@ umask 077
 ulimit -c 0
 if [[ ${1:-} != inner ]]; then
   scenario=stale
-  if [[ $# == 2 && ( $2 == hidden || $2 == review ) ]]; then
+  if [[ $# == 2 && ( $2 == hidden || $2 == review || $2 == subscription ) ]]; then
     scenario=$2
     set -- "$1"
   fi
-  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [hidden|review]' >&2; exit 2; }
+  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [subscription|hidden|review]' >&2; exit 2; }
   : "${W01_NIXPKGS:?}" "${W01_CORE:?}" "${W01_HERDR:?}" "${W01_PI:?}" "${W01_PYTHON:?}" "${W01_XVFB:?}" "${W01_MESA:?}" "${ANDROID_HOME:?}" "${W01_EMULATOR:?}" "${W01_IMAGE:?}"
   [[ $W01_NIXPKGS == /nix/store/* && $W01_CORE == /nix/store/* && $W01_HERDR == /nix/store/* && $W01_PI == /nix/store/* && $W01_PYTHON == /nix/store/* && $W01_XVFB == /nix/store/* && $W01_MESA == /nix/store/* ]]
   [[ $("$W01_CORE/bin/hc" --version) == 'hc 0.1.23' ]]
@@ -35,7 +35,7 @@ if [[ ${1:-} != inner ]]; then
   trap remove_scratch EXIT
   cd "$scratch"
   cp "$src"/{replay.sh,guest.nix,ui.py,vm-quit.py} .
-  if [[ $scenario != stale ]]; then
+  if [[ $scenario == hidden || $scenario == review ]]; then
     cp "$src"/../../r01/reconnect/{scenario.sh,relay.py,review.py} .
   fi
   mkdir fixture
@@ -244,7 +244,7 @@ reverses=$("${device[@]}" reverse --list)
 [[ -z $reverses ]]
 handler=android
 port=22222
-if [[ $scenario != stale ]]; then
+if [[ $scenario == hidden || $scenario == review ]]; then
   handler=reconnect
   port=22223
   python3 relay.py & relaypid=$!
@@ -263,10 +263,13 @@ apk_size=$(stat -c %s app-debug.apk)
 "${device[@]}" shell am start -W -n jp.ydog.kelpi/.MainActivity
 python3 ui.py start
 fingerprint=$(ssh-keygen -lf kelpi.pub | cut -d' ' -f2)
+if [[ $scenario == subscription ]]; then
+  ssh_guest 'touch ~/.w01-stale-send/subscription-mode'
+fi
 printf 'command="stale-send %s" %s\n' "$handler" "$(<kelpi.pub)" | ssh_guest 'umask 077; mkdir -p ~/.ssh; cat > ~/.ssh/authorized_keys'
 python3 ui.py connect "$address" "$space"
 control=w01control$(date +%s%N)
-if [[ $scenario != stale ]]; then
+if [[ $scenario == hidden || $scenario == review ]]; then
   source ./scenario.sh
   exit "$result"
 fi
@@ -279,11 +282,23 @@ ssh_guest "stale-send verify '$control' 1"
 python3 ui.py stage "$stale"
 ssh_guest "stale-send park '$address' '$pi_pid'"
 result=0
-python3 ui.py tap && python3 ui.py reject || result=1
+if [[ $scenario == subscription ]]; then
+  python3 ui.py tap --arm-ssh "${sshopt[@]}" && python3 ui.py reject || result=1
+else
+  python3 ui.py tap && python3 ui.py reject || result=1
+fi
 sleep 3
 ssh_guest "stale-send verify '$stale' 0" || result=1
-ssh_guest 'cd ~/.w01-stale-send && cat gate.log && test ! -e released && grep -q "^parked .* doc.get$" gate.log && ! grep -Eq "^(invalid|error) " gate.log && grep -q "^ok .* terminal.list$" gate.log && grep -q "^ok .* terminal.get$" gate.log && touch release && timeout 5 bash -c "until test -f released; do sleep .1; done"'
-(( result == 0 )) || exit 1
+echo 'Quarantined gate trace (held event channel versus tap-request/tap-ok RPC IDs; trace does not establish where the app applied a layout):'
+ssh_guest 'cd ~/.w01-stale-send && cat gate.log' || result=1
+if [[ $scenario == subscription ]]; then
+  (( result == 0 )) || exit 1
+  ssh_guest 'cd ~/.w01-stale-send && test ! -e released && grep -q "^held .* event " gate.log && ! grep -Eq "^(invalid|error|missed|tap-invalid) " gate.log && awk '\''$1 == "tap-request" && $3 == "terminal.get" { requested[$2] = 1 } $1 == "tap-ok" && $3 == "terminal.get" && requested[$2] { terminal = $2 } $1 == "tap-request" && $3 == "doc.get" && terminal != "" && $2 != terminal { doc[$2] = 1 } $1 == "tap-ok" && $3 == "doc.get" && doc[$2] { found = 1 } END { exit !found }'\'' gate.log'
+  ssh_guest 'cd ~/.w01-stale-send && touch release && timeout 5 bash -c "until test -f released; do sleep .1; done"'
+else
+  ssh_guest 'cd ~/.w01-stale-send && test ! -e released && grep -q "^parked .* doc.get$" gate.log && ! grep -Eq "^(invalid|error) " gate.log && grep -q "^ok .* terminal.list$" gate.log && grep -q "^ok .* terminal.get$" gate.log && touch release && timeout 5 bash -c "until test -f released; do sleep .1; done"'
+  (( result == 0 )) || exit 1
+fi
 python3 ui.py prepare
 echo 'Final pre-direct sample after navigation'
 ssh_guest "stale-send verify '$stale' 0"

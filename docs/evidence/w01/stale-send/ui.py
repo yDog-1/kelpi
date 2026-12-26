@@ -52,8 +52,10 @@ def center(node):
     return [(x1 + x2) // 2, (y1 + y2) // 2]
 
 
-def tap(node):
+def tap(node, before_input=None):
     x, y = center(node)
+    if before_input:
+        before_input()
     shell(f'input tap {x} {y}')
     time.sleep(.3)
 
@@ -250,7 +252,11 @@ def main():
         state.update(text=args[0], status='staged')
         save(state)
         print('Staged draft with Send enabled')
-    elif command == 'tap' and not args:
+    elif command == 'tap':
+        if args and args[0] != '--arm-ssh':
+            raise RuntimeError('Unexpected tap arguments')
+        if args and len(args) == 1:
+            raise RuntimeError('Missing SSH arguments for trace arming')
         state = load()
         if state.get('status') != 'staged':
             raise RuntimeError('No staged attempt to tap')
@@ -263,20 +269,32 @@ def main():
         # Mark first so a failed/uncertain adb call cannot be retried accidentally.
         state['status'] = 'tapped'
         save(state)
-        tap(send)
+        def arm():
+            subprocess.run(['ssh', *args[1:], 'w01@127.0.0.1',
+                            'touch ~/.w01-stale-send/tap-arm'], check=True, timeout=120)
+
+        tap(send, before_input=arm if args else None)
         print('Tapped enabled Send on the stale selection')
     elif command == 'reject' and not args:
         state = load()
         if state.get('status') != 'tapped':
             raise RuntimeError('Send on the stale selection has not been tapped')
-        for attempt in range(4):
+        started = time.monotonic()
+        deadline = started + 22  # 10s discovery + 5s membership check, plus UI propagation.
+        while time.monotonic() < deadline:
             ns = nodes()
-            if attempt == 0:
-                print('First post-tap dump:', {s: bool(find(ns, 'text', s)) for s in
-                      ('Send failed.', REASON, 'Select a session', 'Sending…', 'Response finished')})
+            failed = bool(find(ns, 'text', 'Send failed.'))
+            membership = bool(find(ns, 'text', REASON))
+            retained = bool(find(ns, 'text', state['text']))
+            print(f'Post-tap +{time.monotonic() - started:.1f}s:', {
+                'space': bool(find(ns, 'content-desc', 'Space: ' + state['space'])),
+                'selected': bool(find(ns, 'text', state['address'] + ' (selected)')),
+                'sending': bool(find(ns, 'text', 'Sending…')),
+                'failed': failed, 'membership': membership, 'draft': retained,
+            }, flush=True)
             assert_context(ns, state, state['space'])
-            if find(ns, 'text', 'Send failed.') and find(ns, 'text', REASON):
-                if not find(ns, 'text', state['text']):
+            if failed and membership:
+                if not retained:
                     raise RuntimeError('Rejected draft is not retained')
                 state['status'] = 'rejected'
                 save(state)
@@ -327,7 +345,7 @@ def main():
         save(state)
         print('Explicit All terminals submit completed')
     else:
-        raise SystemExit('Usage: ui.py start | connect ADDRESS SPACE | positive TEXT | stage TEXT | tap | reject | prepare | direct')
+        raise SystemExit('Usage: ui.py start | connect ADDRESS SPACE | positive TEXT | stage TEXT | tap [--arm-ssh SSH_OPTIONS...] | reject | prepare | direct')
 
 
 if __name__ == '__main__':
