@@ -22,6 +22,10 @@ Record the exact APK commit and SHA-256, Android build, IME name and version, ho
 
 To identify the Android callback path, repeat the direct-input checks with non-suspending logpoints in `TerminalImeInputView`. Log callback names and order, not text or buffer contents. Include `commitText`, `finishComposingText`, the Enter branch in `handlePreeditKey`, and `retire`. Use the run without the debugger for the PTY result.
 
+## Check a zero-length deletion
+
+If a test IME can issue explicit `InputConnection` calls, send `deleteSurroundingText(0, 0)` once with visible preedit and once with no preedit. Check that the call reports success and changes neither the screen nor the PTY. Then press Backspace once with no preedit. Check for one normal terminal Backspace, not an extra byte from either zero-length request. Repeat with `deleteSurroundingTextInCodePoints(0, 0)` if the test IME supports it. Record this separately from the target Japanese IME check.
+
 ## Direct input limitation
 
 Kelpi sends a candidate when the IME calls `commitText` or when Enter confirms an active preedit in Kelpi's editor. That Enter sends the candidate without sending a terminal Enter. Android's [`finishComposingText`](https://developer.android.com/reference/android/view/inputmethod/InputConnection#finishComposingText()) does not carry a reason or text. Kelpi does not send on that callback alone because the same callback can end an unfinished composition. An IME that uses only this callback to confirm a candidate is not supported for direct input. Use **Paste text** with that IME.

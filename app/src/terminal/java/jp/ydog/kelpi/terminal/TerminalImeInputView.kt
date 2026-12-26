@@ -195,12 +195,7 @@ internal class TerminalImeInputView(
         override fun deleteSurroundingText(
             beforeLength: Int,
             afterLength: Int,
-        ): Boolean =
-            if (beforeLength == 0 && afterLength == 0) {
-                deleteSurrounding(1, 0, codePoints = false)
-            } else {
-                deleteSurrounding(beforeLength, afterLength, codePoints = false)
-            }
+        ): Boolean = deleteSurrounding(beforeLength, afterLength, codePoints = false)
 
         override fun deleteSurroundingTextInCodePoints(
             beforeLength: Int,
@@ -213,6 +208,7 @@ internal class TerminalImeInputView(
             codePoints: Boolean,
         ): Boolean {
             if (!valid() || before < 0 || after < 0) return false
+            if (before == 0 && after == 0) return true
             val start = getComposingSpanStart(buffer)
             val end = getComposingSpanEnd(buffer)
             if (start >= 0 && end > start) {
