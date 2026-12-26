@@ -17,9 +17,13 @@ The common runner was checked on an x86-64 Linux host with KVM on 2026-12-26. Bo
 
 ## W01 on the #197 APK
 
+**Pass in the follow-up run with W01 alone.** The common command used the same #197 APK bytes as the earlier runs. No Inbox replay ran alongside it. After the stale Send tap, the trace recorded unchanged `terminal.get` replies for the same live Pi and an unchanged `doc.get` reply at version 3 without that terminal. Kelpi showed the exact membership refusal and kept the draft. The stale tap produced zero deliveries to Pi and the model. After the event was released, an explicit **All terminals** send delivered the marked draft once, with no later replay. Both cleanup checks passed and the command exited zero.
+
+### Earlier runs alongside Inbox
+
 **Did not pass.** The driver staged the draft, parked Pi, held the newer membership event, and tapped the stale Send. The draft returned and **Send failed.** appeared, but the exact membership refusal was not observed. The tap trace did not show the required `doc.get`. The replay did not run the explicit-send positive control. Both namespace and scratch cleanup passed.
 
-The original W01 runner at `c817aa1` also did not show the exact refusal on this APK. In both attempts, W01 ran alongside Inbox in separate leases. The successful #195 W01 run did not overlap another replay. These runs do not identify the cause of the missed refusal. Neither the generic failure nor the retained draft counts as a pass.
+The original W01 runner at `c817aa1` also did not show the exact refusal on this APK. In both attempts, W01 ran alongside Inbox in separate leases. The successful #195 W01 run and the #197 follow-up did not overlap another replay. The APK source trees differ only under `docs`. The solo pass establishes that the #197 bytes can pass without a concurrent replay. It does not establish that concurrency caused the earlier failures. Neither the generic failure nor the retained draft counts as a pass.
 
 ## Controls
 
