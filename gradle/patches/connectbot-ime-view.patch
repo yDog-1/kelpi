@@ -1,0 +1,192 @@
+diff --git a/lib/src/main/java/org/connectbot/terminal/Terminal.kt b/lib/src/main/java/org/connectbot/terminal/Terminal.kt
+index bbf238d..60127d4 100644
+--- a/lib/src/main/java/org/connectbot/terminal/Terminal.kt
++++ b/lib/src/main/java/org/connectbot/terminal/Terminal.kt
+@@ -19,6 +19,7 @@ package org.connectbot.terminal
+ import android.app.Activity
+ import android.content.ActivityNotFoundException
++import android.content.Context
+ import android.content.Intent
+ import android.graphics.Paint
+ import android.graphics.Path
+ import android.graphics.Typeface
+@@ -27,6 +28,8 @@ import android.icu.lang.UProperty
+ import android.text.TextPaint
+ import android.util.Log
+ import android.view.KeyEvent
++import android.view.View
++import android.view.inputmethod.InputMethodManager
+ import androidx.annotation.VisibleForTesting
+ import androidx.compose.animation.core.Animatable
+ import androidx.compose.animation.splineBasedDecay
+@@ -119,6 +122,25 @@ import kotlinx.coroutines.launch
+ import kotlin.math.ceil
+ import androidx.compose.ui.input.key.KeyEvent as ComposeKeyEvent
+ 
++@Suppress("DEPRECATION")
++private fun View.showTerminalIme() {
++    if (this is ImeInputView) {
++        showIme()
++    } else if (requestFocus()) {
++        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
++            .showSoftInput(this, InputMethodManager.SHOW_FORCED)
++    }
++}
++
++private fun View.hideTerminalIme() {
++    if (this is ImeInputView) {
++        hideIme()
++    } else {
++        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
++            .hideSoftInputFromWindow(windowToken, 0)
++    }
++}
++
+ private val DRAW_TEXT_BUFFER = ThreadLocal.withInitial { CharArray(1) }
+ private val CURLY_UNDERLINE_PATH = ThreadLocal.withInitial { Path() }
+ 
+@@ -306,6 +328,7 @@ private const val DOUBLE_UNDERLINE_SPACING = 2f
+  * @param selectionBackgroundColor Background color for selected text (default: 0xFFB3D7FF)
+  * @param selectionForegroundColor Foreground color for selected text (default: Black)
+  * @param delKeyMode How the backspace/delete keys should map to terminal characters
++ * @param imeViewFactory Optional custom IME view factory. The key callback dispatches through the terminal keyboard handler.
+  * @param onInterceptKey Optional callback to intercept raw Compose KeyEvents before the terminal emulator handles them. Return true to consume the event.
+  */
+ @Composable
+@@ -334,6 +357,7 @@ fun Terminal(
+     rightAltMode: RightAltMode = RightAltMode.CharacterModifier,
+     delKeyMode: DelKeyMode = DelKeyMode.Delete,
+     onInterceptKey: ((ComposeKeyEvent) -> Boolean)? = null,
++    imeViewFactory: ((Context, (KeyEvent) -> Boolean) -> View)? = null,
+ ) {
+     if (LocalInspectionMode.current) {
+         TerminalPreview(modifier, backgroundColor, foregroundColor)
+@@ -362,6 +386,7 @@ fun Terminal(
+         onScrollControllerAvailable = null,
+         onPasteRequest = onPasteRequest,
+         onInterceptKey = onInterceptKey,
++        imeViewFactory = imeViewFactory,
+         rightAltMode = rightAltMode,
+         selectionBackgroundColor = selectionBackgroundColor,
+         selectionForegroundColor = selectionForegroundColor,
+@@ -403,6 +428,7 @@ internal fun TerminalWithAccessibility(
+     selectionBackgroundColor: Color = Color(0xFFB3D7FF),
+     selectionForegroundColor: Color = Color.Black,
+     delKeyMode: DelKeyMode = DelKeyMode.Delete,
++    imeViewFactory: ((Context, (KeyEvent) -> Boolean) -> View)? = null,
+ ) {
+     if (terminalEmulator !is TerminalEmulatorImpl) {
+         Box(
+@@ -471,13 +497,13 @@ internal fun TerminalWithAccessibility(
+     val shouldShowIme = keyboardEnabled && showSoftKeyboard
+ 
+     // Keep reference to ImeInputView for controlling IME
+-    var imeInputView by remember { mutableStateOf<ImeInputView?>(null) }
++    var imeInputView by remember { mutableStateOf<View?>(null) }
+ 
+     // Cleanup IME when component is disposed
+     DisposableEffect(imeInputView) {
+         onDispose {
+             Log.d("Terminal", "Disposing Terminal - hiding IME")
+-            imeInputView?.hideIme()
++            imeInputView?.hideTerminalIme()
+         }
+     }
+ 
+@@ -489,12 +515,12 @@ internal fun TerminalWithAccessibility(
+             if (shouldShowIme) {
+                 Log.d("Terminal", "Showing IME via InputMethodManager")
+                 delay(IME_SHOW_DELAY_MS)
+-                view.showIme()
++                view.showTerminalIme()
+                 Log.d("Terminal", "IME show completed")
+                 onImeVisibilityChanged(true)
+             } else {
+                 Log.d("Terminal", "Hiding IME via InputMethodManager")
+-                view.hideIme()
++                view.hideTerminalIme()
+                 Log.d("Terminal", "IME hide completed")
+                 onImeVisibilityChanged(false)
+             }
+@@ -764,7 +790,7 @@ internal fun TerminalWithAccessibility(
+     // Sync compose mode active state to ImeInputView so onCreateInputConnection returns the
+     // correct outAttrs (and restartInput is called to apply the change).
+     LaunchedEffect(composeMode.isActive, imeInputView) {
+-        imeInputView?.isComposeModeActive = composeMode.isActive
++        (imeInputView as? ImeInputView)?.isComposeModeActive = composeMode.isActive
+     }
+ 
+     // Coroutine scope for animations
+@@ -793,6 +819,15 @@ internal fun TerminalWithAccessibility(
+     var availableWidth by remember { mutableStateOf(0) }
+     var availableHeight by remember { mutableStateOf(0) }
+ 
++    fun dispatchTerminalKey(event: ComposeKeyEvent): Boolean {
++        val view = imeInputView
++        return if (imeViewFactory != null && view != null) {
++            view.dispatchKeyEvent(event.nativeKeyEvent)
++        } else {
++            keyboardHandler.onKeyEvent(event)
++        }
++    }
++
+     Box(
+         modifier = modifier
+             .fillMaxSize()
+@@ -821,12 +856,12 @@ internal fun TerminalWithAccessibility(
+                                     else -> {
+                                         // Any other key exits Review Mode and goes to shell
+                                         isReviewMode = false
+-                                        keyboardHandler.onKeyEvent(event)
++                                        dispatchTerminalKey(event)
+                                     }
+                                 }
+                             } else {
+                                 // Input Mode: send all keys to shell
+-                                keyboardHandler.onKeyEvent(event)
++                                dispatchTerminalKey(event)
+                             }
+                         }
+                 } else {
+@@ -1495,7 +1530,7 @@ internal fun TerminalWithAccessibility(
+                                     if (shouldShowIme) {
+                                         scope.launch {
+                                             delay(IME_SHOW_DELAY_MS)
+-                                            imeInputView?.showIme()
++                                            imeInputView?.showTerminalIme()
+                                         }
+                                     }
+                                 },
+@@ -1518,7 +1553,7 @@ internal fun TerminalWithAccessibility(
+                                     if (shouldShowIme) {
+                                         scope.launch {
+                                             delay(IME_SHOW_DELAY_MS)
+-                                            imeInputView?.showIme()
++                                            imeInputView?.showTerminalIme()
+                                         }
+                                     }
+                                 },
+@@ -1589,17 +1624,16 @@ internal fun TerminalWithAccessibility(
+         if (keyboardEnabled) {
+             AndroidView(
+                 factory = { context ->
+-                    ImeInputView(context, keyboardHandler).apply {
+-                        // Set up key event handling
++                    val dispatchKey: (KeyEvent) -> Boolean = { event ->
++                        keyboardHandler.onKeyEvent(androidx.compose.ui.input.key.KeyEvent(event))
++                    }
++                    (imeViewFactory?.invoke(context, dispatchKey) ?: ImeInputView(context, keyboardHandler)).apply {
+                         setOnKeyListener { _, _, event ->
+                             if (event.action == KeyEvent.ACTION_DOWN) {
+-                                resetImeBuffer()
++                                (this as? ImeInputView)?.resetImeBuffer()
+                             }
+-                            keyboardHandler.onKeyEvent(
+-                                androidx.compose.ui.input.key.KeyEvent(event),
+-                            )
++                            dispatchKey(event)
+                         }
+-                        // Store reference for IME control
+                         imeInputView = this
+                     }
+                 },

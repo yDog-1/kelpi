@@ -5,8 +5,13 @@ import android.os.Looper
 import android.text.TextPaint
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -15,12 +20,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalAttachmentOwner
@@ -88,6 +97,7 @@ internal fun TerminalPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AttachedTerminal(
     pane: PaneAttachment,
@@ -118,14 +128,42 @@ private fun AttachedTerminal(
     }
     val ended = pane.ended
     if (ended == null) {
+        var imeView by remember { mutableStateOf<TerminalImeInputView?>(null) }
+        val keyboardRequested = rememberUpdatedState(showKeyboard)
+        val keyboardVisible = rememberUpdatedState(WindowInsets.isImeVisible)
+        LaunchedEffect(imeView) {
+            val view = imeView ?: return@LaunchedEffect
+            var wasRequested = keyboardRequested.value
+            var wasVisible = keyboardVisible.value
+            snapshotFlow { keyboardRequested.value to keyboardVisible.value }.collect { (requested, visible) ->
+                if ((wasRequested && !requested) || (wasVisible && !visible)) view.discardComposition()
+                wasRequested = requested
+                wasVisible = visible
+            }
+        }
         Terminal(
             terminalEmulator = pane.emulator,
             modifier = Modifier.fillMaxSize(),
             initialFontSize = fontSize,
-            keyboardEnabled = true,
+            keyboardEnabled = pane.ready,
             showSoftKeyboard = showKeyboard,
             forcedSize = pane.renderGrid.rendererSize,
+            imeViewFactory = { context, dispatchKey ->
+                TerminalImeInputView(context, pane.ime, dispatchKey).also { imeView = it }
+            },
         )
+        if (pane.preedit.isNotEmpty()) {
+            Box(Modifier.fillMaxSize()) {
+                Surface(Modifier.align(Alignment.TopStart)) {
+                    Text(
+                        pane.preedit,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     } else {
         Text(ended)
     }
@@ -148,6 +186,13 @@ internal class PaneAttachment(
     private var viewport = initial
     private var disposed = false
 
+    var preedit by mutableStateOf("")
+        private set
+    val ime =
+        TerminalImeSession(
+            sendText = { if (ready) input.offer(PaneInput.Keyboard(it)) },
+            showPreedit = { preedit = it },
+        )
     val emulator = createRenderer(initial, input)
 
     suspend fun receive(
@@ -182,6 +227,7 @@ internal class PaneAttachment(
             ended = "Terminal connection failed (${failed.javaClass.simpleName})"
         } finally {
             ready = false
+            ime.invalidate()
             input.discard()
             owner.close()
         }
@@ -221,6 +267,7 @@ internal class PaneAttachment(
         if (disposed) return
         disposed = true
         ready = false
+        ime.invalidate()
         input.discard()
         emulator.close()
     }
