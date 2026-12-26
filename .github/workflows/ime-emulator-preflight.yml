@@ -77,8 +77,23 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$ime_apk" >> "$report"
           adb install "$apk"
           adb install "$ime_apk"
-          component=$(adb shell ime list -a -s | tr -d '\r' | grep "^$ime_pkg/" | head -n 1)
-          test -n "$component"
+          sdk_tools="$ANDROID_HOME/build-tools/36.0.0"
+          actual_pkg=$("$sdk_tools/aapt2" dump packagename "$ime_apk" | tr -d '\r')
+          [[ "$actual_pkg" == "$ime_pkg" ]]
+          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$ime_pkg" >> "$report" 2>&1 || true
+          component=''
+          for i in {1..10}; do
+            adb shell ime list -a -s | tr -d '\r' > "$RUNNER_TEMP/ime-services.txt"
+            component=$(awk -v prefix="$ime_pkg/" 'index($0,prefix)==1 {print; exit}' "$RUNNER_TEMP/ime-services.txt")
+            [[ -n "$component" ]] && break
+            sleep 2
+          done
+          if [[ -z "$component" ]]; then
+            cat "$RUNNER_TEMP/ime-services.txt"
+            adb shell cmd package query-services --user 0 -a android.view.InputMethod -p "$ime_pkg" || true
+            echo 'Signed APK installed, but Android did not register an input-method service.' >&2
+            exit 1
+          fi
           adb shell ime enable "$component"
           adb shell ime set "$component"
           [[ "$(adb shell settings get secure default_input_method | tr -d '\r')" == "$component" ]]
@@ -100,5 +115,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ime-preflight.txt
             ${{ runner.temp }}/ime-emulator.log
+            ${{ runner.temp }}/ime-services.txt
           retention-days: 5
           if-no-files-found: warn
