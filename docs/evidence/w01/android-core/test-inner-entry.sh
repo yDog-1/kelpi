@@ -8,7 +8,8 @@ if [[ ${1:-} != sandbox ]]; then
   exit
 fi
 
-replay=$(dirname "$(readlink -f "$0")")/replay.sh
+src=$(dirname "$(readlink -f "$0")")
+replays=("$src/replay.sh" "$src/../stale-send/replay.sh" "$src/../../170/replacement/inner.sh")
 export MUTATION_LOG=$2/mutations
 cat > "$2/watch.bash" <<'BASH'
 mutation() { printf '%s\n' "$1" >> "$MUTATION_LOG"; exit 97; }
@@ -32,6 +33,9 @@ check() {
   fi
   printf 'PASS: %s; no mutation attempted\n' "$reason"
 }
-check 'requires unprivileged namespace launcher and PID 1'
-check '/proc does not present this shell as PID 1' unshare -Urmnpf --kill-child
-check 'missing caller user namespace ID' unshare -Urmnpf --kill-child --mount-proc
+for replay in "${replays[@]}"; do
+  printf '%s\n' "$replay"
+  check 'requires unprivileged namespace launcher and PID 1'
+  check '/proc does not present this shell as PID 1' unshare -Urmnpf --kill-child
+  check 'missing caller user namespace ID' unshare -Urmnpf --kill-child --mount-proc
+done

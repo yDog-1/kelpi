@@ -37,6 +37,18 @@ On `aarch64-linux` without a working Android toolchain, use `SKIP=gradle git com
 
 The sandboxed Nix check runs the Nix formatting hook only. Run the Gradle checks in the development shell so Gradle can download dependencies.
 
+## Verify a pull request
+
+Before implementation, write one or two observable acceptance criteria in the [PR template](.github/pull_request_template.md). Name the action and expected result. Require an internal call order only if it is necessary to guarantee observable behavior.
+
+Example from [#188](https://github.com/yDog-1/kelpi/issues/188): Tap **Send** for a Pi that has lost Space membership. Kelpi shows the membership error, delivers zero prompts, and keeps the exact draft.
+
+Record the CI runs, targeted results, and any checks you did not run. Merge only when the current PR HEAD passes required CI and the acceptance checks, and meets all other applicable merge requirements.
+
+Defer only independent supplemental checks, such as another device or keyboard when neither is needed to establish acceptance. Link an issue with reproduction steps and an observable pass condition. Do not defer required CI, a known defect in the change, the main behavior, or checks for wrong sends, wrong connections, or key handling. A follow-up issue does not satisfy a release requirement.
+
+For W01 stale sends and Inbox replacement, use the [ordinary APK replay](docs/evidence/android-replay/README.md).
+
 ## Release
 
 See the [APK distribution guide](docs/releasing.md) for release authorization, signing, and verification.
