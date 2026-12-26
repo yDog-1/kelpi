@@ -4,12 +4,15 @@ import android.graphics.Typeface
 import android.os.Looper
 import android.text.TextPaint
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +50,8 @@ internal fun TerminalPane(
     modifier: Modifier = Modifier,
     showKeyboard: Boolean = false,
     ownerScope: CoroutineScope? = null,
+    openComposer: (TerminalComposerTarget) -> Unit = {},
+    toolbar: @Composable ((() -> Unit)?) -> Unit = {},
 ) {
     val textPixels = with(LocalDensity.current) { fontSize.toPx() }
     val paint =
@@ -69,40 +74,60 @@ internal fun TerminalPane(
             )
         }
 
-    Box(modifier.onSizeChanged { if (it.width > 0 && it.height > 0) pixels = it }) {
-        val initial = viewport() ?: return@Box
-        val pane = remember(attach, target) { PaneAttachment(initial) }
-        DisposableEffect(pane) {
-            onDispose { pane.dispose() }
-        }
-        LaunchedEffect(pane, textPixels) {
-            snapshotFlow { viewport() }.filterNotNull().collect { pane.resizeViewport(it) }
-        }
-        LaunchedEffect(pane, ownerScope) {
-            if (ownerScope == null) {
-                pane.receive(attach, target)
-            } else {
-                val job = ownerScope.launch { pane.receive(attach, target) }
-                try {
-                    job.join()
-                } finally {
-                    job.cancelAndJoin()
+    val initial = viewport()
+    val pane = if (initial == null) null else remember(attach, target) { PaneAttachment(initial) }
+    Column(modifier) {
+        toolbar(if (pane?.ready == true) ({ openComposer(TerminalComposerTarget({ pane.ready }, pane::paste)) }) else null)
+        Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { if (it.width > 0 && it.height > 0) pixels = it }) {
+            if (pane != null) {
+                key(pane) {
+                    AttachedTerminal(pane, attach, target, textPixels, ::viewport, showKeyboard, ownerScope)
                 }
             }
         }
-        val ended = pane.ended
-        if (ended == null) {
-            Terminal(
-                terminalEmulator = pane.emulator,
-                modifier = Modifier.fillMaxSize(),
-                initialFontSize = fontSize,
-                keyboardEnabled = true,
-                showSoftKeyboard = showKeyboard,
-                forcedSize = pane.renderGrid.rendererSize,
-            )
+    }
+}
+
+@Composable
+private fun AttachedTerminal(
+    pane: PaneAttachment,
+    attach: TerminalAttach,
+    target: TerminalTarget,
+    textPixels: Float,
+    viewport: () -> Grid?,
+    showKeyboard: Boolean,
+    ownerScope: CoroutineScope?,
+) {
+    DisposableEffect(pane) {
+        onDispose { pane.dispose() }
+    }
+    LaunchedEffect(pane, textPixels) {
+        snapshotFlow { viewport() }.filterNotNull().collect { pane.resizeViewport(it) }
+    }
+    LaunchedEffect(pane, ownerScope) {
+        if (ownerScope == null) {
+            pane.receive(attach, target)
         } else {
-            Text(ended)
+            val job = ownerScope.launch { pane.receive(attach, target) }
+            try {
+                job.join()
+            } finally {
+                job.cancelAndJoin()
+            }
         }
+    }
+    val ended = pane.ended
+    if (ended == null) {
+        Terminal(
+            terminalEmulator = pane.emulator,
+            modifier = Modifier.fillMaxSize(),
+            initialFontSize = fontSize,
+            keyboardEnabled = true,
+            showSoftKeyboard = showKeyboard,
+            forcedSize = pane.renderGrid.rendererSize,
+        )
+    } else {
+        Text(ended)
     }
 }
 
@@ -118,6 +143,8 @@ internal class PaneAttachment(
         private set
     var ended by mutableStateOf<String?>(null)
         private set
+    var ready by mutableStateOf(false)
+        private set
     private var viewport = initial
     private var disposed = false
 
@@ -130,16 +157,17 @@ internal class PaneAttachment(
         val owner = TerminalAttachmentOwner(this@PaneAttachment, attach)
         try {
             val attachment = owner.attach(target, initial.columns, initial.rows)
+            ready = true
             coroutineScope {
                 val writer =
                     launch {
-                        input.drain { request ->
-                            when (request) {
-                                is PaneInput.Keyboard -> attachment.write(request.bytes)
-                                is PaneInput.Reply -> attachment.automaticInput(request.bytes)
-                                is PaneInput.Viewport -> attachment.viewportResize(request.grid.columns, request.grid.rows)
-                            }
-                        }
+                        input.drain(
+                            pasteBytes = { paste -> paste.encode(bracketed = emulator.bracketedPasteEnabled) },
+                            write = attachment::write,
+                            pasteWrite = { bytes -> ready && attachment.write(bytes) },
+                            reply = attachment::automaticInput,
+                            resize = { attachment.viewportResize(it.columns, it.rows) },
+                        )
                     }
                 try {
                     attachment.receive()
@@ -153,10 +181,13 @@ internal class PaneAttachment(
         } catch (failed: Exception) {
             ended = "Terminal connection failed (${failed.javaClass.simpleName})"
         } finally {
+            ready = false
             input.discard()
             owner.close()
         }
     }
+
+    suspend fun paste(text: String): TerminalPasteResult = if (ready) input.paste(text) else TerminalPasteResult.NotSent
 
     fun resizeViewport(grid: Grid) {
         checkMainThread()
@@ -189,6 +220,7 @@ internal class PaneAttachment(
         checkMainThread()
         if (disposed) return
         disposed = true
+        ready = false
         input.discard()
         emulator.close()
     }

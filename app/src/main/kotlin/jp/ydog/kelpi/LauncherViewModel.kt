@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.session.ForegroundConnection
+import jp.ydog.kelpi.terminal.TerminalComposerHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ internal class LauncherViewModel(
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     )
 
+    val terminalComposer = TerminalComposerHost(viewModelScope)
     private val mutableState = MutableStateFlow(LauncherState())
     val state = mutableState.asStateFlow()
     private var observation: Job? = null
