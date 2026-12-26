@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
+import jp.ydog.kelpi.chat.PaneUnavailable
 import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalAttachmentOwner
 import jp.ydog.kelpi.session.TerminalEngine
@@ -178,6 +179,8 @@ internal class PaneAttachment(
             ended = "Terminal detached"
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: PaneUnavailable) {
+            ended = "Pane unavailable. Return to chat and reopen the pane map."
         } catch (failed: Exception) {
             ended = "Terminal connection failed (${failed.javaClass.simpleName})"
         } finally {

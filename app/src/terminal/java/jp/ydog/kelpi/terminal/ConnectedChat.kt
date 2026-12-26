@@ -15,10 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import jp.ydog.kelpi.chat.ChatController
+import jp.ydog.kelpi.chat.TerminalDestination
 import jp.ydog.kelpi.inbox.ConnectedInbox
 import jp.ydog.kelpi.inbox.InboxDestination
 import jp.ydog.kelpi.session.TerminalAttach
-import jp.ydog.kelpi.session.TerminalTarget
 import kotlinx.coroutines.CoroutineScope
 
 @Composable
@@ -28,7 +28,7 @@ internal fun ConnectedChat(
     ownerScope: CoroutineScope,
     openComposer: (TerminalComposerTarget) -> Unit,
 ) {
-    var target by remember(chat) { mutableStateOf<TerminalTarget?>(null) }
+    var target by remember(chat) { mutableStateOf<TerminalDestination?>(null) }
     val navigation = remember(chat) { mutableStateOf<InboxDestination>(InboxDestination.Browser) }
     val terminal = target
     if (terminal == null) {
@@ -36,9 +36,10 @@ internal fun ConnectedChat(
     } else {
         var keyboard by remember(terminal) { mutableStateOf(false) }
         BackHandler { target = null }
+        val destinationAttach = remember(attach, chat, terminal) { chat.terminalAttachFor(terminal, attach) }
         TerminalPane(
-            attach,
-            terminal,
+            destinationAttach,
+            terminal.target,
             Modifier.fillMaxSize().semantics { contentDescription = "Terminal pane" },
             showKeyboard = keyboard,
             ownerScope = ownerScope,
@@ -49,7 +50,7 @@ internal fun ConnectedChat(
                     Button(onClick = { keyboard = !keyboard }) { Text("Keyboard") }
                     Button(onClick = { compose?.invoke() }, enabled = compose != null) { Text("Paste text") }
                 }
-                Text(terminal.id.value)
+                Text(terminal.target.id.value)
             },
         )
     }

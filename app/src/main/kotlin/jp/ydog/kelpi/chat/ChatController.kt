@@ -15,6 +15,7 @@ import jp.ydog.kelpi.session.RequestId
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
+import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.session.hasPaneMembership
@@ -152,6 +153,29 @@ internal class ChatController(
                 .collect { it?.let(drafts::load) }
         }
     }
+
+    fun terminalAttachFor(
+        destination: TerminalDestination,
+        attach: TerminalAttach,
+    ): TerminalAttach =
+        when (destination) {
+            is TerminalDestination.Direct -> {
+                attach
+            }
+
+            is TerminalDestination.Pane -> {
+                TerminalAttach { _, cols, rows ->
+                    val layout = client.layout.value
+                    if (!layout.current ||
+                        client.inventoryFreshness.value != InventoryFreshness.CURRENT ||
+                        paneMap(layout.snapshot, client.sessions.value).none { it.route == destination.route }
+                    ) {
+                        throw PaneUnavailable()
+                    }
+                    attach.open(destination.target, cols, rows)
+                }
+            }
+        }
 
     fun select(terminal: TerminalId) {
         val flat = currentView().groups.first()
@@ -376,6 +400,7 @@ internal class ChatController(
             inventoryFreshness = inventoryFreshness,
             phases = phases,
             groups = groups,
+            paneRows = paneMap(layout.snapshot, sessions),
             selectedScope = local.selectedScope,
             selectionEpoch = local.selectionEpoch,
             option = option,
@@ -398,6 +423,7 @@ internal data class ChatViewState(
     val inventoryFreshness: InventoryFreshness,
     val phases: Map<ChatSessionKey, Phase>,
     val groups: List<BrowserGroup>,
+    val paneRows: List<PaneMapRow>,
     val selectedScope: SpaceScope,
     val selectionEpoch: Long,
     val option: SessionOption?,

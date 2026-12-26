@@ -55,6 +55,7 @@ internal fun ChatScreen(
     showBrowser: Boolean,
     enableReconnect: Boolean,
     onTerminal: ((TerminalTarget) -> Unit)?,
+    onPane: ((PaneRoute) -> Unit)?,
     onSelect: (BrowserGroup, SessionOption) -> Unit,
     onScope: (SpaceScope, BrowserGroup) -> Unit,
     onEdit: (String) -> Unit,
@@ -82,7 +83,7 @@ internal fun ChatScreen(
                     null -> Unit
                 }
                 if (showBrowser) {
-                    ChatBrowser(state, onSelect, onScope)
+                    ChatBrowser(state, onSelect, onScope, onPane)
                 } else if (option != null) {
                     Text(option.terminal.id.value)
                 }
@@ -186,7 +187,22 @@ private fun ChatBrowser(
     state: ChatViewState,
     onSelect: (BrowserGroup, SessionOption) -> Unit,
     onScope: (SpaceScope, BrowserGroup) -> Unit,
+    onPane: ((PaneRoute) -> Unit)?,
 ) {
+    var mapExpanded by remember { mutableStateOf(false) }
+    TextButton(onClick = { mapExpanded = !mapExpanded }) { Text(if (mapExpanded) "Hide pane map" else "Show pane map") }
+    if (mapExpanded) {
+        if (state.paneRows.isEmpty()) Text("No supported pane layout available")
+        state.paneRows.forEach { row ->
+            val label = listOf(row.space, row.tab, row.pane, row.description).filter { it.isNotBlank() }.joinToString(" / ")
+            val route = row.route
+            if (route != null && onPane != null) {
+                TextButton(onClick = { onPane(route) }) { Text(label) }
+            } else {
+                Text(label)
+            }
+        }
+    }
     Text(stringResource(R.string.chat_select_session))
     val inventoryWarning =
         when (state.inventoryFreshness) {
