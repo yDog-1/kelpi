@@ -4,11 +4,11 @@ umask 077
 ulimit -c 0
 if [[ ${1:-} != inner ]]; then
   scenario=stale
-  if [[ $# == 2 && ( $2 == hidden || $2 == review || $2 == subscription ) ]]; then
+  if [[ $# == 2 && ( $2 == hidden || $2 == review || $2 == live || $2 == subscription ) ]]; then
     scenario=$2
     set -- "$1"
   fi
-  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [subscription|hidden|review]' >&2; exit 2; }
+  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [subscription|hidden|review|live]' >&2; exit 2; }
   : "${W01_NIXPKGS:?}" "${W01_CORE:?}" "${W01_HERDR:?}" "${W01_PI:?}" "${W01_PYTHON:?}" "${W01_XVFB:?}" "${W01_MESA:?}" "${ANDROID_HOME:?}" "${W01_EMULATOR:?}" "${W01_IMAGE:?}"
   [[ $W01_NIXPKGS == /nix/store/* && $W01_CORE == /nix/store/* && $W01_HERDR == /nix/store/* && $W01_PI == /nix/store/* && $W01_PYTHON == /nix/store/* && $W01_XVFB == /nix/store/* && $W01_MESA == /nix/store/* ]]
   [[ $("$W01_CORE/bin/hc" --version) == 'hc 0.1.23' ]]
@@ -36,13 +36,19 @@ if [[ ${1:-} != inner ]]; then
   cd "$scratch"
   cp "$src"/{replay.sh,guest.nix,ui.py,vm-quit.py} .
   cp "$src/../../android-replay/lease.sh" .
-  if [[ $scenario == hidden || $scenario == review ]]; then
+  if [[ $scenario == hidden || $scenario == review || $scenario == live ]]; then
     cp "$src"/../../r01/reconnect/{scenario.sh,relay.py,review.py} .
+    if [[ $scenario == live ]]; then cp "$src/live.sh" .; fi
   fi
   mkdir fixture
   cp "$src/../../s04-view/fixture.py" fixture/s04.py
   cp "$src"/{fixture.py,model.py} fixture/
-  cp "$src/../../../../host/pi/kelpi-bridge.ts" bridge.ts
+  if [[ $scenario == live ]]; then
+    python3 -B "$src/../../b02/instrument-bridge.py" "$src/../../../../host/pi/kelpi-bridge.ts" > bridge.ts
+    cp "$src/../../b02/check-bridge-audit.py" .
+  else
+    cp "$src/../../../../host/pi/kelpi-bridge.ts" bridge.ts
+  fi
   cp "$apk" app-debug.apk
   printf '%s  app-debug.apk\n' "$expected" | sha256sum --check
   ssh-keygen -q -t ed25519 -N '' -C w01-disposable-provision -f client
@@ -58,7 +64,7 @@ if [[ ${1:-} != inner ]]; then
   done
   parent_proc=$(stat -Lc '%d:%i' /proc)
   parent_tmp=$(stat -Lc '%d:%i' /tmp)
-  timeout -k 20 650 env -i PATH="$PATH" HOME="$PWD" parent_user="$parent_user" parent_net="$parent_net" \
+  timeout -k 20 900 env -i PATH="$PATH" HOME="$PWD" parent_user="$parent_user" parent_net="$parent_net" \
     parent_pid="$parent_pid" parent_mnt="$parent_mnt" parent_proc="$parent_proc" parent_tmp="$parent_tmp" \
     scenario="$scenario" SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" \
     unshare -Urmnpf --propagation private --kill-child --mount-proc bash "$PWD/replay.sh" inner
@@ -146,9 +152,10 @@ reverses=$("${device[@]}" reverse --list)
 [[ -z $reverses ]]
 handler=android
 port=22222
-if [[ $scenario == hidden || $scenario == review ]]; then
+if [[ $scenario == hidden || $scenario == review || $scenario == live ]]; then
   handler=reconnect
   port=22223
+  if [[ $scenario == live ]]; then export RELAY_HOLD_AFTER_CUT=1; fi
   python3 relay.py & relaypid=$!
   timeout 5 bash -c 'until test -e listening; do sleep .1; done'
 fi
@@ -171,8 +178,8 @@ fi
 printf 'command="stale-send %s" %s\n' "$handler" "$(<kelpi.pub)" | ssh_guest 'umask 077; mkdir -p ~/.ssh; cat > ~/.ssh/authorized_keys'
 python3 ui.py connect "$address" "$space"
 control=w01control$(date +%s%N)
-if [[ $scenario == hidden || $scenario == review ]]; then
-  source ./scenario.sh
+if [[ $scenario == hidden || $scenario == review || $scenario == live ]]; then
+  if [[ $scenario == live ]]; then source ./live.sh; else source ./scenario.sh; fi
   exit "$result"
 fi
 stale=w01stale$(date +%s%N)

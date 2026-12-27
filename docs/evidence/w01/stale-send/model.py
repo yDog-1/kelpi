@@ -25,12 +25,9 @@ class Model(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         token, = matches
-        deadline = time.monotonic() + 60
-        while (root / 'hold').exists():
-            if time.monotonic() >= deadline:
-                self.send_error(504)
-                return
-            time.sleep(.1)
+        if not released('hold'):
+            self.send_error(504)
+            return
         try:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -40,12 +37,28 @@ class Model(BaseHTTPRequestHandler):
                                choices=[dict(index=0, delta=delta, finish_reason=reason)])
                 self.wfile.write(f'data: {json.dumps(payload)}\n\n'.encode())
                 self.wfile.flush()
-            chunk(dict(role='assistant', content='W01 reply ' + token))
+            if (root / 'hold-tail').exists():
+                chunk(dict(role='assistant', content='W01 reply '))
+                (root / 'first-fragment').touch()
+                if not released('hold-tail'):
+                    return
+                chunk(dict(content=token))
+            else:
+                chunk(dict(role='assistant', content='W01 reply ' + token))
             chunk({}, 'stop')
             self.wfile.write(b'data: [DONE]\n\n')
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+def released(gate):
+    deadline = time.monotonic() + 60
+    while (root / gate).exists():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.1)
+    return True
 
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Model)

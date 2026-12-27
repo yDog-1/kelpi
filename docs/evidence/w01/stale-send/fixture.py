@@ -134,8 +134,10 @@ def start():
 
         wait(adopted, 'desktop adoption')
         wait(lambda: (Path.home() / '.kelpi-pi' / f'{pid}.sock').is_socket(), 'Pi bridge')
+        with history.open() as transcript:
+            session_id = json.loads(transcript.readline())['id']
         spaces.append(dict(name=name, space=space, terminal=address, pid=pid, startTicks=start_ticks,
-                           sessionFile=str(history)))
+                           sessionFile=str(history), sessionId=session_id))
     STATE.write_text(json.dumps(spaces))
     print(json.dumps(spaces), flush=True)
 
@@ -156,8 +158,10 @@ def completed(prompt):
     entry, = json.loads(STATE.read_text())
 
     def stopped():
-        last = Path(entry['sessionFile']).read_text().splitlines()[-1]
-        message = json.loads(last).get('message', {})
+        lines = Path(entry['sessionFile']).read_text().splitlines()
+        if json.loads(lines[0])['id'] != entry['sessionId']:
+            raise RuntimeError('fixture Pi journal session ID changed')
+        message = json.loads(lines[-1]).get('message', {})
         if message.get('role') == 'assistant' and message.get('stopReason') == 'stop':
             text = ''.join(c['text'] for c in message['content'] if c['type'] == 'text')
             return text == 'W01 reply ' + prompt
@@ -165,7 +169,7 @@ def completed(prompt):
     wait(stopped, 'completed assistant transcript')
     verify(prompt, 1)
     print('Pi assistant stop: W01 reply', prompt, 'terminal', entry['terminal'],
-          'pid', entry['pid'], 'startTicks', entry['startTicks'])
+          'pid', entry['pid'], 'startTicks', entry['startTicks'], 'session ID unchanged')
 
 
 def tap_request_method(msg, entry):
