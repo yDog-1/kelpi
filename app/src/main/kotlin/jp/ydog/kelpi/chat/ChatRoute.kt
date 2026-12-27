@@ -18,7 +18,9 @@ internal fun ChatRoute(
     val chat = state.option?.chat
 
     if (agent != null && chat?.key != agent) {
-        Text(stringResource(R.string.inbox_agent_unavailable))
+        val message =
+            if (state.option?.unverifiedChatKey == agent) R.string.chat_binding_invalid else R.string.inbox_agent_unavailable
+        Text(stringResource(message))
         return
     }
 

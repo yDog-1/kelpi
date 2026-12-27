@@ -82,6 +82,7 @@ class LiveInboxTest {
         val unverifiedReasons =
             listOf(
                 ChatUnavailableReason.INVALID_BINDING,
+                ChatUnavailableReason.VERIFICATION_UNAVAILABLE,
                 ChatUnavailableReason.EXTENSION_OR_FORWARDING,
                 ChatUnavailableReason.AMBIGUOUS,
                 null,

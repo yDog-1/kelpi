@@ -62,7 +62,12 @@ internal class ChatController(
         val allowUnavailableChat: Boolean = true,
     ) {
         fun matches(option: SessionOption): Boolean =
-            id == option.terminal.id && (chat == null || chat == option.chat?.key || (allowUnavailableChat && option.chat == null))
+            when {
+                id != option.terminal.id -> false
+                chat == null -> true
+                option.chat != null -> chat == option.chat.key
+                else -> allowUnavailableChat || chat == option.unverifiedChatKey
+            }
     }
 
     private data class Local(
@@ -286,6 +291,10 @@ internal class ChatController(
 
                     SendOutcome.Stale -> {
                         Phase.Rejected(null)
+                    }
+
+                    SendOutcome.NotAdmitted -> {
+                        Phase.Rejected("Prompt was not sent. Try again when the connection is ready.")
                     }
 
                     is SendOutcome.Rejected -> {

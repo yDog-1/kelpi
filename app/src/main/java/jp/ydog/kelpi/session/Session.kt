@@ -49,19 +49,22 @@ data class ChatSessionKey(
     val session: PiSessionId,
 )
 
-enum class ChatUnavailableReason { CHECKING, EXTENSION_OR_FORWARDING, INVALID_BINDING, AMBIGUOUS, REMOTE_MACHINE }
+enum class ChatUnavailableReason { CHECKING, VERIFICATION_UNAVAILABLE, EXTENSION_OR_FORWARDING, INVALID_BINDING, AMBIGUOUS, REMOTE_MACHINE }
 
 data class SessionOption(
     val terminal: TerminalTarget,
     val chat: LiveSession?,
     val chatUnavailableReason: ChatUnavailableReason? = null,
     val coreWorking: Boolean = false,
+    val unverifiedChatKey: ChatSessionKey? = null,
 )
 
 sealed interface SendOutcome {
     data object Accepted : SendOutcome
 
     data object Unknown : SendOutcome
+
+    data object NotAdmitted : SendOutcome
 
     data object Stale : SendOutcome
 

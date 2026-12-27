@@ -12,9 +12,15 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -28,7 +34,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,6 +50,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.util.PriorityQueue
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
 
 class DynamicCoreSessionsTest {
     @Test
@@ -312,7 +324,8 @@ class DynamicCoreSessionsTest {
             val core = DiscoveryCore(listOf(labeled))
             core.document = """{"spaces":[{"id":"s1","name":"Work","tabs":[]}]}"""
             val writes = mutableListOf<String>()
-            withSessions(core, setOf(42), writes = writes) { client ->
+            var leaf = "leaf"
+            withSessions(core, setOf(42), writes = writes, identityLeaf = { leaf }) { client ->
                 val option = resolved(client).single()
                 withTimeout(2_000) { client.layout.first { it.snapshot != null } }
                 val session = live("t1", 42)
@@ -332,21 +345,22 @@ class DynamicCoreSessionsTest {
                 core.document =
                     """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
                     {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+                leaf = "advanced"
+                val refreshed = session.copy(leaf = BranchLeafId("advanced"))
+                assertEquals(SendOutcome.Stale, client.sendInSpace("s1", session, RequestId("branch-advanced"), "do not send"))
                 (client as DynamicCoreSessions).refresh()
-                val ready = withTimeout(2_000) { state.first { it.canSend } }
+                val ready = state.first { it.canSend && it.option?.chat == refreshed }
                 assertFalse(ready.membershipUnverified)
-                assertEquals(option, ready.option)
                 assertEquals("keep this draft", ready.draft?.text)
-                controller.send(session)
-                withTimeout(2_000) { state.first { it.phase == Phase.Unknown } }
-                assertEquals(
-                    "keep this draft",
-                    Json
-                        .parseToJsonElement(promptWrites(writes).single())
-                        .jsonObject
-                        .getValue("text")
-                        .jsonPrimitive.content,
-                )
+                assertEquals(SendOutcome.Stale, client.sendInSpace("s1", session, RequestId("old-leaf"), "do not send"))
+                assertTrue(promptWrites(writes).isEmpty())
+
+                controller.send(refreshed)
+                state.first { it.phase == Phase.Unknown }
+                val prompt = Json.parseToJsonElement(promptWrites(writes).single()).jsonObject
+                assertEquals("keep this draft", prompt.getValue("text").jsonPrimitive.content)
+                val expected = prompt.getValue("expected").jsonObject
+                assertEquals("advanced", expected.getValue("leafId").jsonPrimitive.content)
             }
         }
 
@@ -531,6 +545,812 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
+    fun exactAgentDraftReturnsWithoutReselectionAfterOneTerminalGetFailure() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            val catalog = MutableStateFlow(currentInventory("t1", "t2"))
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42, 50), writes = writes, inventory = catalog) { client ->
+                val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
+                val controller = chatController(client)
+                val state = controller.state
+                assertTrue(controller.selectAgent(alpha.key))
+                state.first { it.option?.chat?.key == alpha.key && it.draft?.editable == true }
+                val draft = "draft for Alpha only"
+                assertTrue(controller.editDraft(alpha, draft))
+                state.first { it.canSend && it.draft?.text == draft }
+
+                core.failNextTerminalGetFor = alpha.terminal.id.value
+                val sessions = client as DynamicCoreSessions
+                sessions.refresh()
+                val unverified = state.first { view -> view.sessions.any { it.terminal == alpha.terminal && it.chat == null } }
+                assertEquals(InventoryFreshness.CURRENT, unverified.inventoryFreshness)
+                assertEquals(listOf(alpha.terminal.id.value, beta.terminal.id.value), unverified.terminalIds())
+                assertEquals(listOf(null, beta.key), unverified.sessions.map { it.chat?.key })
+                assertNull("An unverified agent route must not expose chat", unverified.option?.chat)
+                assertNull("An unverified agent route must not expose the draft", unverified.draft)
+                assertFalse(unverified.canSend)
+                assertFalse(controller.editDraft(alpha, "stale edit"))
+                controller.send(alpha)
+                assertEquals(SendOutcome.Stale, client.send(alpha, RequestId("unverified"), draft))
+
+                sessions.refresh()
+                val recovered = state.first { view -> view.sessions.any { it.chat?.key == alpha.key } }
+                assertEquals(InventoryFreshness.CURRENT, recovered.inventoryFreshness)
+                assertTrue("The blocked Send must not reach Pi", promptWrites(writes).isEmpty())
+                assertEquals("The already-open route should recover without another tap", alpha.key, recovered.option?.chat?.key)
+                assertEquals(draft, recovered.draft?.text)
+                assertTrue(recovered.canSend)
+            }
+        }
+
+    @Test
+    fun knownForegroundPiSocketOpenTimeoutHidesInputWithoutLosingExactSelection() =
+        runBlocking {
+            val alphaTerminal = record("t1", 40, foreground = 42)
+            val core = DiscoveryCore(listOf(alphaTerminal))
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            val writes = mutableListOf<String>()
+            var timeoutAlpha = false
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                openDelay = { pid ->
+                    if (pid == 42 && timeoutAlpha) {
+                        timeoutAlpha = false
+                        awaitCancellation()
+                    }
+                },
+                inventory = catalog,
+                timeoutMillis = 16_000,
+            ) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val controller = chatController(client)
+                val state = controller.state
+                assertTrue(controller.selectAgent(alpha.key))
+                state.first { it.option?.chat?.key == alpha.key && it.draft?.editable == true }
+                val draft = "draft for the foreground Pi"
+                assertTrue(controller.editDraft(alpha, draft))
+                state.first { it.canSend && it.draft?.text == draft }
+
+                // A changed shell PID forces discovery without changing the foreground Pi key.
+                core.records = listOf(record("t1", 41, foreground = 42), record("t2", 50))
+                timeoutAlpha = true
+                catalog.value = currentInventory("t1", "t2")
+                val unverified = state.first { view -> view.sessions.any { it.terminal == alpha.terminal && it.chat == null } }
+                assertEquals(InventoryFreshness.CURRENT, unverified.inventoryFreshness)
+                assertNull(unverified.draft)
+                assertFalse(unverified.canSend)
+                assertEquals(SendOutcome.Stale, client.send(alpha, RequestId("unverified-socket"), draft))
+                assertTrue(promptWrites(writes).isEmpty())
+
+                (client as DynamicCoreSessions).refresh()
+                val recovered = state.first { view -> view.sessions.any { it.chat?.key == alpha.key } }
+                assertEquals("The same Pi must recover without another tap", alpha.key, recovered.option?.chat?.key)
+                assertEquals(draft, recovered.draft?.text)
+                assertTrue(recovered.canSend)
+            }
+        }
+
+    @Test
+    fun actionCanVerifyTwoHealthyAuthenticatedPhasesLongerThanFiveSeconds() =
+        runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            var opens = 0
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                openDelay = {
+                    when (++opens) {
+                        2 -> {
+                            clock.phase(stages, "path", 3_200)
+                            clock.phase(stages, "streamlocal", 2_400)
+                        }
+
+                        3 -> {
+                            clock.phase(stages, "prompt path", 3_600)
+                            clock.phase(stages, "prompt streamlocal", 3_700)
+                        }
+                    }
+                },
+            ) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val send = async(clock) { client.send(alpha, RequestId("two-healthy-phases"), "one prompt") }
+                stages.receive()
+                clock.advanceBy(3_200)
+                stages.receive()
+                clock.advanceBy(2_400)
+                assertEquals("prompt path", stages.receive())
+                clock.advanceBy(3_600)
+                assertEquals("prompt streamlocal", stages.receive())
+                clock.advanceBy(3_700)
+                assertEquals("Both verification and the healthy prompt reopen fit the action deadline", SendOutcome.Unknown, send.await())
+                assertEquals(1, promptWrites(writes).size)
+            }
+        }
+
+    @Test
+    fun startupRequiresBothFreshPhasesBeforePublishingActionableRows() =
+        runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            withSessions(
+                core,
+                setOf(42, 50),
+                nowMillis = { clock.now },
+                backgroundDispatcher = clock,
+                openDelay = { pid ->
+                    clock.phase(stages, "path-$pid", 3_200)
+                    clock.phase(stages, "streamlocal-$pid", 2_400)
+                },
+            ) { client ->
+                assertEquals(setOf("path-42", "path-50"), setOf(stages.receive(), stages.receive()))
+                assertTrue(client.sessions.value.all { it.chat == null })
+                clock.advanceBy(3_200)
+                assertEquals(setOf("streamlocal-42", "streamlocal-50"), setOf(stages.receive(), stages.receive()))
+                clock.advanceBy(1_900)
+                assertTrue(client.sessions.value.all { it.chat == null })
+                clock.advanceBy(500)
+                assertEquals(listOf(42, 50), resolved(client).map { it.chat?.process?.pid })
+            }
+        }
+
+    @Test
+    fun backgroundWholeProbeCannotPublishAfterItsFiniteDeadline() =
+        runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            withSessions(
+                core,
+                setOf(42),
+                nowMillis = { clock.now },
+                backgroundDispatcher = clock,
+                openDelay = { clock.phase(stages, "hung probe", 10_001) },
+            ) { client ->
+                assertEquals("hung probe", stages.receive())
+                clock.advanceBy(10_000)
+                val unavailable = resolved(client).single()
+                assertNull(unavailable.chat)
+                assertEquals(ChatUnavailableReason.VERIFICATION_UNAVAILABLE, unavailable.chatUnavailableReason)
+                clock.advanceBy(1)
+                assertNull(
+                    client.sessions.value
+                        .single()
+                        .chat,
+                )
+            }
+        }
+
+    @Test
+    fun hungAuthenticatedPhaseFailsClosedBeforeTheWholeActionDeadline() =
+        runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            var opens = 0
+            withSessions(core, setOf(42), writes = writes, nowMillis = { clock.now }, openDelay = {
+                if (++opens == 2) {
+                    openVerifiedPiSocket(42) { command ->
+                        assertEquals(ForegroundConnection.Command.VerifyPiSocketPath(42), command)
+                        clock.phase(stages, "hung path verification", 60_000)
+                        error("a hung verifier must not finish")
+                    }.close()
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val send = async(clock) { client.send(alpha, RequestId("hung-path"), "must not write") }
+                assertEquals("hung path verification", stages.receive())
+                clock.advanceBy(5_000)
+                assertEquals(SendOutcome.Stale, send.await())
+                assertTrue(promptWrites(writes).isEmpty())
+                assertEquals(2, opens)
+            }
+        }
+
+    @Test
+    fun promptSocketCannotAdmitAfterTheSharedActionDeadline() =
+        runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            var opens = 0
+            withSessions(core, setOf(42), writes = writes, nowMillis = { clock.now }, openDelay = {
+                when (++opens) {
+                    2 -> {
+                        clock.phase(stages, "identity path", 3_200)
+                        clock.phase(stages, "identity streamlocal", 2_400)
+                    }
+
+                    3 -> {
+                        clock.phase(stages, "prompt verifier", 4_700)
+                        clock.phase(stages, "prompt streamlocal", 4_701)
+                    }
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val send = async(clock) { client.send(alpha, RequestId("expired-admission"), "must not write") }
+                assertEquals("identity path", stages.receive())
+                clock.advanceBy(3_200)
+                assertEquals("identity streamlocal", stages.receive())
+                clock.advanceBy(2_400)
+                assertEquals("prompt verifier", stages.receive())
+                clock.advanceBy(4_700)
+                assertEquals("prompt streamlocal", stages.receive())
+                clock.advanceBy(4_701)
+                assertEquals(SendOutcome.NotAdmitted, send.await())
+                assertTrue(promptWrites(writes).isEmpty())
+                assertEquals(3, opens)
+            }
+        }
+
+    @Test
+    fun catalogLockContentionCannotKeepAnUnadmittedSendPastItsDeadline() =
+        runBlocking {
+            val clock = ProbeClock()
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            val opening = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var opens = 0
+            withSessions(core, setOf(42), writes = writes, nowMillis = { clock.now }, openDelay = {
+                if (++opens == 3) {
+                    opening.complete(Unit)
+                    release.await()
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val field = DynamicCoreSessions::class.java.getDeclaredField("stateLock").apply { isAccessible = true }
+                val lock = field.get(client) as kotlinx.coroutines.sync.Mutex
+                val send = async(clock) { client.send(alpha, RequestId("busy-catalog"), "must not be sent") }
+                opening.await()
+                lock.lock()
+                try {
+                    release.complete(Unit)
+                    yield()
+                    assertFalse(send.isCompleted)
+                    clock.advanceBy(15_000)
+                    assertTrue("Pending Send must return while the admission lock is still held", send.isCompleted)
+                    assertEquals(SendOutcome.NotAdmitted, send.await())
+                    assertTrue(promptWrites(writes).isEmpty())
+                } finally {
+                    send.cancel()
+                    lock.unlock()
+                }
+            }
+        }
+
+    @Test
+    fun longerRecheckStillRejectsAnOldLease() =
+        runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            var opens = 0
+            withSessions(core, setOf(42), writes = writes, nowMillis = { clock.now }, openDelay = {
+                if (++opens == 2) {
+                    clock.phase(stages, "identity path", 3_200)
+                    clock.phase(stages, "identity streamlocal", 2_400)
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val send = async(clock) { client.send(alpha, RequestId("old-lease"), "must not write") }
+                assertEquals("identity path", stages.receive())
+                clock.advanceBy(3_200)
+                assertEquals("identity streamlocal", stages.receive())
+                core.failNextTerminalGetFor = "t1"
+                (client as DynamicCoreSessions).refresh()
+                assertEquals(
+                    alpha.key,
+                    client.sessions.value
+                        .single()
+                        .unverifiedChatKey,
+                )
+                clock.advanceBy(2_400)
+                assertEquals(SendOutcome.Stale, send.await())
+                assertTrue(promptWrites(writes).isEmpty())
+                assertEquals(2, opens)
+            }
+        }
+
+    @Test
+    fun reservedActionDefersNewDuplicateSocketProbesWithoutBlockingBeta() = assertDuplicateDeferred(holdCore = false)
+
+    @Test
+    fun reservedActionDefersKnownDuplicateWhileItsFreshCoreListIsPending() = assertDuplicateDeferred(holdCore = true)
+
+    private fun assertDuplicateDeferred(holdCore: Boolean) =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 41, foreground = 42), record("t2", 50)))
+            val openingAlpha = CompletableDeferred<Unit>()
+            val releaseAlpha = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var holdNextAlpha = false
+            var failShell = false
+            var duplicateShellOpens = 0
+            withSessions(
+                core,
+                setOf(42, 50),
+                writes = writes,
+                openDelay = { pid ->
+                    if (pid == 42 && holdNextAlpha) {
+                        holdNextAlpha = false
+                        openingAlpha.complete(Unit)
+                        releaseAlpha.await()
+                    } else if (pid == 41 && failShell) {
+                        duplicateShellOpens++
+                        throw IOException("temporary SDK capacity failure")
+                    }
+                },
+            ) { client ->
+                val (a, b) = resolved(client).map { checkNotNull(it.chat) }
+                if (holdCore) core.holdNextListSuccess = true else holdNextAlpha = true
+                val action = async { client.send(a, RequestId("foreground-alpha"), "Alpha still writes") }
+                try {
+                    if (holdCore) core.listSuccessHeld.await() else openingAlpha.await()
+                    failShell = true
+                    (client as DynamicCoreSessions).refresh()
+                    assertEquals(0, duplicateShellOpens)
+                    assertEquals(
+                        a,
+                        client.sessions.value
+                            .first()
+                            .chat,
+                    )
+                    assertEquals(SendOutcome.Unknown, client.send(b, RequestId("foreground-beta"), "Beta still writes"))
+                    failShell = false
+                    if (holdCore) core.releaseListSuccess() else releaseAlpha.complete(Unit)
+                    assertEquals(SendOutcome.Unknown, action.await())
+                    val prompts = promptWrites(writes)
+                    assertEquals(2, prompts.size)
+                    assertTrue(prompts.first().contains("Beta still writes"))
+                    assertTrue(prompts.last().contains("Alpha still writes"))
+                } finally {
+                    action.cancelAndJoin()
+                    releaseAlpha.complete(Unit)
+                }
+            }
+        }
+
+    @Test
+    fun alreadyStartedShellProbeStillRevokesAReservedAction() = assertOverlappingSocketFailure(OverlapPublication.None)
+
+    @Test
+    fun deferredRefreshDoesNotSupersedeAlreadyStartedShellFailure() = assertOverlappingSocketFailure(OverlapPublication.Deferred)
+
+    @Test
+    fun actualNewerVerificationStillSupersedesAlreadyStartedShellFailure() = assertOverlappingSocketFailure(OverlapPublication.Verified)
+
+    private enum class OverlapPublication { None, Deferred, Verified }
+
+    private fun assertOverlappingSocketFailure(publication: OverlapPublication) =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 41, foreground = 42)))
+            val shellStarted = CompletableDeferred<Unit>()
+            val failShell = CompletableDeferred<Unit>()
+            val actionStarted = CompletableDeferred<Unit>()
+            val releaseAction = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var holdShell = false
+            var holdAction = false
+            var now = 0L
+            withSessions(core, setOf(42), writes = writes, nowMillis = { now }, openDelay = { pid ->
+                when {
+                    pid == 41 && holdShell -> {
+                        holdShell = false
+                        shellStarted.complete(Unit)
+                        failShell.await()
+                        throw IOException("already-started probe became unverified")
+                    }
+
+                    pid == 42 && holdAction -> {
+                        holdAction = false
+                        actionStarted.complete(Unit)
+                        releaseAction.await()
+                    }
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                now = 15_000 // Expire the original positive discovery before starting this refresh.
+                holdShell = true
+                val sessions = client as DynamicCoreSessions
+                val refresh = async { sessions.refresh() }
+                try {
+                    shellStarted.await()
+                    holdAction = true
+                    val action = async { client.send(alpha, RequestId("overlapping-failure"), "must not be sent") }
+                    actionStarted.await()
+                    when (publication) {
+                        OverlapPublication.None -> {
+                            Unit
+                        }
+
+                        OverlapPublication.Deferred -> {
+                            sessions.refresh()
+                            assertEquals(
+                                alpha,
+                                client.sessions.value
+                                    .single()
+                                    .chat,
+                            )
+                        }
+
+                        OverlapPublication.Verified -> {
+                            releaseAction.complete(Unit)
+                            assertEquals(SendOutcome.Unknown, action.await())
+                        }
+                    }
+                    failShell.complete(Unit)
+                    refresh.await()
+                    if (publication == OverlapPublication.Verified) {
+                        assertEquals(
+                            alpha,
+                            client.sessions.value
+                                .single()
+                                .chat,
+                        )
+                        assertEquals(1, promptWrites(writes).size)
+                        return@withSessions
+                    }
+                    assertEquals(
+                        alpha.key,
+                        client.sessions.value
+                            .single()
+                            .unverifiedChatKey,
+                    )
+                    releaseAction.complete(Unit)
+                    assertEquals(SendOutcome.Stale, action.await())
+                    assertTrue(promptWrites(writes).isEmpty())
+                } finally {
+                    failShell.complete(Unit)
+                    releaseAction.complete(Unit)
+                }
+            }
+        }
+
+    @Test
+    fun changedRootAndForegroundRolesRevokeBeforeAnyNewSocketVerification() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 41, foreground = 42)))
+            val actionOpening = CompletableDeferred<Unit>()
+            val releaseAction = CompletableDeferred<Unit>()
+            val refreshOpening = CompletableDeferred<Unit>()
+            val releaseRefresh = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var piOpens = 0
+            withSessions(core, setOf(42), writes = writes, openDelay = { pid ->
+                if (pid == 42) {
+                    when (++piOpens) {
+                        3 -> {
+                            actionOpening.complete(Unit)
+                            releaseAction.await()
+                        }
+
+                        4 -> {
+                            refreshOpening.complete(Unit)
+                            releaseRefresh.await()
+                        }
+                    }
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val action = async { client.send(alpha, RequestId("old-foreground-policy"), "must not be sent") }
+                try {
+                    actionOpening.await() // Send already verified and is opening its prompt socket.
+                    core.records = listOf(record("t1", 42, foreground = 41)) // Same PID set, different authority.
+                    val refresh = async { (client as DynamicCoreSessions).refresh() }
+                    refreshOpening.await()
+                    assertNull(
+                        "Core already observed the changed root/foreground roles",
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    releaseAction.complete(Unit)
+                    assertEquals(SendOutcome.Stale, action.await())
+                    assertTrue(promptWrites(writes).isEmpty())
+                    releaseRefresh.complete(Unit)
+                    refresh.await()
+                } finally {
+                    releaseAction.complete(Unit)
+                    releaseRefresh.complete(Unit)
+                }
+            }
+        }
+
+    @Test
+    fun terminalGetStartedAfterVerificationRevokesEvenFromAnOlderRefresh() =
+        assertLateCoreReadRevokes(listOf(record("t1", 42, foreground = 41)), ChatUnavailableReason.VERIFICATION_UNAVAILABLE)
+
+    @Test
+    fun nonLiveGetStartedAfterVerificationRevokesEvenFromAnOlderRefresh() =
+        assertLateCoreReadRevokes(
+            listOf(record("t1", 41, foreground = 42).replace("\"state\":\"live\"", "\"state\":\"exited\"")),
+            ChatUnavailableReason.INVALID_BINDING,
+        )
+
+    @Test
+    fun peerGetStartedAfterVerificationRevokesEvenFromAnOlderRefresh() =
+        assertLateCoreReadRevokes(
+            listOf(record("t1", 41, foreground = 42), record("t2", 50, foreground = 42)),
+            ChatUnavailableReason.AMBIGUOUS,
+        )
+
+    private fun assertLateCoreReadRevokes(
+        updated: List<String>,
+        reason: ChatUnavailableReason,
+    ) = runBlocking {
+        val core = DiscoveryCore(listOf(record("t1", 41, foreground = 42), record("t2", 50)))
+        val promptOpening = CompletableDeferred<Unit>()
+        val releasePrompt = CompletableDeferred<Unit>()
+        val writes = mutableListOf<String>()
+        var piOpens = 0
+        withSessions(core, setOf(42, 50), writes = writes, openDelay = { pid ->
+            if (pid == 42 && ++piOpens == 3) {
+                promptOpening.complete(Unit)
+                releasePrompt.await()
+            }
+        }) { client ->
+            val alpha = checkNotNull(resolved(client).first().chat)
+            val sessions = client as DynamicCoreSessions
+            core.holdNextListSuccess = true
+            val refresh = async { sessions.refresh() }
+            try {
+                core.listSuccessHeld.await()
+                val action = async { client.send(alpha, RequestId("newer-core-read"), "must not be sent") }
+                promptOpening.await()
+                core.records = updated + if (updated.size == 1) listOf(record("t2", 50)) else emptyList()
+                core.releaseListSuccess()
+                refresh.await()
+                assertEquals(
+                    reason,
+                    client.sessions.value
+                        .first { it.terminal == alpha.terminal }
+                        .chatUnavailableReason,
+                )
+                releasePrompt.complete(Unit)
+                assertEquals(SendOutcome.Stale, action.await())
+                assertTrue(promptWrites(writes).isEmpty())
+            } finally {
+                releasePrompt.complete(Unit)
+            }
+        }
+    }
+
+    @Test
+    fun olderChangedRolesGetResponseDoesNotRevokeNewerVerification() = assertOlderCoreResponseDoesNotRevoke(holdRoster = false)
+
+    @Test
+    fun olderMissingRosterResponseDoesNotRevokeNewerVerification() = assertOlderCoreResponseDoesNotRevoke(holdRoster = true)
+
+    private fun assertOlderCoreResponseDoesNotRevoke(holdRoster: Boolean) =
+        runBlocking {
+            val original = record("t1", 41, foreground = 42)
+            val core = DiscoveryCore(listOf(original))
+            val opening = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var piOpens = 0
+            withSessions(core, setOf(42), writes = writes, openDelay = { pid ->
+                if (pid == 42 && ++piOpens == 3) {
+                    opening.complete(Unit)
+                    release.await()
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                if (holdRoster) {
+                    core.records = emptyList()
+                    core.holdNextListSuccess = true
+                } else {
+                    core.records = listOf(record("t1", 42, foreground = 41))
+                    core.holdNextTerminalGetSuccessFor = "t1"
+                }
+                val older = async { (client as DynamicCoreSessions).refresh() }
+                try {
+                    if (holdRoster) core.listSuccessHeld.await() else core.terminalGetSuccessHeld.await()
+                    core.records = listOf(original)
+                    val action = async { client.send(alpha, RequestId("verified-after-older-rpc"), "send once") }
+                    opening.await()
+                    if (holdRoster) core.releaseListSuccess() else core.releaseTerminalGetSuccess()
+                    older.await()
+                    assertEquals(
+                        alpha,
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    release.complete(Unit)
+                    assertEquals(SendOutcome.Unknown, action.await())
+                    assertEquals(1, promptWrites(writes).size)
+                } finally {
+                    release.complete(Unit)
+                }
+            }
+        }
+
+    @Test
+    fun ordinaryCoreRemovalRevokesReservationBeforeAnUnrelatedSocketProbeFinishes() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            val alphaOpening = CompletableDeferred<Unit>()
+            val releaseAlpha = CompletableDeferred<Unit>()
+            val betaOpening = CompletableDeferred<Unit>()
+            val releaseBeta = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var hold = 0
+            withSessions(core, setOf(42, 50), writes = writes, openDelay = { pid ->
+                if (pid == hold) {
+                    hold = 0
+                    if (pid == 42) {
+                        alphaOpening.complete(Unit)
+                        releaseAlpha.await()
+                    } else {
+                        betaOpening.complete(Unit)
+                        releaseBeta.await()
+                    }
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).first().chat)
+                hold = 42
+                val action = async { client.send(alpha, RequestId("absent-alpha"), "must not be sent") }
+                alphaOpening.await()
+                try {
+                    core.records = listOf(record("t2", 50, foreground = 51))
+                    hold = 50
+                    val refresh = async { (client as DynamicCoreSessions).refresh() }
+                    betaOpening.await()
+                    assertTrue(client.sessions.value.none { it.terminal == alpha.terminal })
+                    releaseAlpha.complete(Unit)
+                    assertEquals(SendOutcome.Stale, action.await())
+                    assertTrue(promptWrites(writes).isEmpty())
+                    releaseBeta.complete(Unit)
+                    refresh.await()
+                } finally {
+                    releaseAlpha.complete(Unit)
+                    releaseBeta.complete(Unit)
+                }
+            }
+        }
+
+    @Test
+    fun cancellationReleasesDeferralAndRequestsRefresh() = assertDeferralReleased(expire = false)
+
+    @Test
+    fun expiryReleasesDeferralAndRequestsRefresh() = assertDeferralReleased(expire = true)
+
+    private fun assertDeferralReleased(expire: Boolean) =
+        runBlocking {
+            val clock = ProbeClock()
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val actionOpening = CompletableDeferred<Unit>()
+            val followUp = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var opens = 0
+            withSessions(core, setOf(42), writes = writes, nowMillis = { clock.now }, openDelay = {
+                when (++opens) {
+                    2 -> {
+                        actionOpening.complete(Unit)
+                        awaitCancellation()
+                    }
+
+                    3 -> {
+                        followUp.complete(Unit)
+                    }
+                }
+            }) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val action = async(clock) { client.send(alpha, RequestId("release-reservation"), "must not be sent") }
+                try {
+                    actionOpening.await()
+                    (client as DynamicCoreSessions).refresh()
+                    assertEquals(2, opens)
+                    if (expire) {
+                        clock.advanceBy(15_000)
+                        assertEquals(SendOutcome.NotAdmitted, action.await())
+                    } else {
+                        action.cancelAndJoin()
+                    }
+                    withTimeout(2_000) { followUp.await() }
+                    assertTrue(promptWrites(writes).isEmpty())
+                } finally {
+                    action.cancelAndJoin()
+                }
+            }
+        }
+
+    @Test
+    fun knownPiSocketTimeoutRevokesSendBeforeTheShellProbeFinishes() = assertKnownPiRevokesSendBeforeTheShellProbeFinishes(absent = false)
+
+    @Test
+    fun knownPiSocketAbsenceRevokesSendBeforeTheShellProbeFinishes() = assertKnownPiRevokesSendBeforeTheShellProbeFinishes(absent = true)
+
+    private fun assertKnownPiRevokesSendBeforeTheShellProbeFinishes(absent: Boolean) =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            val sendOpening = CompletableDeferred<Unit>()
+            val releaseSend = CompletableDeferred<Unit>()
+            val shellOpening = CompletableDeferred<Unit>()
+            val releaseShell = CompletableDeferred<Unit>()
+            val piUnverified = CompletableDeferred<Unit>()
+            var sendOpens = 0
+            var failPi = false
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                openDelay = { pid ->
+                    when {
+                        pid == 41 -> {
+                            shellOpening.complete(Unit)
+                            withContext(NonCancellable) { releaseShell.await() }
+                        }
+
+                        pid == 42 && failPi -> {
+                            failPi = false
+                            try {
+                                if (absent) throw PiSocketAbsent()
+                                awaitCancellation()
+                            } finally {
+                                piUnverified.complete(Unit)
+                            }
+                        }
+
+                        pid == 42 && sendOpens > 0 -> {
+                            if (--sendOpens == 0) {
+                                sendOpening.complete(Unit)
+                                releaseSend.await()
+                            }
+                        }
+                    }
+                },
+                inventory = MutableStateFlow(currentInventory("t1")),
+            ) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                val sessions = client as DynamicCoreSessions
+                sendOpens = 2 // Hold the prompt socket, after Send's identity probe.
+                val send = async { sessions.send(alpha, RequestId("older-send"), "must not reach Pi") }
+                try {
+                    sendOpening.await()
+                    core.records = listOf(record("t1", 41, foreground = 42))
+                    failPi = true
+                    val refresh = async { sessions.refresh() }
+                    shellOpening.await()
+                    piUnverified.await()
+                    yield() // Let the failure unwind from the socket opener to discovery.
+                    assertFalse(refresh.isCompleted)
+                    releaseSend.complete(Unit)
+                    val outcome = send.await()
+                    assertFalse("The shell probe must still be held at Send admission", refresh.isCompleted)
+                    assertTrue("No prompt may be written after losing verification of the known Pi", promptWrites(writes).isEmpty())
+                    assertEquals(SendOutcome.Stale, outcome)
+                    val pending = client.sessions.value.single()
+                    assertNull(pending.chat)
+                    assertEquals(alpha.key, pending.unverifiedChatKey)
+                    if (absent) {
+                        releaseShell.complete(Unit)
+                        refresh.await()
+                        val unavailable = client.sessions.value.single()
+                        assertEquals(ChatUnavailableReason.EXTENSION_OR_FORWARDING, unavailable.chatUnavailableReason)
+                        assertNull(unavailable.unverifiedChatKey)
+                    }
+                } finally {
+                    releaseShell.complete(Unit)
+                    releaseSend.complete(Unit)
+                }
+            }
+        }
+
+    @Test
     fun currentInventoryOmissionCannotBeUndoneByAnInFlightPiProbeOrOldSelection() =
         runBlocking {
             val catalog = MutableStateFlow(currentInventory("t1"))
@@ -597,7 +1417,12 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
-    fun removedWatchRowCannotDispatchFromASocketThatWasStillOpening() =
+    fun removedWatchRowCannotDispatchFromASocketThatWasStillOpening() = openingSendRejectsUnverifiedTarget(remove = true)
+
+    @Test
+    fun failedTerminalGetCannotDispatchFromASocketThatWasStillOpening() = openingSendRejectsUnverifiedTarget(remove = false)
+
+    private fun openingSendRejectsUnverifiedTarget(remove: Boolean) =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42)))
             core.document =
@@ -626,11 +1451,224 @@ class DynamicCoreSessionsTest {
                 core.releaseDocument()
                 withTimeout(2_000) { socketOpening.await() }
 
-                catalog.value = currentInventory()
-                client.sessions.first { it.isEmpty() }
+                if (remove) {
+                    catalog.value = currentInventory()
+                    client.sessions.first { it.isEmpty() }
+                } else {
+                    core.failNextTerminalGetFor = pi.terminal.id.value
+                    (client as DynamicCoreSessions).refresh()
+                    assertEquals(InventoryFreshness.CURRENT, client.inventoryFreshness.value)
+                    val unverified = client.sessions.value.single()
+                    assertNull(unverified.chat)
+                }
                 openSocket.complete(Unit)
                 assertEquals(SendOutcome.Stale, withTimeout(2_000) { pending.await() })
                 assertEquals(emptyList<String>(), promptWrites(writes))
+            }
+        }
+
+    @Test
+    fun olderSendProbeCannotRestoreBindingAfterBackgroundVerificationFails() = olderSendProbeIsRevoked(removeAndReturn = false)
+
+    @Test
+    fun olderSendProbeStaysRevokedAfterRemovedExactIdentityReturns() = olderSendProbeIsRevoked(removeAndReturn = true)
+
+    private fun olderSendProbeIsRevoked(removeAndReturn: Boolean) =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val catalog = MutableStateFlow(currentInventory("t1"))
+            val probeStarted = CompletableDeferred<Unit>()
+            val releaseProbe = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var holdProbe = false
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                openDelay = {
+                    if (holdProbe) {
+                        holdProbe = false
+                        probeStarted.complete(Unit)
+                        releaseProbe.await()
+                    }
+                },
+                inventory = catalog,
+            ) { client ->
+                val alpha = checkNotNull(resolved(client).single().chat)
+                holdProbe = true
+                val send = async { client.send(alpha, RequestId("older-probe"), "do not send") }
+                probeStarted.await()
+
+                val latest =
+                    if (removeAndReturn) {
+                        catalog.value = currentInventory()
+                        client.sessions.first { it.isEmpty() }
+                        catalog.value = currentInventory(alpha.terminal.id.value)
+                        client.sessions.first { options -> options.any { it.chat == alpha } }.single()
+                    } else {
+                        core.failNextTerminalGetFor = alpha.terminal.id.value
+                        (client as DynamicCoreSessions).refresh()
+                        client.sessions.value.single().also {
+                            assertNull(it.chat)
+                            assertEquals(alpha.key, it.unverifiedChatKey)
+                        }
+                    }
+                releaseProbe.complete(Unit)
+
+                val outcome = send.await()
+                assertEquals("The older probe must not overwrite the latest catalog entry", latest, client.sessions.value.single())
+                assertTrue("The older probe must not write a prompt", promptWrites(writes).isEmpty())
+                assertEquals(SendOutcome.Stale, outcome)
+            }
+        }
+
+    @Test
+    fun failedGetRevokesAnOlderSendBeforeRefreshWaitsForAPeerBridge() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            val catalog = MutableStateFlow(currentInventory("t1", "t2"))
+            val alphaProbing = CompletableDeferred<Unit>()
+            val releaseAlpha = CompletableDeferred<Unit>()
+            val betaProbing = CompletableDeferred<Unit>()
+            val releaseBeta = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var heldPid = 0
+            withSessions(
+                core,
+                setOf(42, 50),
+                writes = writes,
+                openDelay = { pid ->
+                    if (pid == heldPid) {
+                        heldPid = 0
+                        if (pid == 42) {
+                            alphaProbing.complete(Unit)
+                            releaseAlpha.await()
+                        } else {
+                            betaProbing.complete(Unit)
+                            releaseBeta.await()
+                        }
+                    }
+                },
+                inventory = catalog,
+            ) { client ->
+                val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
+                val sessions = client as DynamicCoreSessions
+                heldPid = 42
+                val olderSend = async { sessions.send(alpha, RequestId("older-alpha"), "do not send to Alpha") }
+                alphaProbing.await()
+
+                core.failNextTerminalGetFor = alpha.terminal.id.value
+                core.records = listOf(record("t1", 42), record("t2", 50, foreground = 51))
+                heldPid = 50
+                val background = async { sessions.refresh() }
+                betaProbing.await()
+                assertEquals(SendOutcome.Unknown, sessions.send(beta, RequestId("beta"), "Beta's prompt"))
+                releaseAlpha.complete(Unit)
+
+                val outcome = olderSend.await()
+                val prompts =
+                    promptWrites(writes).map {
+                        val prompt = Json.parseToJsonElement(it).jsonObject
+                        prompt.getValue("text").jsonPrimitive.content
+                    }
+                assertEquals("Only the unrelated verified Send may write", listOf("Beta's prompt"), prompts)
+                assertEquals(SendOutcome.Stale, outcome)
+                val unverified = sessions.sessions.value.first { it.terminal == alpha.terminal }
+                assertNull(unverified.chat)
+                assertEquals(alpha.key, unverified.unverifiedChatKey)
+                releaseBeta.complete(Unit)
+                background.await()
+            }
+        }
+
+    @Test
+    fun delayedGetFailureCannotRevokeNewerVerificationOfTheSameLeaf() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            withSessions(core, setOf(42), inventory = MutableStateFlow(currentInventory("t1"))) { client ->
+                val verified = resolved(client).single()
+                val sessions = client as DynamicCoreSessions
+                core.failNextTerminalGetFor = "t1"
+                core.holdNextTerminalGetFailure = true
+                val older = async { sessions.refresh() }
+                core.terminalGetFailureHeld.await()
+
+                sessions.refresh()
+                core.releaseTerminalGetFailure()
+                older.await()
+                assertEquals(verified, sessions.sessions.value.single())
+            }
+        }
+
+    @Test
+    fun unchangedRefreshAndPeerSendDoNotRevokeAnOlderSendProbe() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            val catalog = MutableStateFlow(currentInventory("t1", "t2"))
+            val probeStarted = CompletableDeferred<Unit>()
+            val releaseProbe = CompletableDeferred<Unit>()
+            val writes = mutableListOf<String>()
+            var holdAlpha = false
+            withSessions(
+                core,
+                setOf(42, 50),
+                writes = writes,
+                openDelay = { pid ->
+                    if (pid == 42 && holdAlpha) {
+                        holdAlpha = false
+                        probeStarted.complete(Unit)
+                        releaseProbe.await()
+                    }
+                },
+                inventory = catalog,
+            ) { client ->
+                val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
+                holdAlpha = true
+                val alphaSend = async { client.send(alpha, RequestId("alpha"), "Alpha's prompt") }
+                probeStarted.await()
+                (client as DynamicCoreSessions).refresh()
+                assertEquals(SendOutcome.Unknown, client.send(beta, RequestId("beta"), "Beta's prompt"))
+                releaseProbe.complete(Unit)
+                assertEquals(SendOutcome.Unknown, alphaSend.await())
+                val prompts = promptWrites(writes).map { Json.parseToJsonElement(it).jsonObject }
+                val recipients =
+                    prompts.map {
+                        val expected = it.getValue("expected").jsonObject
+                        expected.getValue("pid").jsonPrimitive.content
+                    }
+                val texts = prompts.map { it.getValue("text").jsonPrimitive.content }
+                assertEquals(listOf("50" to "Beta's prompt", "42" to "Alpha's prompt"), recipients.zip(texts))
+            }
+        }
+
+    @Test
+    fun failedPeerTerminalGetBlocksSendWithoutLosingExactAgentSelection() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
+            val catalog = MutableStateFlow(currentInventory("t1", "t2"))
+            val writes = mutableListOf<String>()
+            withSessions(core, setOf(42, 50), writes = writes, inventory = catalog) { client ->
+                val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
+                val controller = chatController(client)
+                val state = controller.state
+                assertTrue(controller.selectAgent(alpha.key))
+                state.first { it.option?.chat?.key == alpha.key && it.draft?.editable == true }
+                val draft = "keep Alpha's draft"
+                assertTrue(controller.editDraft(alpha, draft))
+                state.first { it.canSend && it.draft?.text == draft }
+
+                core.failNextTerminalGetFor = beta.terminal.id.value
+                assertEquals(SendOutcome.Stale, client.send(alpha, RequestId("peer-unverified"), draft))
+                val unverified = state.first { view -> view.sessions.any { it.terminal == alpha.terminal && it.chat == null } }
+                assertFalse(unverified.canSend)
+                assertNull(unverified.draft)
+                assertTrue(promptWrites(writes).isEmpty())
+
+                (client as DynamicCoreSessions).refresh()
+                val recovered = state.first { view -> view.sessions.any { it.chat?.key == alpha.key } }
+                assertEquals("A temporary peer failure must not close Alpha's exact route", alpha.key, recovered.option?.chat?.key)
+                assertEquals(draft, recovered.draft?.text)
+                assertTrue(recovered.canSend)
             }
         }
 
@@ -869,11 +1907,52 @@ class DynamicCoreSessionsTest {
     @Test
     fun competingTimeoutBlocksAValidCandidate() =
         runBlocking {
+            val clock = ProbeClock()
+            val stages = Channel<String>(Channel.UNLIMITED)
             val core = DiscoveryCore(listOf(record("t1", 50, 51)))
-            withSessions(core, setOf(50, 51), openDelay = { if (it == 51) delay(6_000) }) { client ->
+            withSessions(
+                core,
+                setOf(50, 51),
+                openDelay = { if (it == 51) clock.phase(stages, "hung competing Pi", 60_000) },
+                nowMillis = { clock.now },
+                backgroundDispatcher = clock,
+            ) { client ->
+                assertEquals("hung competing Pi", stages.receive())
+                clock.advanceBy(10_000)
                 val option = resolved(client).single()
                 assertNull(option.chat)
-                assertEquals(ChatUnavailableReason.AMBIGUOUS, option.chatUnavailableReason)
+                assertEquals(ChatUnavailableReason.VERIFICATION_UNAVAILABLE, option.chatUnavailableReason)
+            }
+        }
+
+    @Test
+    fun unverifiedCompetitorBlocksSendUntilFreshVerification() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 50, 51)))
+            val writes = mutableListOf<String>()
+            var failShell = false
+            withSessions(
+                core,
+                setOf(51),
+                writes = writes,
+                openDelay = { pid -> if (pid == 50 && failShell) throw IOException("transient SSH open failure") },
+            ) { client ->
+                val known = checkNotNull(resolved(client).single().chat)
+                failShell = true
+                assertEquals(SendOutcome.Stale, client.send(known, RequestId("uncertain-competitor"), "must not write"))
+                assertTrue(promptWrites(writes).isEmpty())
+                val unverified = client.sessions.value.single()
+                assertEquals(ChatUnavailableReason.VERIFICATION_UNAVAILABLE, unverified.chatUnavailableReason)
+                assertNull(unverified.chat)
+                assertEquals(known.key, unverified.unverifiedChatKey)
+                failShell = false
+                (client as DynamicCoreSessions).refresh()
+                assertEquals(
+                    known,
+                    client.sessions.value
+                        .single()
+                        .chat,
+                )
             }
         }
 
@@ -939,15 +2018,27 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
-    fun freshCoreCollisionPreventsSelectedSendBeforeBackgroundRefresh() =
+    fun freshCoreCollisionPreventsSelectedSendBeforeBackgroundRefresh() = confirmedCollisionBlocksSend(peerLookupFails = false)
+
+    @Test
+    fun failedPeerLookupDoesNotHideAConfirmedCollision() = confirmedCollisionBlocksSend(peerLookupFails = true)
+
+    private fun confirmedCollisionBlocksSend(peerLookupFails: Boolean) =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42)))
             val writes = mutableListOf<String>()
             withSessions(core, setOf(42), writes = writes) { client ->
                 val original = checkNotNull(resolved(client).single().chat)
                 core.records = core.records + record("t2", 42)
+                if (peerLookupFails) {
+                    core.records = core.records + record("t3", 50)
+                    core.failNextTerminalGetFor = "t3"
+                }
 
                 assertEquals(SendOutcome.Stale, client.send(original, RequestId("request"), "hello"))
+                val unavailable = client.sessions.value.single()
+                assertEquals(ChatUnavailableReason.AMBIGUOUS, unavailable.chatUnavailableReason)
+                assertNull(unavailable.unverifiedChatKey)
                 assertEquals(emptyList<String>(), promptWrites(writes))
             }
         }
@@ -1353,7 +2444,7 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
-    fun unavailableSocketIsRetriedAfterOneMinuteOfBackgroundDiscovery() =
+    fun absentSocketIsRecheckedOnTheNextBackgroundDiscovery() =
         runBlocking {
             val transport = DiscoveryCore(listOf(record("t1", 42)))
             val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
@@ -1366,22 +2457,23 @@ class DynamicCoreSessionsTest {
                     val client =
                         DynamicCoreSessions.create(checkNotNull(core), background, nowMillis = { now }) { pid ->
                             opens++
-                            if (!available) throw IOException("no socket")
+                            if (!available) throw PiSocketAbsent()
                             IdentityReply(pid, mutableListOf(), "100", "t1")
                         }
                     assertEquals(ChatUnavailableReason.EXTENSION_OR_FORWARDING, resolved(client).single().chatUnavailableReason)
                     assertEquals(1, opens)
-                    available = true
-                    for (millis in 5_000L..55_000L step 5_000L) {
-                        now = millis
-                        client.refresh()
-                    }
-                    now = 59_999
-                    client.refresh()
-                    assertEquals(1, opens)
-                    now = 60_000
+                    now = 5_000
                     client.refresh()
                     assertEquals(2, opens)
+                    assertNull(
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                    available = true
+                    now = 10_000
+                    client.refresh()
+                    assertEquals(3, opens)
                     assertEquals(
                         live("t1", 42),
                         client.sessions.value
@@ -1397,7 +2489,77 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
-    fun cachedMissingShellDoesNotHideForegroundAndSendRechecksCompetitor() =
+    fun absentOldPidDoesNotHideAReplacementTerminalReusingThatPid() =
+        runBlocking {
+            val transport = DiscoveryCore(listOf(record("t1", 42)))
+            val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+            val core = HerdrSession.connect(transport, framed = true)
+            var terminal: String? = null
+            try {
+                withTimeout(4_000) {
+                    val client =
+                        DynamicCoreSessions.create(core, background, nowMillis = { 0L }) { pid ->
+                            val identityTerminal = terminal ?: throw PiSocketAbsent()
+                            IdentityReply(pid, mutableListOf(), "100", identityTerminal)
+                        }
+                    assertNull(resolved(client).single().chat)
+                    transport.records = emptyList()
+                    client.refresh()
+                    assertTrue(client.sessions.value.isEmpty())
+                    terminal = "t2"
+                    transport.records = listOf(record("t2", 42))
+                    client.refresh()
+                    assertEquals(
+                        "A past absence cannot hide a new terminal",
+                        live("t2", 42),
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                }
+            } finally {
+                background.cancel()
+                core.close()
+                transport.close()
+            }
+        }
+
+    @Test
+    fun transientOpenFailureDoesNotHideALivePiUntilTheAbsenceCacheExpires() =
+        runBlocking {
+            val transport = DiscoveryCore(listOf(record("t1", 42)))
+            val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+            var now = 0L
+            var available = false
+            val core = HerdrSession.connect(transport, framed = true)
+            try {
+                withTimeout(4_000) {
+                    val client =
+                        DynamicCoreSessions.create(core, background, nowMillis = { now }) { pid ->
+                            if (!available) throw IOException("transient SSH open failure")
+                            IdentityReply(pid, mutableListOf(), "100", "t1")
+                        }
+                    assertNull(resolved(client).single().chat)
+                    available = true
+                    now = 5_000
+                    client.refresh()
+                    assertEquals(
+                        "A successful next probe must make the Pi actionable",
+                        live("t1", 42),
+                        client.sessions.value
+                            .single()
+                            .chat,
+                    )
+                }
+            } finally {
+                background.cancel()
+                core.close()
+                transport.close()
+            }
+        }
+
+    @Test
+    fun missingShellDoesNotHideForegroundAndSendRechecksCompetitor() =
         runBlocking {
             val transport = DiscoveryCore(listOf(record("t1", 42, 50)))
             val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
@@ -1410,7 +2572,7 @@ class DynamicCoreSessionsTest {
                     val client =
                         DynamicCoreSessions.create(checkNotNull(core), background, nowMillis = { 0L }) { pid ->
                             opens[pid] = (opens[pid] ?: 0) + 1
-                            if (pid == 42 && !shellAvailable) throw IOException("no socket")
+                            if (pid == 42 && !shellAvailable) throw PiSocketAbsent()
                             IdentityReply(pid, writes, "100", "t1")
                         }
                     val foreground = checkNotNull(resolved(client).single().chat)
@@ -1538,21 +2700,35 @@ class DynamicCoreSessionsTest {
         openDelay: suspend (Int) -> Unit = {},
         inventory: Flow<CoreInventory>? = null,
         timeoutMillis: Long = 12_000,
+        nowMillis: (() -> Long)? = null,
+        backgroundDispatcher: CoroutineDispatcher? = null,
         test: suspend CoroutineScope.(SessionClient) -> Unit,
     ) {
-        val background = CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+        val context = if (backgroundDispatcher == null) coroutineContext else coroutineContext + backgroundDispatcher
+        val background = CoroutineScope(context + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+        val open: suspend (Int) -> ByteStreamTransport = { pid ->
+            beforeOpen()
+            openDelay(pid)
+            if (pid !in available) throw PiSocketAbsent()
+            IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
+        }
         try {
             withTimeout(timeoutMillis) {
-                CoreConnection(
-                    openCore = { core },
-                    openSocket = { pid ->
-                        beforeOpen()
-                        openDelay(pid)
-                        if (pid !in available) throw IOException("no socket")
-                        IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
-                    },
-                    inventorySource = { inventory },
-                ).withCore { connected -> background.test(connected.sessions(background)) }
+                if (nowMillis == null) {
+                    CoreConnection(
+                        openCore = { core },
+                        openSocket = open,
+                        inventorySource = { inventory },
+                    ).withCore { connected -> background.test(connected.sessions(background)) }
+                } else {
+                    val framed = HerdrSession.connect(core, framed = true)
+                    try {
+                        background.test(DynamicCoreSessions.create(framed, background, nowMillis, inventory = inventory, openSocket = open))
+                    } finally {
+                        framed.close()
+                        core.close()
+                    }
+                }
             }
         } finally {
             background.cancel()
@@ -1627,11 +2803,19 @@ private class DiscoveryCore(
     var documentUnavailable = false
     var documentHangs = false
     var listUnavailable = false
+
+    @Volatile var failNextTerminalGetFor: String? = null
+    var holdNextTerminalGetFailure = false
+    var holdNextTerminalGetSuccessFor: String? = null
     var holdNextListFailure = false
     var holdNextListSuccess = false
     val documentHeld = CompletableDeferred<Unit>()
     val listFailureHeld = CompletableDeferred<Unit>()
     val listSuccessHeld = CompletableDeferred<Unit>()
+    val terminalGetFailureHeld = CompletableDeferred<Unit>()
+    val terminalGetSuccessHeld = CompletableDeferred<Unit>()
+    private var heldTerminalGetFailure: ByteArray? = null
+    private var heldTerminalGetSuccess: ByteArray? = null
     private var heldDocument: ByteArray? = null
     private var heldListFailure: ByteArray? = null
     private var heldListSuccess: ByteArray? = null
@@ -1646,6 +2830,14 @@ private class DiscoveryCore(
 
     suspend fun releaseDocument() {
         replies.send(checkNotNull(heldDocument))
+    }
+
+    suspend fun releaseTerminalGetSuccess() {
+        replies.send(checkNotNull(heldTerminalGetSuccess))
+    }
+
+    suspend fun releaseTerminalGetFailure() {
+        replies.send(checkNotNull(heldTerminalGetFailure))
     }
 
     fun terminalFor(pid: Int): String =
@@ -1736,13 +2928,35 @@ private class DiscoveryCore(
                             .jsonObject
                             .getValue("terminal")
                             .jsonPrimitive.content
-                    records.single {
-                        Json
-                            .parseToJsonElement(it)
-                            .jsonObject
-                            .getValue("address")
-                            .jsonPrimitive.content == target
+                    if (target == failNextTerminalGetFor) {
+                        failNextTerminalGetFor = null
+                        val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"error":{"code":-32000,"message":"unavailable"}}"""
+                        val frame = codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray()))
+                        if (holdNextTerminalGetFailure) {
+                            holdNextTerminalGetFailure = false
+                            heldTerminalGetFailure = frame
+                            terminalGetFailureHeld.complete(Unit)
+                        } else {
+                            replies.send(frame)
+                        }
+                        return length
                     }
+                    val terminal =
+                        records.single {
+                            Json
+                                .parseToJsonElement(it)
+                                .jsonObject
+                                .getValue("address")
+                                .jsonPrimitive.content == target
+                        }
+                    if (target == holdNextTerminalGetSuccessFor) {
+                        holdNextTerminalGetSuccessFor = null
+                        val reply = """{"jsonrpc":"2.0","id":${request.getValue("id")},"result":$terminal}"""
+                        heldTerminalGetSuccess = codec.encode(BinaryFrame(0u, 0u, reply.encodeToByteArray()))
+                        terminalGetSuccessHeld.complete(Unit)
+                        return length
+                    }
+                    terminal
                 }
 
                 else -> {
@@ -1826,4 +3040,72 @@ private class IdentityReply(
     }
 
     override fun close() = Unit
+}
+
+@OptIn(InternalCoroutinesApi::class)
+private class ProbeClock :
+    CoroutineDispatcher(),
+    Delay {
+    private class Task(
+        val time: Long,
+        val sequence: Long,
+        val block: Runnable,
+    )
+
+    private val tasks = PriorityQueue<Task>(compareBy({ it.time }, { it.sequence }))
+    private var sequence = 0L
+
+    @Volatile var now = 0L
+        private set
+
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = false
+
+    override fun dispatch(
+        context: CoroutineContext,
+        block: Runnable,
+    ) = block.run()
+
+    override fun invokeOnTimeout(
+        timeMillis: Long,
+        block: Runnable,
+        context: CoroutineContext,
+    ): DisposableHandle =
+        synchronized(tasks) {
+            val task = Task(now + timeMillis, sequence++, block)
+            tasks.add(task)
+            DisposableHandle { synchronized(tasks) { tasks.remove(task) } }
+        }
+
+    override fun scheduleResumeAfterDelay(
+        timeMillis: Long,
+        continuation: CancellableContinuation<Unit>,
+    ) {
+        val handle = invokeOnTimeout(timeMillis, Runnable { continuation.resume(Unit) }, continuation.context)
+        continuation.invokeOnCancellation { handle.dispose() }
+    }
+
+    suspend fun phase(
+        stages: Channel<String>,
+        stage: String,
+        millis: Long,
+    ) = suspendCancellableCoroutine { continuation ->
+        scheduleResumeAfterDelay(millis, continuation)
+        check(stages.trySend(stage).isSuccess)
+    }
+
+    fun advanceBy(millis: Long) {
+        val end = synchronized(tasks) { now + millis }
+        while (true) {
+            val task =
+                synchronized(tasks) {
+                    val next = tasks.peek()
+                    if (next == null || next.time > end) {
+                        now = end
+                        return
+                    }
+                    tasks.remove().also { now = it.time }
+                }
+            task.block.run()
+        }
+    }
 }

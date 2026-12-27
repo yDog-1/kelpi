@@ -21,6 +21,7 @@ internal fun inboxEmptyState(
             it.chat == null &&
                 when (it.chatUnavailableReason) {
                     ChatUnavailableReason.INVALID_BINDING,
+                    ChatUnavailableReason.VERIFICATION_UNAVAILABLE,
                     ChatUnavailableReason.EXTENSION_OR_FORWARDING,
                     ChatUnavailableReason.AMBIGUOUS,
                     null,
