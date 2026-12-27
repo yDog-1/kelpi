@@ -38,6 +38,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class PiSessionClientTest {
     private val session = LiveSession(TerminalTarget(TerminalId("term")), PiProcess(42, "100"), PiSessionId("pi"), BranchLeafId("leaf"))
@@ -666,6 +667,79 @@ class PiSessionClientTest {
             assertEquals("recovered", (client.runs.value[session.key] as ChatRun.Settled).text.value)
             assertTrue(sent.last().contains("\"op\":\"status\""))
             assertEquals(2, sent.size)
+        }
+
+    @Test
+    fun failedPromptOpenDoesNotCreateAnUncertainRunOrCheckpoint() =
+        runBlocking {
+            val checkpoints = PiTurnCheckpoints()
+            var opens = 0
+            val client =
+                PiSessionClient(session, this, turns = checkpoints) {
+                    opens++
+                    throw IOException("pre-admission phase timed out")
+                }
+            assertEquals(SendOutcome.NotAdmitted, client.send(session, request, "prompt"))
+            assertEquals(null, client.runs.value[session.key])
+            assertEquals(null, checkpoints[session.key])
+            assertEquals(1, opens)
+        }
+
+    @Test
+    fun cancelledCallerCannotSendAfterItsPromptOpenResumes() =
+        runBlocking {
+            val checkpoints = PiTurnCheckpoints()
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val written = mutableListOf<String>()
+            val client =
+                PiSessionClient(session, this, turns = checkpoints) {
+                    entered.complete(Unit)
+                    release.await()
+                    ScriptedTransport(written, "")
+                }
+            val send = async { client.send(session, request, "must not be sent") }
+            entered.await()
+            send.cancelAndJoin()
+            release.complete(Unit)
+            yield()
+            assertTrue("A cancelled pending caller cannot leave a detached prompt write", written.isEmpty())
+            assertEquals(null, checkpoints[session.key])
+        }
+
+    @Test
+    fun cancellationAfterPromptWriteDoesNotCancelItsSessionWorker() =
+        runBlocking {
+            val checkpoints = PiTurnCheckpoints()
+            val reading = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val sent = mutableListOf<String>()
+            val client =
+                PiSessionClient(session, this, turns = checkpoints) {
+                    val delegate = ScriptedTransport(sent, "")
+                    object : ByteStreamTransport by delegate {
+                        override suspend fun read(
+                            destination: ByteArray,
+                            offset: Int,
+                            length: Int,
+                        ): Int {
+                            reading.complete(Unit)
+                            release.await()
+                            return delegate.read(destination, offset, length)
+                        }
+                    }
+                }
+            val send = async { client.send(session, request, "one prompt") }
+            reading.await()
+            send.cancelAndJoin()
+            assertEquals(1, sent.size)
+            assertEquals(null, client.runs.value[session.key])
+            release.complete(Unit)
+            val interrupted = client.runs.first { it[session.key] is ChatRun.Interrupted }
+            assertEquals(request, interrupted[session.key]?.request)
+            assertTrue(checkpoints[session.key] is PiTurnCheckpoint.Interrupted)
+            assertTrue(client.send(session, RequestId("retry"), "must not replay") is SendOutcome.Rejected)
+            assertEquals(1, sent.size)
         }
 
     @Test

@@ -23,15 +23,15 @@ class PiSocketTrustTest {
     fun `checks the filesystem again before every new streamlocal channel`() =
         withEndpoint {
             Files.delete(dir)
-            assertBlocked()
+            assertAbsent()
             Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(privateDir))
-            assertBlocked()
+            assertAbsent()
             withSocket {
                 val forward = checkPath()
                 assertEquals(listOf(Command.PiSocket(socket.toString())), forward)
             }
             Files.delete(socket)
-            assertBlocked()
+            assertAbsent()
         }
 
     @Test
@@ -78,9 +78,67 @@ class PiSocketTrustTest {
         }
 
     @Test
+    fun `stat failure on an existing socket is not absence`() =
+        withEndpoint {
+            withSocket {
+                failSocketStat()
+                assertBlocked()
+            }
+        }
+
+    @Test
+    fun `failed directory enumeration cannot report absence`() =
+        withEndpoint {
+            failFind()
+            assertBlocked()
+        }
+
+    @Test
+    fun `absence marker without exit status is unverified`() =
+        runBlocking {
+            val reply = VerificationReply("absent 42\n".encodeToByteArray())
+            val result = runCatching { openVerifiedPiSocket(42) { reply } }
+            assertTrue(reply.closed)
+            assertFalse("EOF is not a successful verifier exit", result.exceptionOrNull() is PiSocketAbsent)
+            assertTrue(result.isFailure)
+        }
+
+    @Test
+    fun `complete absence marker requires successful exec completion`() =
+        runBlocking {
+            for (status in listOf(-1, 1, 0)) {
+                val reply = VerificationReply("absent 42\n".encodeToByteArray())
+                val result =
+                    runCatching {
+                        openVerifiedPiSocket(42, exitStatus = {
+                            assertFalse(reply.closed)
+                            status
+                        }) { command ->
+                            assertEquals(Command.VerifyPiSocketPath(42), command)
+                            reply
+                        }
+                    }
+                assertTrue(reply.closed)
+                assertTrue(result.isFailure)
+                assertEquals(status == 0, result.exceptionOrNull() is PiSocketAbsent)
+            }
+        }
+
+    @Test
     fun `rejects malformed truncated and overlong verification replies without forwarding`() =
         runBlocking {
-            for (output in listOf("relative/.kelpi-pi/42.sock\n", "/h/.kelpi-pi/43.sock\n", "/h/.kelpi-pi/42.sock", "x".repeat(108))) {
+            val invalid =
+                listOf(
+                    "",
+                    "absent 42",
+                    "absent 43\n",
+                    "absent 42\ntrailing",
+                    "relative/.kelpi-pi/42.sock\n",
+                    "/h/.kelpi-pi/43.sock\n",
+                    "/h/.kelpi-pi/42.sock",
+                    "x".repeat(108),
+                )
+            for (output in invalid) {
                 val reply = VerificationReply(output.encodeToByteArray())
                 val result =
                     runCatching {
@@ -146,6 +204,21 @@ class PiSocketTrustTest {
             )
         }
 
+        fun failSocketStat() {
+            installCommand(
+                "stat",
+                $$"""
+                PATH="$KELPI_TEST_ORIGINAL_PATH"
+                case "$4" in */42.sock) exit 1 ;; esac
+                exec stat "$@"
+                """.trimIndent(),
+            )
+        }
+
+        fun failFind() {
+            installCommand("find", "exit 1")
+        }
+
         private fun installCommand(
             name: String,
             script: String,
@@ -171,7 +244,14 @@ class PiSocketTrustTest {
             assertEquals(emptyList<Command.PiSocket>(), forwards)
         }
 
-        fun checkPath(expectTrusted: Boolean = true): List<Command.PiSocket> =
+        fun assertAbsent() {
+            assertEquals(emptyList<Command.PiSocket>(), checkPath(expectTrusted = false, expectAbsent = true))
+        }
+
+        fun checkPath(
+            expectTrusted: Boolean = true,
+            expectAbsent: Boolean = false,
+        ): List<Command.PiSocket> =
             runBlocking {
                 val process =
                     ProcessBuilder(piSocketVerificationCommand(42))
@@ -183,11 +263,12 @@ class PiSocketTrustTest {
                             env["HOME"] = bin.toString()
                             env["XDG_RUNTIME_DIR"] = bin.toString()
                         }.start()
-                val output =
+                val (output, status) =
                     try {
                         assertTrue(process.waitFor(5, TimeUnit.SECONDS))
-                        assertEquals(expectTrusted, process.exitValue() == 0)
-                        process.inputStream.readAllBytes()
+                        val exit = process.exitValue()
+                        assertEquals(expectTrusted || expectAbsent, exit == 0)
+                        process.inputStream.readAllBytes() to exit
                     } finally {
                         if (process.isAlive) process.destroyForcibly()
                     }
@@ -195,7 +276,7 @@ class PiSocketTrustTest {
                 val forwards = mutableListOf<Command.PiSocket>()
                 val result =
                     runCatching {
-                        openVerifiedPiSocket(42) { command ->
+                        openVerifiedPiSocket(42, exitStatus = { status }) { command ->
                             when (command) {
                                 Command.CORE -> {
                                     error("Verification requested a Core channel")
@@ -214,7 +295,12 @@ class PiSocketTrustTest {
                         }.close()
                     }
                 assertTrue(reply.closed)
-                if (expectTrusted) result.getOrThrow() else assertFalse(result.isSuccess)
+                if (expectTrusted) {
+                    result.getOrThrow()
+                } else {
+                    assertFalse(result.isSuccess)
+                    assertEquals(expectAbsent, result.exceptionOrNull() is PiSocketAbsent)
+                }
                 forwards
             }
     }

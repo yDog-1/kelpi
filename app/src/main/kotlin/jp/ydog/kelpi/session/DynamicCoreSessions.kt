@@ -20,9 +20,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -30,6 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
+import java.util.concurrent.atomic.AtomicLong
 
 /** Bind only terminals local to the Core reached through this SSH connection. */
 internal class DynamicCoreSessions private constructor(
@@ -42,7 +44,7 @@ internal class DynamicCoreSessions private constructor(
     private val watchesInventory: Boolean,
 ) : SessionClient {
     private val stateLock = Mutex()
-    private val targetLocks = mutableMapOf<TerminalTarget, Mutex>()
+    private val targetActions = mutableMapOf<TerminalTarget, TargetAction>()
     private val probeLimit = Semaphore(4)
     override val layout = MutableStateFlow(LayoutState())
     override val inventoryFreshness = MutableStateFlow(if (watchesInventory) InventoryFreshness.UNKNOWN else InventoryFreshness.CURRENT)
@@ -54,17 +56,59 @@ internal class DynamicCoreSessions private constructor(
     override val sessions = MutableStateFlow(initial.map { SessionOption(it, null, ChatUnavailableReason.CHECKING) })
     override val runs = MutableStateFlow<Map<ChatSessionKey, ChatRun>>(emptyMap())
     private var bindings = emptyMap<TerminalTarget, Binding>()
+    private var verifiedChats = emptyMap<TerminalTarget, VerifiedChat>()
     private val clients = mutableMapOf<ChatSessionKey, PiSessionClient>()
     private val collectors = mutableMapOf<ChatSessionKey, Job>()
-    private val negativeUntil = linkedMapOf<Int, Long>()
     private var positive = emptyMap<TerminalTarget, PositiveDiscovery>()
     private var generation = 0L
+
+    // Request-start order, independent of the refresh generation used to publish whole snapshots.
+    private val readOrder = AtomicLong()
+    private var latestOrdinaryRoster = 0L
     private var snapshotGeneration = 0L
     private var workingTargets = emptySet<TerminalTarget>()
     private var layoutGeneration = 0L
     private var lastLayoutDocument: JsonElement? = null
 
+    private class TargetAction {
+        val mutex = Mutex()
+
+        @Volatile
+        var verification: Verification? = null
+    }
+
+    private class Verification(
+        val lease: VerifiedChat,
+        previousCandidates: Candidates?,
+    ) {
+        // The old sample can identify a duplicate but never authorizes Send.
+        @Volatile
+        var candidate: Candidates? = previousCandidates
+
+        private var finished = false
+        private var deferred = false
+
+        @Synchronized
+        fun defer(): Boolean {
+            if (finished) return false
+            deferred = true
+            return true
+        }
+
+        @Synchronized
+        fun finish(): Boolean {
+            finished = true
+            return deferred
+        }
+    }
+
+    private class VerifiedChat(
+        val session: LiveSession,
+        var evidence: Evidence,
+    )
+
     private data class Binding(
+        val candidate: Candidates,
         val attachment: PiAttachment,
         val client: PiSessionClient,
         val requireForeground: Boolean,
@@ -78,22 +122,54 @@ internal class DynamicCoreSessions private constructor(
         val verified: Boolean = true,
     )
 
+    private data class Roster(
+        val terminals: List<Terminal>,
+        val startedAt: Long,
+    )
+
+    private data class CoreRead(
+        val candidate: Candidates,
+        val startedAt: Long,
+    )
+
+    private data class CoreEvidence(
+        val rosterStartedAt: Long,
+        val gets: Map<TerminalTarget, Long>,
+    ) {
+        fun floorFor(target: TerminalTarget): Long = gets[target] ?: rosterStartedAt
+    }
+
+    private data class Evidence(
+        val core: CoreEvidence,
+        val sockets: Map<Int, Long>,
+    )
+
+    private data class SocketRead(
+        val attempt: Attempt,
+        val startedAt: Long?,
+    )
+
     private sealed interface Attempt {
         data class Attached(
             val attachment: PiAttachment,
         ) : Attempt
 
-        data object Unavailable : Attempt
+        data object Absent : Attempt
+
+        data object Unverified : Attempt
 
         data object Invalid : Attempt
 
         data object TimedOut : Attempt
+
+        data object Deferred : Attempt
     }
 
     private data class Discovery(
         val candidate: Candidates,
         val attachment: PiAttachment?,
         val reason: ChatUnavailableReason?,
+        val evidence: Evidence? = null,
     )
 
     private data class PositiveDiscovery(
@@ -135,7 +211,7 @@ internal class DynamicCoreSessions private constructor(
                         } catch (_: Exception) {
                             // A failed background sample must not erase a healthy binding.
                         }
-                        if (inventory == null) delay(5_000) else withTimeoutOrNull(5_000) { client.refreshRequested.receive() }
+                        withTimeoutOrNull(5_000) { client.refreshRequested.receive() }
                     }
                 }
             }
@@ -147,10 +223,84 @@ internal class DynamicCoreSessions private constructor(
         private fun List<Terminal>.targets(): List<TerminalTarget> = map { TerminalTarget(TerminalId(it.address)) }.distinct()
     }
 
-    private suspend fun sample(targets: List<TerminalTarget>): List<Candidates> =
+    private suspend fun roster(): Roster {
+        val startedAt = readOrder.incrementAndGet()
+        return Roster(liveTerminals(core), startedAt)
+    }
+
+    private suspend fun sample(
+        targets: List<TerminalTarget>,
+        background: Boolean = false,
+    ): List<CoreRead> =
         coroutineScope {
-            targets.map { target -> async { candidates(target) } }.awaitAll()
+            targets
+                .map { target ->
+                    async {
+                        readCandidate(target).also { read ->
+                            if (background) stateLock.withLock { observeBackgroundRead(read) }
+                        }
+                    }
+                }.awaitAll()
         }
+
+    private fun observeBackgroundRead(read: CoreRead) {
+        val candidate = read.candidate
+        val target = candidate.target
+        val known = verifiedChats[target]
+        val reservation = targetActions[target]?.verification
+        if (known != null && read.startedAt >= known.evidence.core.floorFor(target)) {
+            val reason =
+                when {
+                    candidate.reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE -> candidate.reason
+
+                    reservation?.lease !== known -> null
+
+                    candidate.reason != null -> candidate.reason
+
+                    known.session.process.pid !in candidate.pids -> ChatUnavailableReason.INVALID_BINDING
+
+                    bindings[target]?.candidate?.let { it != candidate } == true ||
+                        reservation.candidate?.let { it != candidate } == true -> ChatUnavailableReason.VERIFICATION_UNAVAILABLE
+
+                    else -> null
+                }
+            if (reason != null) revokeVerification(known, reason)
+        }
+        // A new peer observation can contradict the reserved target even if the refresh's own
+        // read of that target was older. Compare it with the verification's read of this peer.
+        for ((other, action) in targetActions) {
+            if (other == target) continue
+            val pending = action.verification ?: continue
+            val peerFloor =
+                pending.lease.evidence.core
+                    .floorFor(target)
+            if (read.startedAt >= peerFloor && pending.candidate?.pids?.any { it in candidate.pids } == true) {
+                revokeVerification(pending.lease, ChatUnavailableReason.AMBIGUOUS)
+            }
+        }
+    }
+
+    private fun revokeVerification(
+        lease: VerifiedChat,
+        reason: ChatUnavailableReason,
+    ) {
+        val target = lease.session.terminal
+        if (verifiedChats[target] !== lease || inventoryFreshness.value != InventoryFreshness.CURRENT) return
+        positive = positive - target
+        publishCatalog(
+            sessions.value.map { option ->
+                if (option.terminal != target) {
+                    option
+                } else {
+                    option.copy(
+                        chat = null,
+                        chatUnavailableReason = reason,
+                        unverifiedChatKey = lease.session.key.takeIf { reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE },
+                    )
+                }
+            },
+        )
+    }
 
     private suspend fun readLayoutDocument(): JsonElement? =
         try {
@@ -164,63 +314,147 @@ internal class DynamicCoreSessions private constructor(
     private suspend fun discover(
         candidate: Candidates,
         all: List<Candidates>,
-        backgroundVersion: Long? = null,
-    ): Discovery =
+        coreEvidence: CoreEvidence,
+        background: Boolean = false,
+    ): Discovery? =
         coroutineScope {
-            val background = backgroundVersion != null
-            val shared = candidate.pids.any { pid -> all.any { it.target != candidate.target && pid in it.pids } }
-            if (shared) return@coroutineScope Discovery(candidate, null, ChatUnavailableReason.AMBIGUOUS)
+            if (candidate.sharesPidWith(all)) return@coroutineScope Discovery(candidate, null, ChatUnavailableReason.AMBIGUOUS)
+            val knownLease = if (background) stateLock.withLock { verifiedChats[candidate.target] } else null
             val attempts =
                 candidate.pids
                     .map { pid ->
                         async {
-                            if (background && stateLock.withLock { (negativeUntil[pid] ?: 0L) > nowMillis() }) {
-                                return@async Attempt.Unavailable
-                            }
                             var opened = false
+                            var startedAt: Long? = null
                             val attempt =
                                 try {
                                     val probe: suspend () -> Attempt = {
-                                        withTimeoutOrNull(5_000) {
-                                            val attachment =
-                                                discoverPiAttachment(candidate.target, requireProductionIdentity = true) {
-                                                    openSocket(pid).also { opened = true }
+                                        startedAt = readOrder.incrementAndGet()
+                                        val socket = openSocket(pid).also { opened = true }
+                                        var reading = false
+                                        val attachment =
+                                            try {
+                                                withTimeoutOrNull(2_000) {
+                                                    discoverPiAttachment(candidate.target, requireProductionIdentity = true) {
+                                                        reading = true
+                                                        socket
+                                                    }
                                                 }
-                                            if (attachment.session.process.pid == pid) Attempt.Attached(attachment) else Attempt.Invalid
-                                        } ?: Attempt.TimedOut
+                                            } finally {
+                                                if (!reading) socket.close()
+                                            }
+                                        when {
+                                            attachment == null -> Attempt.TimedOut
+                                            attachment.session.process.pid != pid -> Attempt.Invalid
+                                            else -> Attempt.Attached(attachment)
+                                        }
                                     }
-                                    if (background) probeLimit.withPermit { probe() } else probe()
+                                    if (background) {
+                                        probeLimit.withPermit {
+                                            val duplicate =
+                                                stateLock.withLock {
+                                                    val verification = targetActions[candidate.target]?.verification
+                                                    verification != null && verification.candidate == candidate &&
+                                                        verifiedChats[candidate.target] === verification.lease && verification.defer()
+                                                }
+                                            if (duplicate) Attempt.Deferred else withTimeoutOrNull(10_000) { probe() } ?: Attempt.TimedOut
+                                        }
+                                    } else {
+                                        probe()
+                                    }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: HostTrustFailure) {
                                     throw failure
+                                } catch (_: PiSocketAbsent) {
+                                    if (opened) Attempt.Invalid else Attempt.Absent
                                 } catch (_: Exception) {
-                                    if (opened) Attempt.Invalid else Attempt.Unavailable
+                                    if (opened) Attempt.Invalid else Attempt.Unverified
                                 }
-                            if (background) {
+                            val observation = startedAt
+                            if (knownLease != null && observation != null) {
                                 stateLock.withLock {
-                                    if (backgroundVersion != generation) return@withLock
-                                    if (attempt == Attempt.Unavailable) {
-                                        negativeUntil.remove(pid)
-                                        while (negativeUntil.size >= 256) negativeUntil.remove(negativeUntil.keys.first())
-                                        negativeUntil[pid] = nowMillis() + 60_000
-                                    } else if (attempt is Attempt.Attached) {
-                                        negativeUntil.remove(pid)
+                                    val evidence = knownLease.evidence
+                                    val currentCandidate = bindings[candidate.target]?.candidate
+                                    if (observation >= (evidence.sockets[pid] ?: evidence.core.floorFor(candidate.target)) &&
+                                        (
+                                            candidate == currentCandidate ||
+                                                coreEvidence.floorFor(candidate.target) >= evidence.core.floorFor(candidate.target)
+                                        )
+                                    ) {
+                                        val reason =
+                                            when (attempt) {
+                                                Attempt.TimedOut, Attempt.Unverified -> {
+                                                    ChatUnavailableReason.VERIFICATION_UNAVAILABLE
+                                                }
+
+                                                Attempt.Absent -> {
+                                                    ChatUnavailableReason.VERIFICATION_UNAVAILABLE.takeIf {
+                                                        knownLease.session.process.pid ==
+                                                            pid
+                                                    }
+                                                }
+
+                                                else -> {
+                                                    identityMismatch(attempt, knownLease).takeIf {
+                                                        targetActions[candidate.target]?.verification !=
+                                                            null
+                                                    }
+                                                }
+                                            }
+                                        if (reason != null) revokeVerification(knownLease, reason)
                                     }
                                 }
                             }
-                            attempt
+                            SocketRead(attempt, observation)
                         }
                     }.awaitAll()
-            val attachments = attempts.filterIsInstance<Attempt.Attached>().map { it.attachment }
+            val outcomes = attempts.map { it.attempt }
+            val attachments = outcomes.filterIsInstance<Attempt.Attached>().map { it.attachment }
+            val deferred = Attempt.Deferred in outcomes
+            val partialMismatch =
+                knownLease?.takeIf { deferred }?.let { lease ->
+                    outcomes.firstNotNullOfOrNull { identityMismatch(it, lease) }
+                }
             val reason =
                 when {
-                    attempts.any { it == Attempt.TimedOut } || attachments.size > 1 -> ChatUnavailableReason.AMBIGUOUS
-                    Attempt.Invalid in attempts -> ChatUnavailableReason.INVALID_BINDING
+                    attachments.size > 1 -> ChatUnavailableReason.AMBIGUOUS
+                    Attempt.Invalid in outcomes -> ChatUnavailableReason.INVALID_BINDING
+                    outcomes.any { it is Attempt.TimedOut || it == Attempt.Unverified } -> ChatUnavailableReason.VERIFICATION_UNAVAILABLE
+                    partialMismatch != null -> partialMismatch
+                    deferred -> return@coroutineScope null
                     attachments.size == 1 -> null
                     else -> candidate.reason ?: ChatUnavailableReason.EXTENSION_OR_FORWARDING
                 }
-            Discovery(candidate, if (reason == null) attachments.single() else null, reason)
+            val sockets =
+                candidate.pids
+                    .zip(attempts)
+                    .mapNotNull { (pid, attempt) -> attempt.startedAt?.let { pid to it } }
+                    .toMap()
+            Discovery(candidate, if (reason == null) attachments.single() else null, reason, Evidence(coreEvidence, sockets))
+        }
+
+    private fun identityMismatch(
+        attempt: Attempt,
+        known: VerifiedChat,
+    ): ChatUnavailableReason? =
+        when (attempt) {
+            Attempt.Invalid -> {
+                ChatUnavailableReason.INVALID_BINDING
+            }
+
+            is Attempt.Attached -> {
+                val observed = attempt.attachment.session
+                when {
+                    observed.key != known.session.key -> ChatUnavailableReason.INVALID_BINDING
+                    observed != known.session -> ChatUnavailableReason.VERIFICATION_UNAVAILABLE
+                    else -> null
+                }
+            }
+
+            else -> {
+                null
+            }
         }
 
     private suspend fun acceptInventory(snapshot: CoreInventory) {
@@ -239,7 +473,7 @@ internal class DynamicCoreSessions private constructor(
                 positive = positive.filterKeys { it in targets }
                 workingTargets = workingTargets.intersect(targets.toSet())
                 val options = sessions.value.associateBy { it.terminal }
-                sessions.value = targets.map { options[it] ?: SessionOption(it, null, ChatUnavailableReason.CHECKING) }
+                publishCatalog(targets.map { options[it] ?: SessionOption(it, null, ChatUnavailableReason.CHECKING) })
             }
             inventoryFreshness.value = snapshot.freshness
             if (snapshot.freshness != InventoryFreshness.CURRENT) clearWorking()
@@ -273,9 +507,9 @@ internal class DynamicCoreSessions private constructor(
         snapshotVersion: Long,
         layoutVersion: Long,
     ) {
-        val terminals =
+        val roster =
             try {
-                liveTerminals(core)
+                roster()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -288,6 +522,7 @@ internal class DynamicCoreSessions private constructor(
                 }
                 throw failure
             }
+        val terminals = roster.terminals
         val working =
             terminals
                 .mapNotNull { terminal ->
@@ -304,8 +539,26 @@ internal class DynamicCoreSessions private constructor(
                     (!watchesInventory || inventoryFreshness.value == InventoryFreshness.CURRENT)
                 ) {
                     workingTargets = working
-                    if (!watchesInventory) inventoryFreshness.value = InventoryFreshness.CURRENT
+                    if (!watchesInventory) {
+                        inventoryFreshness.value = InventoryFreshness.CURRENT
+                    }
                     sessions.value = sessions.value.map { it.copy(coreWorking = it.terminal in workingTargets) }
+                }
+                if (!watchesInventory && roster.startedAt > latestOrdinaryRoster) {
+                    latestOrdinaryRoster = roster.startedAt
+                    val listed = terminals.targets().toSet()
+                    val removed =
+                        targetActions.keys
+                            .filter { target ->
+                                val lease = targetActions[target]?.verification?.lease
+                                lease != null && verifiedChats[target] === lease && target !in listed &&
+                                    roster.startedAt >= lease.evidence.core.floorFor(target)
+                            }.toSet()
+                    if (removed.isNotEmpty()) {
+                        bindings = bindings - removed
+                        positive = positive - removed
+                        publishCatalog(sessions.value.filterNot { it.terminal in removed })
+                    }
                 }
                 if (watchesInventory) {
                     if (inventoryFreshness.value != InventoryFreshness.CURRENT) return
@@ -327,7 +580,9 @@ internal class DynamicCoreSessions private constructor(
         } else {
             recheckRejectedMembership()
         }
-        val candidates = sample(targets)
+        val reads = sample(targets, background = true)
+        val candidates = reads.map { it.candidate }
+        val evidence = CoreEvidence(roster.startedAt, reads.associate { it.candidate.target to it.startedAt })
         val cached =
             stateLock.withLock {
                 if (version != generation) return
@@ -337,7 +592,7 @@ internal class DynamicCoreSessions private constructor(
                 positive.filter { (target, entry) ->
                     val age = now - entry.verifiedAt
                     val candidate = entry.discovery.candidate
-                    val shared = candidate.pids.any { pid -> candidates.any { it.target != target && pid in it.pids } }
+                    val shared = candidate.sharesPidWith(candidates)
                     val current =
                         bindings[target]
                             ?.client
@@ -353,7 +608,7 @@ internal class DynamicCoreSessions private constructor(
             coroutineScope {
                 candidates
                     .map { candidate ->
-                        async { cached[candidate.target]?.discovery ?: discover(candidate, candidates, backgroundVersion = version) }
+                        async { cached[candidate.target]?.discovery ?: discover(candidate, candidates, evidence, background = true) }
                     }.awaitAll()
             }
         stateLock.withLock {
@@ -366,7 +621,7 @@ internal class DynamicCoreSessions private constructor(
                             ?.value
                             ?.singleOrNull()
                             ?.chat
-                    hasPendingRun(current) || current != entry.discovery.attachment?.session
+                    positive[target] !== entry || hasPendingRun(current) || current != entry.discovery.attachment?.session
                 }
             ) {
                 positive = positive - cached.keys
@@ -374,6 +629,7 @@ internal class DynamicCoreSessions private constructor(
             }
             positive =
                 discoveries
+                    .filterNotNull()
                     .mapNotNull { discovery ->
                         if (discovery.attachment == null || hasPendingRun(discovery.attachment.session)) {
                             null
@@ -381,13 +637,17 @@ internal class DynamicCoreSessions private constructor(
                             discovery.candidate.target to (cached[discovery.candidate.target] ?: PositiveDiscovery(discovery, verifiedAt))
                         }
                     }.toMap()
+            val previous = sessions.value.associateBy { it.terminal }
             val next = mutableMapOf<TerminalTarget, Binding>()
             val options =
-                discoveries.map { discovery ->
+                candidates.zip(discoveries).mapNotNull { (candidate, discovery) ->
+                    if (discovery == null) {
+                        // Deferral is not evidence. Merge only the state still current under the lock.
+                        bindings[candidate.target]?.let { next[candidate.target] = it }
+                        return@mapNotNull previous[candidate.target]
+                    }
                     val attachment = discovery.attachment
-                    if (attachment == null) {
-                        SessionOption(discovery.candidate.target, null, discovery.reason, discovery.candidate.target in workingTargets)
-                    } else {
+                    if (attachment != null) {
                         val key = attachment.session.key
                         val restored = (turns?.get(key) as? PiTurnCheckpoint.Interrupted)?.takeIf { key !in clients }
                         val binding = bindingFor(discovery, restored)
@@ -396,15 +656,12 @@ internal class DynamicCoreSessions private constructor(
                             runs.value = runs.value + (key to restored.run)
                         }
                         next[discovery.candidate.target] = binding
-                        SessionOption(
-                            discovery.candidate.target,
-                            attachment.session,
-                            coreWorking = discovery.candidate.target in workingTargets,
-                        )
                     }
+                    sessionOption(discovery, previous[discovery.candidate.target])
                 }
+            val observed = discoveries.filterNotNull().associate { it.candidate.target to it.evidence }
             bindings = next
-            sessions.value = options
+            publishCatalog(options) { target -> observed[target] }
             val abandoned =
                 clients
                     .filter { (key, client) ->
@@ -424,6 +681,42 @@ internal class DynamicCoreSessions private constructor(
             runs.value = runs.value - obsolete
         }
     }
+
+    // A verified entry survives identical refreshes, but not a removal or a verification gap.
+    private fun publishCatalog(
+        options: List<SessionOption>,
+        observedEvidence: (TerminalTarget) -> Evidence? = { null },
+    ) {
+        verifiedChats =
+            buildMap {
+                for (option in options) {
+                    val session = option.chat ?: continue
+                    val evidence = observedEvidence(option.terminal)
+                    val previous = verifiedChats[option.terminal]?.takeIf { it.session == session }
+                    val verified = previous ?: VerifiedChat(session, checkNotNull(evidence))
+                    if (evidence != null) verified.evidence = evidence
+                    put(option.terminal, verified)
+                }
+            }
+        sessions.value = options
+    }
+
+    private fun sessionOption(
+        discovery: Discovery,
+        previous: SessionOption?,
+    ): SessionOption =
+        SessionOption(
+            terminal = discovery.candidate.target,
+            chat = discovery.attachment?.session,
+            chatUnavailableReason = discovery.reason,
+            coreWorking = discovery.candidate.target in workingTargets,
+            unverifiedChatKey =
+                if (discovery.reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE) {
+                    previous?.chat?.key ?: previous?.unverifiedChatKey
+                } else {
+                    null
+                },
+        )
 
     private fun hasPendingRun(session: LiveSession?): Boolean =
         session != null && session.key in clients && runs.value[session.key] !is ChatRun.Settled
@@ -451,14 +744,27 @@ internal class DynamicCoreSessions private constructor(
                     openSocket(attachment.session.process.pid)
                 }
             }
-        return Binding(attachment, client, foreground)
+        return Binding(discovery.candidate, attachment, client, foreground)
     }
 
-    private suspend fun candidates(target: TerminalTarget): Candidates {
+    private suspend fun readCandidate(target: TerminalTarget): CoreRead {
+        var startedAt = 0L
+        val candidate =
+            candidates(target) {
+                startedAt = readOrder.incrementAndGet()
+                TerminalGetRpc.get(core, target.id.value)
+            }
+        return CoreRead(candidate, startedAt)
+    }
+
+    private suspend fun candidates(
+        target: TerminalTarget,
+        read: suspend () -> Terminal,
+    ): Candidates {
         if ('/' in target.id.value) return Candidates(target, emptySet(), ChatUnavailableReason.REMOTE_MACHINE)
         val record =
             try {
-                withTimeoutOrNull(5_000) { TerminalGetRpc.get(core, target.id.value) }
+                withTimeoutOrNull(5_000) { read() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: HostTrustFailure) {
@@ -466,7 +772,10 @@ internal class DynamicCoreSessions private constructor(
             } catch (_: Exception) {
                 null
             }
-        if (record == null || record.address != target.id.value) {
+        if (record == null) {
+            return Candidates(target, emptySet(), ChatUnavailableReason.VERIFICATION_UNAVAILABLE, verified = false)
+        }
+        if (record.address != target.id.value) {
             return Candidates(target, emptySet(), ChatUnavailableReason.INVALID_BINDING, verified = false)
         }
         if (record.state != "live") return Candidates(target, emptySet(), ChatUnavailableReason.INVALID_BINDING)
@@ -476,26 +785,42 @@ internal class DynamicCoreSessions private constructor(
         return Candidates(target, pids, if (pids.isEmpty()) ChatUnavailableReason.INVALID_BINDING else null, pid)
     }
 
-    private suspend fun selected(target: TerminalTarget): Discovery? {
-        val all = sample(liveTerminals(core).targets())
+    private suspend fun selected(
+        target: TerminalTarget,
+        verification: Verification? = null,
+    ): Discovery? {
+        val roster = withTimeoutOrNull(5_000) { roster() } ?: return null
+        val reads = sample(roster.terminals.targets())
+        val all = reads.map { it.candidate }
+        val evidence = CoreEvidence(roster.startedAt, reads.associate { it.candidate.target to it.startedAt })
         val candidate = all.firstOrNull { it.target == target } ?: return null
-        return when {
-            !candidate.verified -> Discovery(candidate, null, ChatUnavailableReason.INVALID_BINDING)
-            all.any { !it.verified } -> Discovery(candidate, null, ChatUnavailableReason.AMBIGUOUS)
-            else -> discover(candidate, all)
+        if (!candidate.verified) return Discovery(candidate, null, candidate.reason)
+        val unverified = all.filterNot { it.verified }
+        if (unverified.isEmpty()) {
+            if (!candidate.sharesPidWith(all)) verification?.candidate = candidate
+            return discover(candidate, all, evidence)
         }
+        val reason =
+            if (candidate.sharesPidWith(all) || unverified.any { it.reason != ChatUnavailableReason.VERIFICATION_UNAVAILABLE }) {
+                ChatUnavailableReason.AMBIGUOUS
+            } else {
+                ChatUnavailableReason.VERIFICATION_UNAVAILABLE
+            }
+        return Discovery(candidate, null, reason)
     }
+
+    private fun Candidates.sharesPidWith(all: List<Candidates>): Boolean =
+        pids.any { pid -> all.any { it.target != target && pid in it.pids } }
 
     // Invalidate any background result started before this action verified the socket candidates.
-    private fun discardCachedProbes(candidate: Candidates) {
+    private fun discardCachedProbe(target: TerminalTarget) {
         generation++
-        positive = positive - candidate.target
-        negativeUntil.keys.removeAll(candidate.pids)
+        positive = positive - target
     }
 
-    private suspend fun targetLock(target: TerminalTarget): Mutex =
+    private suspend fun targetAction(target: TerminalTarget): TargetAction =
         stateLock.withLock {
-            targetLocks.getOrPut(target) { Mutex() }
+            targetActions.getOrPut(target) { TargetAction() }
         }
 
     private suspend fun recheckRejectedMembership() {
@@ -553,108 +878,155 @@ internal class DynamicCoreSessions private constructor(
         request: RequestId,
         text: String,
         spaceId: String?,
-    ): SendOutcome =
-        targetLock(session.terminal).withLock {
-            val layoutRevision =
-                stateLock.withLock {
-                    generation++
-                    positive = positive - session.terminal
-                    watchedLayoutRevision
-                }
+    ): SendOutcome {
+        val deadline = SendDeadline(nowMillis)
+        val action = deadline.within { targetAction(session.terminal) } ?: return SendOutcome.NotAdmitted
+        return deadline.withLock(action.mutex) {
             if (runs.value[session.key]?.let { it !is ChatRun.Settled } == true) {
                 return@withLock SendOutcome.Rejected("run in progress or unconfirmed")
             }
-            val discovery =
-                try {
-                    withTimeoutOrNull(10_000) { selected(session.terminal) }
-                } catch (failure: HostTrustFailure) {
-                    throw failure
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                } ?: return@withLock SendOutcome.Stale
-            val selectedBinding =
-                stateLock.withLock {
-                    if (watchesInventory && session.terminal !in watchedTargets) return@withLock null
-                    discardCachedProbes(discovery.candidate)
-                    val binding = discovery.attachment?.let { bindingFor(discovery) }
-                    bindings = bindings - session.terminal + listOfNotNull(binding?.let { session.terminal to it })
-                    val replacement = discovery.attachment?.session?.key
-                    if (replacement != null) {
-                        val obsolete =
-                            runs.value
-                                .filter { (key, run) ->
-                                    key.terminal == session.terminal && key != replacement && run is ChatRun.Settled
-                                }.keys
-                        obsolete.forEach { key ->
-                            clients.remove(key)
-                            collectors.remove(key)?.cancel()
+            val (verification, layoutRevision) =
+                deadline.withLock(stateLock) {
+                    val current = verifiedChats[session.terminal]?.takeIf { it.session == session }
+                    val reservation =
+                        current?.let { lease ->
+                            val candidate = bindings[session.terminal]?.takeIf { it.attachment.session == session }?.candidate
+                            Verification(lease, candidate).also {
+                                positive = positive - session.terminal
+                                action.verification = it
+                            }
                         }
-                        runs.value = runs.value - obsolete
+                    if (reservation != null) generation++
+                    reservation to watchedLayoutRevision
+                } ?: return@withLock SendOutcome.NotAdmitted
+            if (verification == null) return@withLock SendOutcome.Stale
+            val verified = verification.lease
+            var admitted = false
+            var notAdmitted = false
+            try {
+                val discovery =
+                    try {
+                        deadline.within { selected(session.terminal, verification) }
+                    } catch (failure: HostTrustFailure) {
+                        throw failure
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@withLock if (deadline.remainingMillis <= 0) SendOutcome.NotAdmitted else SendOutcome.Stale
+                val selectedBinding =
+                    deadline.withLock(stateLock) {
+                        if (!catalogAllowsSend(verified, spaceId, layoutRevision)) return@withLock null
+                        discardCachedProbe(discovery.candidate.target)
+                        val binding = discovery.attachment?.let { bindingFor(discovery) }
+                        bindings = bindings - session.terminal + listOfNotNull(binding?.let { session.terminal to it })
+                        val replacement = discovery.attachment?.session?.key
+                        if (replacement != null) {
+                            val obsolete =
+                                runs.value
+                                    .filter { (key, run) ->
+                                        key.terminal == session.terminal && key != replacement && run is ChatRun.Settled
+                                    }.keys
+                            obsolete.forEach { key ->
+                                clients.remove(key)
+                                collectors.remove(key)?.cancel()
+                            }
+                            runs.value = runs.value - obsolete
+                        }
+                        val previous = sessions.value.firstOrNull { it.terminal == session.terminal }
+                        val option = sessionOption(discovery, previous)
+                        publishCatalog(sessions.value.map { if (it.terminal == session.terminal) option else it }) { target ->
+                            discovery.evidence.takeIf { target == session.terminal }
+                        }
+                        binding
                     }
-                    val coreWorking = session.terminal in workingTargets
-                    val option = SessionOption(session.terminal, discovery.attachment?.session, discovery.reason, coreWorking)
-                    sessions.value =
-                        if (sessions.value.any { it.terminal == session.terminal }) {
-                            sessions.value.map { if (it.terminal == session.terminal) option else it }
-                        } else {
-                            sessions.value + option
-                        }
-                    binding
+                if (selectedBinding == null && deadline.remainingMillis <= 0) return@withLock SendOutcome.NotAdmitted
+                if (discovery.attachment?.session != session || selectedBinding == null) return@withLock SendOutcome.Stale
+                val spaceVerified =
+                    if (spaceId == null) true else deadline.within { verifySpaceMembership(spaceId, session.terminal) }
+                if (spaceVerified == null) return@withLock SendOutcome.NotAdmitted
+                if (!spaceVerified) {
+                    deadline.withLock(stateLock) {
+                        layoutGeneration++
+                        if (watchesInventory) rejectedMembership = checkNotNull(spaceId) to session.terminal
+                        layout.value = layout.value.copy(current = false)
+                    }
+                    return@withLock SendOutcome.Rejected(
+                        "Space membership unverified. To send directly, select the agent in All terminals.",
+                    )
                 }
-            if (discovery.attachment?.session != session || selectedBinding == null) return@withLock SendOutcome.Stale
-            if (spaceId != null && !verifySpaceMembership(spaceId, session.terminal)) {
-                stateLock.withLock {
-                    layoutGeneration++
-                    if (watchesInventory) rejectedMembership = spaceId to session.terminal
-                    layout.value = layout.value.copy(current = false)
-                }
-                return@withLock SendOutcome.Rejected("Space membership unverified. To send directly, select the agent in All terminals.")
-            }
-            val binding =
-                stateLock.withLock {
-                    if (!catalogAllowsSend(session.terminal, spaceId, layoutRevision)) return@withLock null
-                    selectedBinding.also { binding ->
-                        clients[session.key] = binding.client
-                        runs.value = runs.value - session.key
-                        collectors.remove(session.key)?.cancel()
-                        collectors[session.key] =
-                            scope.launch {
-                                binding.client.runs.collect {
-                                    stateLock.withLock {
-                                        if (clients[session.key] === binding.client) {
-                                            runs.value = runs.value - session.key + binding.client.runs.value
+                val binding = selectedBinding
+                val result =
+                    binding.client.sendIf(
+                        session,
+                        request,
+                        text,
+                        deadline = deadline,
+                        openForPrompt = { openSocketWithin(deadline.remainingMillis) { openSocket(session.process.pid) } },
+                    ) { commit ->
+                        val allowed =
+                            deadline.withLock(stateLock) {
+                                if (!catalogAllowsSend(verified, spaceId, layoutRevision)) return@withLock false
+                                commit()
+                                admitted = true
+                                action.verification = null
+                                if (verification.finish()) refreshRequested.trySend(Unit)
+                                clients[session.key] = binding.client
+                                runs.value = runs.value - session.key
+                                collectors.remove(session.key)?.cancel()
+                                collectors[session.key] =
+                                    scope.launch {
+                                        binding.client.runs.collect {
+                                            stateLock.withLock {
+                                                if (clients[session.key] === binding.client) {
+                                                    runs.value = runs.value - session.key + binding.client.runs.value
+                                                }
+                                            }
                                         }
                                     }
-                                }
+                                true
                             }
+                        when (allowed) {
+                            true -> null
+                            false -> SendOutcome.Stale
+                            null -> SendOutcome.NotAdmitted
+                        }
                     }
-                } ?: return@withLock SendOutcome.Stale
-            val result =
-                binding.client.sendIf(session, request, text) {
-                    stateLock.withLock { catalogAllowsSend(session.terminal, spaceId, layoutRevision) }
+                if (!admitted) {
+                    notAdmitted = result == SendOutcome.NotAdmitted
+                    return@withLock result
                 }
-            stateLock.withLock {
-                if (clients[session.key] === binding.client) {
-                    runs.value = runs.value - session.key + binding.client.runs.value
-                    if (binding.client.runs.value[session.key] == null) {
-                        clients.remove(session.key)
-                        collectors.remove(session.key)?.cancel()
+                stateLock.withLock {
+                    if (clients[session.key] === binding.client) {
+                        runs.value = runs.value - session.key + binding.client.runs.value
+                        if (binding.client.runs.value[session.key] == null) {
+                            clients.remove(session.key)
+                            collectors.remove(session.key)?.cancel()
+                        }
+                    }
+                }
+                result
+            } finally {
+                if (!admitted) {
+                    action.verification = null
+                    if (verification.finish() || notAdmitted || deadline.remainingMillis <= 0 || !currentCoroutineContext().isActive) {
+                        refreshRequested.trySend(Unit)
                     }
                 }
             }
-            result
-        }
+        } ?: SendOutcome.NotAdmitted
+    }
 
     private fun catalogAllowsSend(
-        terminal: TerminalTarget,
+        verified: VerifiedChat,
         spaceId: String?,
         layoutRevision: Long,
-    ): Boolean = !watchesInventory || (terminal in watchedTargets && (spaceId == null || layoutRevision == watchedLayoutRevision))
+    ): Boolean =
+        verifiedChats[verified.session.terminal] === verified &&
+            (!watchesInventory || spaceId == null || layoutRevision == watchedLayoutRevision)
 
     override suspend fun reconnect(session: LiveSession) =
-        targetLock(session.terminal).withLock {
+        targetAction(session.terminal).mutex.withLock {
             stateLock.withLock {
                 generation++
                 positive = positive - session.terminal
@@ -671,7 +1043,7 @@ internal class DynamicCoreSessions private constructor(
                 } catch (_: Exception) {
                     null
                 } ?: return@withLock
-            stateLock.withLock { discardCachedProbes(discovery.candidate) }
+            stateLock.withLock { discardCachedProbe(discovery.candidate.target) }
             if (discovery.attachment?.session?.key != session.key) return@withLock
             client.reconnect(session)
             stateLock.withLock {

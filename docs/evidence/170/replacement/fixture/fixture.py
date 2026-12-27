@@ -96,7 +96,7 @@ def members(space, document=None):
     return [address for tab in tabs for address in leaves(tab['root'])]
 
 
-def start():
+def start(status=False):
     ROOT.mkdir(mode=0o700)
     (ROOT / 'requests.jsonl').touch(mode=0o600)
     run('hc', 'server', 'start')
@@ -104,7 +104,8 @@ def start():
     wait(lambda: Path('/tmp/.X11-unix/X99').exists(), 'Xvfb')
     spawn('desktop', 'herdr-app')
     wait(lambda: run('herdr-app', 'status') or True, 'Herdr App')
-    spawn('model', sys.executable, str(Path(os.environ['W01_FIXTURE']) / 'model.py'), str(ROOT))
+    model = 'status_model.py' if status else 'model.py'
+    spawn('model', sys.executable, str(Path(os.environ['W01_FIXTURE']) / model), str(ROOT))
     port = wait(lambda: (ROOT / 'model-port').read_text().strip(), 'model')
     spaces = []
     for name in ('Alpha', 'Beta'):
@@ -219,7 +220,7 @@ def start_replacement():
     snapshot(replacement=True)
 
 
-def snapshot(replacement=False):
+def snapshot(replacement=False, status=False):
     entries = json.loads(STATE.read_text())
     assert [e['name'] for e in entries] == ['Alpha', 'Beta']
     rows = []
@@ -249,7 +250,8 @@ def snapshot(replacement=False):
         raw = history.read_bytes()
         records = [json.loads(line) for line in raw.splitlines()]
         types = [record['type'] for record in records]
-        assert types == ['session', 'model_change', 'thinking_level_change'], types
+        if not status or entry['name'] == 'Beta':
+            assert types == ['session', 'model_change', 'thinking_level_change'], types
         assert (identity['pid'], identity['startTicks'], identity['sessionId']) == (
             pid, start_ticks, records[0]['id'])
         row = dict(name=entry['name'], terminal=address, space=entry['space'], rootPid=t['pid'],
@@ -264,7 +266,10 @@ def snapshot(replacement=False):
         rows.append(row)
     for field in ('terminal', 'pid', 'sessionId'):
         assert len({row[field] for row in rows}) == 2, field
-    print(json.dumps(dict(pi=rows, modelBytes=no_model_requests()), sort_keys=True))
+    result = dict(pi=rows)
+    if not status:
+        result['modelBytes'] = no_model_requests()
+    print(json.dumps(result, sort_keys=True))
 
 
 def stop():
@@ -287,6 +292,11 @@ def stop():
 
 
 if __name__ == '__main__':
+    if len(sys.argv) >= 2 and sys.argv[1].startswith('status-'):
+        import status_gate
+
+        status_gate.main(sys.modules[__name__], *sys.argv[1:])
+        raise SystemExit(0)
     actions = {'start': start, 'snapshot': snapshot, 'stop': stop, 'exit-original': exit_original,
                'start-replacement': start_replacement, 'replacement': lambda: snapshot(replacement=True)}
     if len(sys.argv) != 2 or sys.argv[1] not in actions:

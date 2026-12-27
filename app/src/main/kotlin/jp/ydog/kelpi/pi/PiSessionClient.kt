@@ -18,6 +18,7 @@ import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.PiTurnCheckpoint
 import jp.ydog.kelpi.session.PiTurnCheckpoints
 import jp.ydog.kelpi.session.RequestId
+import jp.ydog.kelpi.session.SendDeadline
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
@@ -27,12 +28,18 @@ import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -116,6 +123,7 @@ class PiSessionClient internal constructor(
             runState.value = if (run == null) emptyMap() else mapOf(expected.key to run)
         }
     private var worker: Job? = null
+    private var preparing = false
     private var submission: Submission? = restoredTurn?.let { Submission(it.run.request, it.token) }
     private var cursor = expected
     private var predecessor: String? = null
@@ -125,176 +133,234 @@ class PiSessionClient internal constructor(
         session: LiveSession,
         request: RequestId,
         text: String,
-    ): SendOutcome = sendIf(session, request, text) { true }
+    ): SendOutcome =
+        supervisorScope {
+            async {
+                sendIf(session, request, text) { commit ->
+                    commit()
+                    null
+                }
+            }.await()
+        }
+
+    private sealed interface Preparation {
+        data class Refused(
+            val outcome: SendOutcome,
+        ) : Preparation
+
+        data class Ready(
+            val pending: Submission,
+            val prompt: ByteArray,
+        ) : Preparation
+    }
 
     internal suspend fun sendIf(
         session: LiveSession,
         request: RequestId,
         text: String,
-        admit: suspend () -> Boolean,
+        deadline: SendDeadline? = null,
+        openForPrompt: suspend () -> ByteStreamTransport? = { open() },
+        admit: suspend (commit: () -> Unit) -> SendOutcome?,
     ): SendOutcome {
         if (request.value.isEmpty() || request.value.length > 256 || text.isEmpty()) {
             return SendOutcome.Rejected("invalid input")
         }
+        val reserve = { reservePrompt(session, request, text) }
+        val preparation =
+            if (deadline == null) lock.withLock { reserve() } else deadline.withLock(lock) { reserve() }
+        when (preparation) {
+            null -> return SendOutcome.NotAdmitted
+            is Preparation.Refused -> return preparation.outcome
+            is Preparation.Ready -> Unit
+        }
+        val caller = currentCoroutineContext()
         val result = CompletableDeferred<SendOutcome>()
-        lock.withLock {
-            if (session != cursor) return SendOutcome.Stale
-            val run = currentRun
-            if (worker?.isCompleted == false || (run != null && run !is ChatRun.Settled)) {
-                return SendOutcome.Rejected("run in progress or unconfirmed")
-            }
-            val pending = Submission(request)
-            val prompt =
-                pending.encode("prompt-v4") {
-                    put("text", text)
-                    put("expected", identity(session))
-                    put("priorToken", predecessor?.let(::JsonPrimitive) ?: JsonNull)
-                    if (requireForeground) put("requireForeground", true)
-                    attachPermit?.let { put("attachPermit", it) }
-                }
-            if (prompt.size > MAX_INPUT) return SendOutcome.Rejected("input too large")
-            submission = pending
-            val previousCheckpoint = turns?.start(session, request, pending.token)
-            currentRun = null
-            worker =
-                scope.launch {
-                    var receipt: Settlement? = null
-                    var refreshed: PiAttachment? = null
-                    var terminalEvent = false
-                    var rejection: SendOutcome? = null
-                    var notAdmitted = false
-                    var trustFailure: HostTrustFailure? = null
-                    try {
-                        val transport =
-                            try {
-                                open()
-                            } catch (untrusted: HostTrustFailure) {
-                                trustFailure = untrusted
-                                return@launch
-                            } catch (_: SshTransportException.HostKeyRejected) {
-                                rejection = SendOutcome.Rejected("host key rejected")
-                                return@launch
-                            }
-                        val admitted =
-                            try {
-                                admit()
-                            } catch (failure: Throwable) {
-                                transport.close()
-                                throw failure
-                            }
-                        if (!admitted) {
-                            notAdmitted = true
-                            transport.close()
-                            return@launch
+        var transport: ByteStreamTransport? = null
+        var committed = false
+        try {
+            transport =
+                try {
+                    openForPrompt()
+                } catch (failure: HostTrustFailure) {
+                    throw failure
+                } catch (_: SshTransportException.HostKeyRejected) {
+                    return SendOutcome.Rejected("host key rejected")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return SendOutcome.NotAdmitted
+                } ?: return SendOutcome.NotAdmitted
+            admit {
+                caller.ensureActive()
+                committed = true
+            }?.let { return it }
+            check(committed)
+        } finally {
+            withContext(NonCancellable) {
+                try {
+                    lock.withLock {
+                        preparing = false
+                        if (committed) {
+                            launchAdmitted(session, request, preparation, checkNotNull(transport), result)
+                            transport = null
                         }
-                        var terminalRejection: SendOutcome? = null
-                        exchange(transport, prompt) { message ->
-                            check(!terminalEvent)
-                            when (message.string("kind")) {
-                                "accepted" -> {
-                                    pending.requireMatch(message)
-                                    check(!result.isCompleted)
-                                    currentRun = ChatRun.Receiving(session, request, ChatText(""))
-                                    result.complete(SendOutcome.Accepted)
+                    }
+                } finally {
+                    transport?.close()
+                }
+            }
+        }
+        return result.await()
+    }
+
+    private fun reservePrompt(
+        session: LiveSession,
+        request: RequestId,
+        text: String,
+    ): Preparation {
+        if (session != cursor) return Preparation.Refused(SendOutcome.Stale)
+        val run = currentRun
+        if (preparing || worker?.isCompleted == false || (run != null && run !is ChatRun.Settled)) {
+            return Preparation.Refused(SendOutcome.Rejected("run in progress or unconfirmed"))
+        }
+        val pending = Submission(request)
+        val prompt =
+            pending.encode("prompt-v4") {
+                put("text", text)
+                put("expected", identity(session))
+                put("priorToken", predecessor?.let(::JsonPrimitive) ?: JsonNull)
+                if (requireForeground) put("requireForeground", true)
+                attachPermit?.let { put("attachPermit", it) }
+            }
+        if (prompt.size > MAX_INPUT) return Preparation.Refused(SendOutcome.Rejected("input too large"))
+        preparing = true
+        return Preparation.Ready(pending, prompt)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun launchAdmitted(
+        session: LiveSession,
+        request: RequestId,
+        preparation: Preparation.Ready,
+        transport: ByteStreamTransport,
+        result: CompletableDeferred<SendOutcome>,
+    ) {
+        val (pending, prompt) = preparation
+        submission = pending
+        val previousCheckpoint = turns?.start(session, request, pending.token)
+        currentRun = null
+        worker =
+            scope.launch(start = CoroutineStart.ATOMIC) {
+                var receipt: Settlement? = null
+                var refreshed: PiAttachment? = null
+                var terminalEvent = false
+                var rejection: SendOutcome? = null
+                var trustFailure: HostTrustFailure? = null
+                try {
+                    if (!isActive) {
+                        transport.close()
+                        currentCoroutineContext().ensureActive()
+                    }
+                    var terminalRejection: SendOutcome? = null
+                    exchange(transport, prompt) { message ->
+                        check(!terminalEvent)
+                        when (message.string("kind")) {
+                            "accepted" -> {
+                                pending.requireMatch(message)
+                                check(!result.isCompleted)
+                                currentRun = ChatRun.Receiving(session, request, ChatText(""))
+                                result.complete(SendOutcome.Accepted)
+                            }
+
+                            "delta" -> {
+                                pending.requireMatch(message)
+                                check(result.isCompleted && result.await() == SendOutcome.Accepted)
+                                val previous = (currentRun as? ChatRun.Receiving ?: error("run not receiving")).text.value
+                                val combined = previous + message.string("text")
+                                check(combined.length <= MAX_TEXT)
+                                val partial = ChatText(combined)
+                                turns?.recordText(expected.key, partial)
+                                currentRun = ChatRun.Receiving(session, request, partial)
+                            }
+
+                            "settled" -> {
+                                pending.requireMatch(message)
+                                check(result.isCompleted && result.await() == SendOutcome.Accepted)
+                                val receiving = currentRun as? ChatRun.Receiving ?: error("run not receiving")
+                                receipt = message.verifiedSettlement(receiving)
+                                terminalEvent = true
+                            }
+
+                            "error" -> {
+                                check(!result.isCompleted)
+                                val error = message.string("error")
+                                terminalEvent = true
+                                terminalRejection =
+                                    when (error) {
+                                        "stale identity", "stale attachment", "not foreground" -> SendOutcome.Stale
+                                        "invalid input", "input too large", "busy, stale or duplicate" -> SendOutcome.Rejected(error)
+                                        else -> null
+                                    }
+                            }
+
+                            else -> {
+                                error("invalid bridge event")
+                            }
+                        }
+                    }
+                    rejection = terminalRejection
+                    if (rejection == SendOutcome.Stale) {
+                        try {
+                            refreshed = refreshAttachment(session)
+                        } catch (untrusted: HostTrustFailure) {
+                            trustFailure = untrusted
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    receipt = null
+                    throw e
+                } catch (_: Exception) {
+                    receipt = null
+                    rejection = null
+                } finally {
+                    withContext(NonCancellable) {
+                        lock.withLock {
+                            worker = null
+                            val rejected = rejection
+                            val settled = receipt
+                            val untrusted = trustFailure
+                            when {
+                                untrusted != null -> {
+                                    turns?.rollbackUnsent(expected.key, pending.token, previousCheckpoint)
+                                    currentRun = null
+                                    result.completeExceptionally(untrusted)
                                 }
 
-                                "delta" -> {
-                                    pending.requireMatch(message)
-                                    check(result.isCompleted && result.await() == SendOutcome.Accepted)
-                                    val previous = (currentRun as? ChatRun.Receiving ?: error("run not receiving")).text.value
-                                    val combined = previous + message.string("text")
-                                    check(combined.length <= MAX_TEXT)
-                                    val partial = ChatText(combined)
-                                    turns?.recordText(expected.key, partial)
-                                    currentRun = ChatRun.Receiving(session, request, partial)
+                                rejected != null -> {
+                                    turns?.forget(expected.key)
+                                    refreshed?.let {
+                                        predecessor = null
+                                        attachPermit = it.permit
+                                        publishCursor(it.session)
+                                    }
+                                    currentRun = null
+                                    result.complete(rejected)
                                 }
 
-                                "settled" -> {
-                                    pending.requireMatch(message)
-                                    check(result.isCompleted && result.await() == SendOutcome.Accepted)
-                                    val receiving = currentRun as? ChatRun.Receiving ?: error("run not receiving")
-                                    receipt = message.verifiedSettlement(receiving)
-                                    terminalEvent = true
-                                }
-
-                                "error" -> {
-                                    check(!result.isCompleted)
-                                    val error = message.string("error")
-                                    terminalEvent = true
-                                    terminalRejection =
-                                        when (error) {
-                                            "stale identity", "stale attachment", "not foreground" -> SendOutcome.Stale
-                                            "invalid input", "input too large", "busy, stale or duplicate" -> SendOutcome.Rejected(error)
-                                            else -> null
-                                        }
+                                settled != null -> {
+                                    settle(session, request, pending, settled)
                                 }
 
                                 else -> {
-                                    error("invalid bridge event")
-                                }
-                            }
-                        }
-                        rejection = terminalRejection
-                        if (rejection == SendOutcome.Stale) {
-                            try {
-                                refreshed = refreshAttachment(session)
-                            } catch (untrusted: HostTrustFailure) {
-                                trustFailure = untrusted
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        receipt = null
-                        throw e
-                    } catch (_: Exception) {
-                        receipt = null
-                        rejection = null
-                    } finally {
-                        withContext(NonCancellable) {
-                            lock.withLock {
-                                worker = null
-                                val rejected = rejection
-                                val settled = receipt
-                                val untrusted = trustFailure
-                                when {
-                                    untrusted != null -> {
-                                        turns?.rollbackUnsent(expected.key, pending.token, previousCheckpoint)
-                                        currentRun = null
-                                        result.completeExceptionally(untrusted)
-                                    }
-
-                                    notAdmitted -> {
-                                        turns?.rollbackUnsent(expected.key, pending.token, previousCheckpoint)
-                                        currentRun = null
-                                        result.complete(SendOutcome.Stale)
-                                    }
-
-                                    rejected != null -> {
-                                        turns?.forget(expected.key)
-                                        refreshed?.let {
-                                            predecessor = null
-                                            attachPermit = it.permit
-                                            publishCursor(it.session)
-                                        }
-                                        currentRun = null
-                                        result.complete(rejected)
-                                    }
-
-                                    settled != null -> {
-                                        settle(session, request, pending, settled)
-                                    }
-
-                                    else -> {
-                                        currentRun = ChatRun.Interrupted(session, request, currentRun?.text ?: ChatText(""))
-                                        result.complete(SendOutcome.Unknown)
-                                    }
+                                    currentRun = ChatRun.Interrupted(session, request, currentRun?.text ?: ChatText(""))
+                                    result.complete(SendOutcome.Unknown)
                                 }
                             }
                         }
                     }
                 }
-            worker?.invokeOnCompletion { result.complete(SendOutcome.Unknown) }
-        }
-        return result.await()
+            }
+        worker?.invokeOnCompletion { result.complete(SendOutcome.Unknown) }
     }
 
     override suspend fun reconnect(session: LiveSession) {
@@ -305,7 +371,7 @@ class PiSessionClient internal constructor(
                     lock.withLock {
                         val current = currentRun as? ChatRun.Interrupted ?: return@withLock null
                         val pending = checkNotNull(submission)
-                        if (worker != null) return@withLock null
+                        if (preparing || worker != null) return@withLock null
                         val receipt =
                             try {
                                 withTimeoutOrNull(STATUS_TIMEOUT_MILLIS) { pending.recoverSettlement(current) }

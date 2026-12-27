@@ -37,6 +37,11 @@ cleanup() {
   local rc=$? bad=${app_cleanup_failed:-0}
   trap - EXIT ERR TERM INT
   printf 'PRODUCT %s (stage: %s)\n' "${product:-NOT RUN / NOT VERIFIED}" "${stage:-boundary}"
+  if [[ -n ${witness_pid:-} ]]; then
+    timeout 10 ssh "${sshopt[@]}" w01@127.0.0.1 'touch ~/.w01-inbox/monitor-stop; test ! -f ~/.w01-inbox/core.jsonl || tail -n 2000 ~/.w01-inbox/core.jsonl' > diagnostics/core.jsonl || bad=1
+    wait "$witness_pid" || bad=1
+    timeout 10 "${device[@]}" logcat -d -v epoch -t 1200 KelpiConnection:V ActivityTaskManager:I AndroidRuntime:W '*:S' > diagnostics/android.log || bad=1
+  fi
   if [[ -n ${installed:-} ]]; then timeout 30 "${device[@]}" uninstall jp.ydog.kelpi || bad=1; fi
   if [[ -n ${routed:-} ]]; then timeout 8 "${device[@]}" reverse --remove tcp:22222 || bad=1; fi
   if [[ -n ${fixture_started:-} ]]; then ssh_guest "inbox-lease stop" || bad=1; fi
@@ -66,7 +71,9 @@ done
 ssh-keygen -lf server.pub >/dev/null
 lease_verify_vm
 ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
-if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; inbox-lease start' > fixture.json; then
+start=start
+if [[ $MODE == status && ! $GET_ONCE ]]; then start=status-start; fi
+if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; inbox-lease '"$start" > fixture.json; then
   ssh_guest 'for f in ~/.w01-inbox/xvfb.log ~/.w01-inbox/desktop.log; do echo "Guest setup log: ${f##*/}"; tail -n 15 "$f" 2>/dev/null || :; done' || :
   exit 1
 fi
@@ -91,15 +98,18 @@ if [[ $MODE == lease-only ]]; then
   echo 'LEASE PREFLIGHT PASS: no APK supplied or installed'
   exit 0
 fi
-[[ $MODE == product && -f app-debug.apk ]]
+[[ ( $MODE == product || $MODE == status ) && -f app-debug.apk ]]
 stage=candidate-install
 "${device[@]}" reverse --no-rebind tcp:22222 tcp:22222
 routed=1
 reverses=$("${device[@]}" reverse --list)
 [[ $reverses == *' tcp:22222 tcp:22222' && $reverses != *$'\n'* ]]
-echo 'One fixed loopback mapping to the guest OpenSSH port; no relay or forced command'
+echo 'One fixed loopback mapping to the guest OpenSSH port'
 "${device[@]}" install app-debug.apk
 installed=1
+if [[ $MODE == status ]]; then
+  "${device[@]}" shell wm size 1080x2400
+fi
 "${device[@]}" shell input keyevent KEYCODE_WAKEUP
 "${device[@]}" shell wm dismiss-keyguard
 launch() {
@@ -110,11 +120,108 @@ launch() {
   grep -Fxq 'Status: ok' <<< "$response"
   grep -Fxq 'LaunchState: COLD' <<< "$response"
 }
+clock_sample() {
+  local guest android
+  printf 'lease_before_ns=%s\n' "$(date +%s%N)"
+  guest=$(timeout 8 ssh "${sshopt[@]}" w01@127.0.0.1 'date +%s%N') || return
+  printf 'guest_ns=%s\n' "$guest"
+  printf 'lease_after_guest_ns=%s\n' "$(date +%s%N)"
+  android=$(timeout 8 "${device[@]}" shell date +%s%N) || return
+  printf 'android_ns=%s\n' "$android"
+  printf 'lease_after_android_ns=%s\n' "$(date +%s%N)"
+}
 stage=ordinary-first-launch-and-ssh-setup
+if [[ $STATUS_WITNESS ]]; then
+  mkdir -m 700 diagnostics
+fi
 launch
 python3 -EBs drive.py setup
 # Guest authorizes only the fresh UI-generated public key; no app files are injected.
 ssh-keygen -lf kelpi.pub >/dev/null
+if [[ $MODE == status ]]; then
+  printf 'restrict,port-forwarding,command="inbox-lease status-proxy" %s\n' "$(<kelpi.pub)" |
+    ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null'
+  if [[ $STATUS_WITNESS ]]; then
+    {
+      clock_sample
+      "${device[@]}" shell wm size
+      "${device[@]}" shell wm density
+    } > diagnostics/clock-and-viewport.txt
+    ssh_guest 'inbox-lease status-witness'
+    timeout 240 ssh "${sshopt[@]}" w01@127.0.0.1 'inbox-lease status-monitor' > diagnostics/bridge.jsonl &
+    witness_pid=$!
+  fi
+  if [[ $GET_ONCE ]]; then
+    stage=get-exact-alpha-draft-before-arm
+    python3 -EBs status_ui.py get-prepare
+    snapshot before-get
+    stage=get-hold-and-inject
+    ssh_guest 'inbox-lease status-get-arm'
+    python3 -EBs status_ui.py get-held
+    ssh_guest 'inbox-lease status-get-release'
+    stage=get-genuine-recovery
+    get_rc=0
+    if [[ $GET_ONCE == baseline ]]; then
+      python3 -EBs status_ui.py get-unavailable || get_rc=$?
+    fi
+    ssh_guest 'inbox-lease status-get-recovered'
+    snapshot after-get
+    if (( get_rc != 0 )); then exit "$get_rc"; fi
+    stage=get-route-after-genuine-recovery
+    if [[ $GET_ONCE == baseline ]]; then
+      python3 -EBs status_ui.py get-still-unavailable
+    else
+      python3 -EBs status_ui.py get-open
+    fi
+    stage=get-inbox-and-explicit-reselection
+    python3 -EBs status_ui.py "get-reselect-$GET_ONCE"
+    snapshot after-reselect
+    stage=complete
+    product="PASS: $GET_ONCE one-shot Alpha get outcome; same Core and Pi, exact draft, no prompt"
+    exit 0
+  fi
+  stage=inbox-working-before-failure
+  prompt=w01control$(date +%s%N)
+  ssh_guest 'inbox-lease status-hold'
+  python3 -EBs status_ui.py send "$prompt"
+  stage=inbox-stale-during-failed-list
+  ssh_guest "inbox-lease status-arm $STATUS_FAULT"
+  if [[ $STATUS_FAULT == fault ]]; then
+    python3 -EBs status_ui.py stale
+    stage=inbox-working-after-list-retry
+    ssh_guest 'inbox-lease status-clear'
+  else
+    python3 -EBs status_ui.py working
+    stage=inbox-working-after-unmodified-list
+  fi
+  python3 -EBs status_ui.py working
+  ssh_guest "inbox-lease status-trace $STATUS_FAULT"
+  if [[ $STATUS_FAULT == fault ]]; then
+    echo 'STATUS PASS: exact Alpha Working -> stale Unknown -> Working before model release'
+  else
+    echo 'CONTROL STATUS PASS: unmodified list; Alpha still Working before model release'
+  fi
+  stage=exact-agent-draft-restoration
+  ssh_guest 'inbox-lease status-release'
+  draft_rc=0
+  python3 -EBs status_ui.py draft "$prompt" || draft_rc=$?
+  ssh_guest "inbox-lease status-verify $prompt"
+  ssh_guest 'inbox-lease status-snapshot' > final.json
+  python3 - <<'CHECK'
+import json
+from pathlib import Path
+
+before, after = (json.loads(Path(f).read_text())['pi'] for f in ('baseline.json', 'final.json'))
+assert len(before) == len(after) == 2 and before[1] == after[1], 'Beta identity/history changed'
+for field in ('terminal', 'space', 'rootPid', 'rootTicks', 'foregroundPid', 'pid', 'startTicks', 'sessionId'):
+    assert before[0][field] == after[0][field], f'Alpha changed {field}'
+print('Both Pi identities unchanged; Beta history digest unchanged')
+CHECK
+  if (( draft_rc != 0 )); then exit "$draft_rc"; fi
+  stage=complete
+  product="PASS: $STATUS_FAULT list scenario, exact original draft, empty Beta composer, no extra delivery"
+  exit 0
+fi
 ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null' < kelpi.pub
 stage=original-inbox-and-unsent-draft
 python3 -EBs drive.py write

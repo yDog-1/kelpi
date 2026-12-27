@@ -95,10 +95,17 @@ internal fun ChatScreen(
                         val message =
                             when (option.chatUnavailableReason) {
                                 ChatUnavailableReason.CHECKING -> R.string.chat_checking_bridge
+
                                 ChatUnavailableReason.EXTENSION_OR_FORWARDING -> R.string.chat_bridge_unreachable
-                                ChatUnavailableReason.INVALID_BINDING -> R.string.chat_binding_invalid
+
+                                ChatUnavailableReason.INVALID_BINDING,
+                                ChatUnavailableReason.VERIFICATION_UNAVAILABLE,
+                                -> R.string.chat_binding_invalid
+
                                 ChatUnavailableReason.AMBIGUOUS -> R.string.chat_binding_ambiguous
+
                                 ChatUnavailableReason.REMOTE_MACHINE -> R.string.chat_remote_machine
+
                                 null -> if (onTerminal == null) R.string.chat_unavailable else R.string.chat_terminal_only
                             }
                         Text(stringResource(message))

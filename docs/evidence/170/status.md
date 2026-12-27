@@ -1,0 +1,57 @@
+# Replay live Inbox status and exact-agent draft recovery
+
+Use an ordinary renderer-enabled debug APK, not the Inbox fixture APK. Follow the [disposable lease setup](replacement/README.md#run-the-replay). Run as an unprivileged user on x86-64 Linux with KVM, namespaces, Nix, and the development shell tools. Realize the [shared replay inputs](../android-replay/inputs.sh) and guest build dependencies before running offline. Each replay uses a new Android API 36 emulator and a disposable SSH guest with a synthetic loopback model. The status replays use a 1080 × 2400 viewport so both Inbox rows fit.
+
+## Run the four checks
+
+Set `candidate_apk` to the APK path, `candidate_sha256` to its SHA-256, and `bridge_commit` to the full local Git commit that supplies `host/pi/kelpi-bridge.ts`. For the recorded APK, use the base commit below. The replacement replay uses the bridge in the checkout instead, so make sure it matches that commit for the recorded run. Run from the repository root. Keep the replay logs and the diagnostics directories named in them private.
+
+```sh
+umask 077
+logs=$(mktemp -d)
+replay() {
+  nix develop --offline --command bash docs/evidence/170/replacement/run.sh "$@"
+}
+replay --status-diagnostics no-fault "$candidate_apk" "$candidate_sha256" "$bridge_commit" >"$logs/no-fault.log" 2>&1 &&
+  replay --status-diagnostics fault "$candidate_apk" "$candidate_sha256" "$bridge_commit" >"$logs/list-fault.log" 2>&1 &&
+  replay "$candidate_apk" "$candidate_sha256" "$bridge_commit" >"$logs/replacement.log" 2>&1 &&
+  replay --get-once fixed "$candidate_apk" "$candidate_sha256" "$bridge_commit" >"$logs/get-once.log" 2>&1
+```
+
+Count a pass only when the product checks and both cleanup checks pass with exit zero. The no-fault and list-fault replays hold Alpha's model response while a disposable terminal creation triggers a list refresh. Only the list-fault replay substitutes errors for successful `terminal.list` replies. The one-shot get replay holds one successful Alpha `terminal.get` reply, checks the exact draft on the open route, then substitutes a same-ID error. It checks the route after genuine replies resume on the same Core connection without an intervening tap or reconnect. The [replacement replay](replacement/README.md) tests a different Pi in the same terminal.
+
+## Run the one-shot baseline control
+
+Set `baseline_apk`, `baseline_sha256`, and `baseline_commit` to the frozen baseline APK path, SHA-256, and full source commit. Use the `replay` function and private log directory above. This is a separate lease; exit zero means the old failure was reproduced as expected.
+
+```sh
+replay --get-once baseline "$baseline_apk" "$baseline_sha256" "$baseline_commit" >"$logs/get-baseline.log" 2>&1
+```
+
+The frozen baseline from `a102b38bf3dba774df8dd82e691fb796e8e52207` had APK SHA-256 `d8f3863f246743e5b276a6b4fc6078fb2055a0e9d39eb09110383bfd111001e8`. After the injected get error, Alpha's open route became unavailable and stayed unavailable through two later genuine Alpha gets. An explicit Inbox tap restored the exact saved draft. The Pi identities and journals did not change, the model received no requests, and both cleanup checks passed. This control shows one route-loss trigger. It does not explain an earlier spontaneous route loss.
+
+## Recorded acceptance, 2026-12-27
+
+- Ordinary APK SHA-256: `7c982826fb78b425db8a8663ccd3e03338bb740866681373d3140aee94a83e54`.
+- Source and bridge base: `3f07ecd648b94f6564a38a826aede42861e26a9e`. The APK used an app-only patch series ending with the request-order patch, SHA-256 `32ed9c0952bb1556dcda90ca4b6f5343feec3437eb200f543d3529b36cf04bb8`.
+- The aggregate patch, SHA-256 `17099f40d80dcf3c1e84b368b6c25e1e56dd22fdc724d737d243d18144138a94`, reproduces the app tree at `45be23cd0614cca5e946d3e10aef1f7c8cfd1662`. All 1,039 entries in the integration build and the replayed APK match byte-for-byte. The replayed APK was built before the integration commit.
+- Android 16 API 36 x86-64, build `BE2A.250530.026.D1`, emulator `37.3.9.0`, published herdr-kt `0.4.0`, Core `0.1.23`, Herdr App `0.1.21`, Pi `1.10.0`.
+
+All four leases ran in sequence on the same frozen fixture. Each exited zero, passed both cleanup checks, and left the fixture manifest unchanged.
+
+| Replay | Observed result |
+| --- | --- |
+| No fault | Both rows appeared. Alpha showed **Working** while genuine list replies continued. Exactly one intended model request arrived and its first fragment was observed. Explicit Alpha reselection restored the exact draft, and Beta opened with an empty composer. |
+| List fault | Four injected list errors left both rows visible with **Unknown · Stale snapshot**. Genuine list replies resumed on the same Core connection, and Alpha returned to **Working** before model release. The exact draft returned and Beta opened empty. The model received only the intended request. |
+| Same-terminal replacement | The old route stayed unavailable without a composer or Send. Only an explicit Inbox tap opened the same-terminal replacement, which had an empty composer. No model requests or history writes occurred. |
+| One-shot get | The open Alpha route and exact draft recovered on the same Core terminal and Pi without a tap or reconnect. Host checks found no journal changes, model bytes, or first fragment. |
+
+These runs verify **Working** for the observed live response and **Unknown** when status evidence is stale or uncertain. They do not establish live mappings for **Needs you**, **Done**, or **Idle**. They do not reproduce the request-order race on Android, explain the underlying SSH stall, or cover physical devices.
+
+## Check read-only fixture staging without Android
+
+```sh
+bash docs/evidence/170/replacement/test-fixture-staging.sh
+```
+
+The test stops at a stubbed build. It checks that the launcher keeps the build's exit code, removes the scratch copy, and leaves the read-only source unchanged.
