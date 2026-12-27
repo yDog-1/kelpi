@@ -1,6 +1,7 @@
 # Native Inbox fixture
 
 For the ordinary APK and live same-terminal Pi replacement, see the [replacement replay and result](replacement/README.md).
+For live status, exact-agent draft recovery, and the four ordinary APK results, see the [live Inbox replay](status.md).
 
 Build the fixture with `./gradlew -PkelpiFixture=true :app:assembleFixture`. Install `app/build/outputs/apk/fixture/app-fixture.apk` on a disposable emulator. Open **Kelpi Inbox Fixture** from the Android launcher.
 

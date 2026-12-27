@@ -13,6 +13,8 @@ import setup_ui as adb
 PKG = 'jp.ydog.kelpi'
 BACK = 'Back to Inbox'
 BROWSER = 'Back to spaces and terminals'
+on_screen = None
+on_tap = None
 
 
 def require(condition, reason):
@@ -52,8 +54,12 @@ class Screen:
 
 
 def screen():
+    began = time.time_ns() if on_screen else None
     adb.shell('rm -f /data/local/tmp/inbox.xml && uiautomator dump /data/local/tmp/inbox.xml')
-    return Screen(adb.run('exec-out', 'cat', '/data/local/tmp/inbox.xml'))
+    sample = Screen(adb.run('exec-out', 'cat', '/data/local/tmp/inbox.xml'))
+    if on_screen:
+        on_screen(sample, began)
+    return sample
 
 
 def wait(check, label, seconds=40):
@@ -90,6 +96,8 @@ def press(label, context=lambda s: None):
         return s.button(label)
 
     node = wait(target, f'press {label}')
+    if on_tap:
+        on_tap(label, node.attrib)
     adb.tap(node.attrib)
 
 
@@ -101,12 +109,12 @@ def inbox(s):
     require(a is not b, 'Alpha and Beta resolve to the same Inbox row')
 
 
-def chat(s, name):
+def chat(s, name, phase='Ready to send'):
     saved(s, 'Connected')
     s.button(BACK)
     s.one('Chat')
     s.one(ADDRESSES[name])
-    s.one('Ready to send')
+    s.one(phase)
     other = next(addr for agent, addr in ADDRESSES.items() if name != agent)
     require(not any(n.get('text') == other for n in s.nodes), 'other terminal visible in selected chat')
     return s.composer()
@@ -118,9 +126,9 @@ def field_value(field):
     return '' if value == 'Message' else value
 
 
-def draft(name, expected):
+def draft(name, expected, phase='Ready to send'):
     def check(s):
-        field = chat(s, name)
+        field = chat(s, name, phase)
         value = field_value(field)
         require(value == expected, f'{name} full editable value mismatched: {value!r} != {expected!r}')
         if expected:
@@ -203,17 +211,21 @@ def observe_for(check, seconds):
         time.sleep(.4)
 
 
+def connect():
+    for _ in range(3):
+        if any(n.get('text') == 'Save & Connect' for n in screen().nodes):
+            break
+        adb.shell('input swipe 450 1580 450 650 450')
+    press('Save & Connect')
+    enter_inbox()
+
+
 def main(action):
     if action == 'setup':
         adb.setup()
         return
     if action == 'write':
-        for _ in range(3):
-            if any(n.get('text') == 'Save & Connect' for n in screen().nodes):
-                break
-            adb.shell('input swipe 450 1580 450 650 450')
-        press('Save & Connect')
-        enter_inbox()
+        connect()
         open_row('Alpha')
         token = secrets.token_hex(5)
         text = f'Old chat only {token} end'
@@ -248,10 +260,15 @@ def main(action):
         raise ValueError(action)
 
 
-if __name__ == '__main__':
+def init():
+    global ADDRESSES, PIN
     ADDRESSES = {e['name']: e['terminal'] for e in json.loads(Path('fixture.json').read_text())}
     require(list(ADDRESSES) == ['Alpha', 'Beta'] and len(set(ADDRESSES.values())) == 2
             and all(re.fullmatch(r't\d+[a-z]*', address) for address in ADDRESSES.values()),
             'fixture terminal mapping not usable')
     PIN = subprocess.check_output(['ssh-keygen', '-lf', 'server.pub'], text=True).split()[1]
+
+
+if __name__ == '__main__':
+    init()
     main(sys.argv[1])
