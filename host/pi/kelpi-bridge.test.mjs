@@ -47,12 +47,12 @@ function prompt(identity, attachment) {
   };
 }
 
-function fakePi() {
+function fakePi(branch = []) {
   const hooks = new Map();
   const messages = [];
   const ctx = {
     isIdle: () => true,
-    sessionManager: { getSessionId: () => "test-session", getLeafId: () => null },
+    sessionManager: { getSessionId: () => "test-session", getLeafId: () => branch.at(-1)?.id ?? null, getBranch: () => branch },
   };
   bridge({ on: (name, fn) => hooks.set(name, fn), sendMessage: (message) => messages.push(message) });
   return { emit: (name, event) => hooks.get(name)(event, ctx), messages };
@@ -144,6 +144,41 @@ test("reclaims a crashed listener's socket, and returning to a leaf does not rev
     await pi.emit("session_shutdown");
   }
   assert(!existsSync(path));
+});
+
+test("history pages stay on the selected branch across appends and do not admit prompts", async () => {
+  const path = socketPath(process.pid);
+  const branch = Array.from({ length: 37 }, (_, i) => ({
+    type: "message", id: `entry-${i}`, message: { role: "user", content: `日本語 ${i}` },
+  }));
+  const pi = fakePi(branch);
+  await pi.emit("session_start");
+  try {
+    const [first] = await exchange(path, hello);
+    const request = { op: "history-v1", version: 4, expected: first.identity, terminal: first.terminal };
+    const [latest] = await exchange(path, request);
+    assert.deepEqual(latest.entries.map((entry) => entry.id), branch.slice(21).map((entry) => entry.id));
+    assert.equal(latest.older, true);
+    assert.equal(latest.entries[0].message.content, "日本語 21");
+    const older = (anchor) => ({ ...request, direction: "older", cursor: { epoch: latest.epoch, anchor, tail: "entry-36" } });
+    branch.push({ type: "message", id: "new", message: { role: "assistant", content: [
+      { type: "thinking", thinking: "not forwarded" }, { type: "text", text: "回答" },
+    ] } });
+    const [middle] = await exchange(path, older("entry-21"));
+    const [start] = await exchange(path, older("entry-5"));
+    const [append] = await exchange(path, { ...request, direction: "newer", cursor: { epoch: latest.epoch, anchor: "entry-36" } });
+    assert.deepEqual([...start.entries, ...middle.entries, ...latest.entries, ...append.entries].map((entry) => entry.id),
+      branch.map((entry) => entry.id));
+    assert.equal(start.older, false);
+    assert.deepEqual(append.entries[0].message.content, [{ type: "omitted" }, { type: "text", text: "回答" }]);
+    assert.deepEqual(await exchange(path, { ...request, expected: { ...first.identity, sessionId: "different" } }),
+      [{ kind: "history-changed" }]);
+    pi.emit("session_tree", { oldLeafId: "new", newLeafId: "entry-36" });
+    assert.deepEqual(await exchange(path, older("entry-21")), [{ kind: "history-changed" }]);
+    assert.deepEqual(pi.messages, []);
+  } finally {
+    await pi.emit("session_shutdown");
+  }
 });
 
 async function discover(child, pid = child.pid) {
@@ -272,12 +307,14 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
   assert(!existsSync(`${cwd}/bridge.sock`));
 
   const path = socketPath(a.child.pid);
+  const history = { op: "history-v1", version: 4, expected: first.identity, terminal: first.terminal };
   for (const version of [undefined, 3, 5]) {
     assert.deepEqual(await exchange(path, { ...hello, version }), [{ kind: "error", error: "invalid input" }]);
   }
   assert.deepEqual(await exchange(path, prompt(first.identity, { priorToken: null })),
     [{ kind: "error", error: "stale attachment" }]);
   const send = prompt(first.identity, { priorToken: null, attachPermit: first.attachPermit });
+  send.text += " 接続前の質問";
   assert.deepEqual(await exchange(path, { ...send, requireForeground: true }),
     [{ kind: "error", error: "not foreground" }]);
   for (const requireForeground of [null, 1, "true"]) {
@@ -303,6 +340,12 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
     [{ kind: "error", error: "busy, stale or duplicate" }]);
   assert.equal(seenPrompts.length, 1);
   assert.match(JSON.stringify(seenPrompts[0]), /Bridge test prompt/);
+  const [prior] = await exchange(path, history);
+  assert.equal(prior.kind, "history");
+  assert.equal(prior.older, false);
+  assert.match(JSON.stringify(prior.entries), /接続前の質問/);
+  assert.match(JSON.stringify(prior.entries), /Synthetic reply/);
+  assert.equal(seenPrompts.length, 1);
 
   const continuation = prompt(receipt.settledIdentity, { priorToken: send.token });
   const subscriber = createConnection(path);
@@ -331,12 +374,18 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
   assert.deepEqual(recovered.acceptedIdentity, receipt.settledIdentity);
   assert.equal(recovered.text, "Synthetic reply");
   assert.equal(seenPrompts.length, 2);
+  const [updated] = await exchange(path, { ...history, direction: "newer",
+    cursor: { epoch: prior.epoch, anchor: prior.entries.at(-1).id } });
+  assert.equal(updated.kind, "history");
+  assert.equal(updated.entries.filter((entry) => entry.type === "custom_message").length, 1);
+  assert.equal(updated.entries.filter((entry) => entry.message?.role === "assistant").length, 1);
 
   await rpc(a.child, a.lines, "new_session");
   const changed = await discover(a.child);
   assert.equal(changed.identity.pid, first.identity.pid);
   assert.equal(changed.identity.startTicks, first.identity.startTicks);
   assert.notEqual(changed.identity.sessionId, first.identity.sessionId);
+  assert.deepEqual(await exchange(path, history), [{ kind: "history-changed" }]);
   assert.deepEqual(await exchange(path, recover), [{ kind: "error", error: "no matching settled run" }]);
   assert.deepEqual(await exchange(path, send), [{ kind: "error", error: "stale identity" }]);
   assert.deepEqual(await exchange(socketPath(b.child.pid), hello), [second]);

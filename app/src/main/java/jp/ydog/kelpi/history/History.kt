@@ -131,25 +131,7 @@ class HistoryReader internal constructor(
         name: String,
         bytes: ByteArray,
     ): Conversation {
-        val text =
-            Charsets.UTF_8
-                .newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString()
-        require(text.endsWith('\n'))
-        val lines = text.dropLast(1).split('\n')
-        require(lines.size <= MAX_RECORDS && lines.none { it.isBlank() || it.length > MAX_LINE_CHARS })
-        val records =
-            lines.map { line ->
-                require(jsonIsUnambiguousAndBounded(line))
-                Json.parseToJsonElement(line) as JsonObject
-            }
-        val header = records.first()
-        require(header.string("type") == "session" && header["version"]?.toString() == "3")
-        val id = requireNotNull(header.string("id")).also { require(it.isNotBlank() && it.length <= 1024) }
-        require(records.drop(1).none { it.string("type") == "session" })
+        val (id, records) = decodeHistoryRecords(bytes)
         val messages =
             records.mapNotNull { record ->
                 if (record.string("type") != "message") return@mapNotNull null
@@ -182,48 +164,82 @@ class HistoryReader internal constructor(
 
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
-    private fun jsonIsUnambiguousAndBounded(line: String): Boolean {
-        val scopes = mutableListOf<MutableSet<String>?>()
-        var i = 0
-        while (i < line.length) {
-            when (line[i]) {
-                '{', '[' -> {
-                    scopes.add(if (line[i] == '{') mutableSetOf() else null)
-                    if (scopes.size > 64) return false
-                }
+    companion object {
+        private const val MAX_ROOT_DEPTH = 32
+        private const val MAX_ENTRIES = 4096
+        private const val MAX_TOTAL_BYTES = 16L * 1024 * 1024
+        internal const val MAX_FILE_BYTES = 4 * 1024 * 1024
+        private const val MAX_LINE_CHARS = 1024 * 1024
+        private const val MAX_RECORDS = 10000
 
-                '}', ']' -> {
-                    if (scopes.isEmpty()) return false
-                    scopes.removeAt(scopes.lastIndex)
+        internal fun decodeHistoryRecords(bytes: ByteArray): Pair<String, List<JsonObject>> {
+            require(bytes.size <= MAX_FILE_BYTES)
+            val text =
+                Charsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString()
+            require(text.endsWith('\n'))
+            val lines = text.dropLast(1).split('\n')
+            require(lines.size <= MAX_RECORDS && lines.none { it.isBlank() || it.length > MAX_LINE_CHARS })
+            val records =
+                lines.map { line ->
+                    require(jsonIsUnambiguousAndBounded(line))
+                    Json.parseToJsonElement(line) as JsonObject
                 }
-
-                '"' -> {
-                    val start = i++
-                    var escaped = false
-                    while (i < line.length) {
-                        val c = line[i++]
-                        if (escaped) {
-                            escaped = false
-                        } else if (c == '\\') {
-                            escaped = true
-                        } else if (c == '"') {
-                            break
-                        }
-                    }
-                    if (i > line.length || line[i - 1] != '"') return false
-                    var next = i
-                    while (next < line.length && line[next].isWhitespace()) next++
-                    if (next < line.length && line[next] == ':') {
-                        val keys = scopes.lastOrNull() ?: return false
-                        val key = (Json.parseToJsonElement(line.substring(start, i)) as JsonPrimitive).content
-                        if (!keys.add(key)) return false
-                    }
-                    continue
-                }
-            }
-            i++
+            val header = records.first()
+            require(header.historyString("type") == "session" && header["version"]?.toString() == "3")
+            val id = requireNotNull(header.historyString("id")).also { require(it.isNotBlank() && it.length <= 1024) }
+            val entries = records.drop(1)
+            require(entries.none { it.historyString("type") == "session" })
+            return id to entries
         }
-        return scopes.isEmpty()
+
+        private fun jsonIsUnambiguousAndBounded(line: String): Boolean {
+            val scopes = mutableListOf<MutableSet<String>?>()
+            var i = 0
+            while (i < line.length) {
+                when (line[i]) {
+                    '{', '[' -> {
+                        scopes.add(if (line[i] == '{') mutableSetOf() else null)
+                        if (scopes.size > 64) return false
+                    }
+
+                    '}', ']' -> {
+                        if (scopes.isEmpty()) return false
+                        scopes.removeAt(scopes.lastIndex)
+                    }
+
+                    '"' -> {
+                        val start = i++
+                        var escaped = false
+                        while (i < line.length) {
+                            val c = line[i++]
+                            if (escaped) {
+                                escaped = false
+                            } else if (c == '\\') {
+                                escaped = true
+                            } else if (c == '"') {
+                                break
+                            }
+                        }
+                        if (i > line.length || line[i - 1] != '"') return false
+                        var next = i
+                        while (next < line.length && line[next].isWhitespace()) next++
+                        if (next < line.length && line[next] == ':') {
+                            val keys = scopes.lastOrNull() ?: return false
+                            val key = (Json.parseToJsonElement(line.substring(start, i)) as JsonPrimitive).content
+                            if (!keys.add(key)) return false
+                        }
+                        continue
+                    }
+                }
+                i++
+            }
+            return scopes.isEmpty()
+        }
     }
 
     private fun withRoot(
@@ -244,14 +260,5 @@ class HistoryReader internal constructor(
             check(dir is SecureDirectoryStream<Path>) { "secure directory streams unavailable" }
             descend(dir, 0)
         }
-    }
-
-    companion object {
-        private const val MAX_ROOT_DEPTH = 32
-        private const val MAX_ENTRIES = 4096
-        private const val MAX_TOTAL_BYTES = 16L * 1024 * 1024
-        private const val MAX_FILE_BYTES = 4 * 1024 * 1024
-        private const val MAX_LINE_CHARS = 1024 * 1024
-        private const val MAX_RECORDS = 10000
     }
 }

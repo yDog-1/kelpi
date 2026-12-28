@@ -37,5 +37,9 @@ internal fun ChatRoute(
         onRetry = { if (chat != null && selected()) controller.retryDraft(chat) },
         onSend = { if (chat != null && selected()) controller.send(chat) },
         onReconnect = { if (chat != null && selected()) controller.reconnect(chat) },
+        loadHistory =
+            chat?.let { session ->
+                { cursor, direction -> controller.history(state.selectionEpoch, session, cursor, direction) }
+            },
     )
 }

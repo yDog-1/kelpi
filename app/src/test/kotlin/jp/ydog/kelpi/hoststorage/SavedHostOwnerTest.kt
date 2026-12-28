@@ -390,6 +390,7 @@ class SavedHostOwnerTest {
                         Command.CORE -> CoreReplies().also(transports::add)
                         is Command.VerifyPiSocketPath -> throw IOException("The test terminal has no Pi socket")
                         is Command.PiSocket -> error("No verified Pi socket in this fixture")
+                        is Command.SavedHistory -> error("Unexpected history read")
                     }
                 }
             val (id) = create(owner)

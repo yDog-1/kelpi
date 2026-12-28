@@ -3,6 +3,9 @@ package jp.ydog.kelpi.session
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.chat.ChatRecovery
+import jp.ydog.kelpi.history.HistoryCursor
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.hoststorage.SavedHostOpenException
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -54,6 +57,11 @@ internal class ForegroundConnection(
 
         data class PiSocket(
             val path: String,
+        ) : Command
+
+        data class SavedHistory(
+            val root: SavedHistoryRoot,
+            val file: SavedHistoryFile?,
         ) : Command
     }
 
@@ -290,7 +298,13 @@ internal class ForegroundConnection(
                 if (state.value.phase != starting) throw CancellationException()
                 if (core.isClosed) return@synchronized false
                 val guarded = guarded(client, scope)
-                val chat = ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state, recovery)
+                val history =
+                    SavedPiHistory { command ->
+                        checkReady(scope)
+                        openTransport(command)
+                    }
+                val chat =
+                    ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state, recovery, history)
                 setPhase(Phase.Ready(core, guarded, scope, Live(chat, core, scope)))
                 true
             }
@@ -317,16 +331,27 @@ internal class ForegroundConnection(
         }
     }
 
+    private fun checkReady(scope: CoroutineScope) {
+        scope.ensureActive()
+        val ready = state.value.phase as? Phase.Ready
+        if (ready?.scope !== scope || ready.core.isClosed) throw CancellationException()
+        checkTrust()
+    }
+
     private fun guarded(
         client: SessionClient,
         scope: CoroutineScope,
     ): SessionClient =
         object : SessionClient by client {
-            private fun checkReady() {
-                scope.ensureActive()
-                val ready = state.value.phase as? Phase.Ready
-                if (ready?.scope !== scope || ready.core.isClosed) throw CancellationException()
-                checkTrust()
+            override suspend fun history(
+                session: LiveSession,
+                cursor: HistoryCursor?,
+                direction: HistoryDirection,
+            ): LiveHistoryResult {
+                checkReady(scope)
+                val result = client.history(session, cursor, direction)
+                checkReady(scope)
+                return result
             }
 
             override suspend fun send(
@@ -334,7 +359,7 @@ internal class ForegroundConnection(
                 request: RequestId,
                 text: String,
             ): SendOutcome {
-                checkReady()
+                checkReady(scope)
                 return client.send(session, request, text)
             }
 
@@ -344,12 +369,12 @@ internal class ForegroundConnection(
                 request: RequestId,
                 text: String,
             ): SendOutcome {
-                checkReady()
+                checkReady(scope)
                 return client.sendInSpace(spaceId, session, request, text)
             }
 
             override suspend fun reconnect(session: LiveSession) {
-                checkReady()
+                checkReady(scope)
                 client.reconnect(session)
             }
         }

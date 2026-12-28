@@ -1,6 +1,9 @@
 package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
+import jp.ydog.kelpi.history.HistoryCursor
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -125,6 +128,12 @@ internal interface SessionClient {
     val inventoryFreshness: StateFlow<InventoryFreshness> get() = currentInventory
     val sessions: StateFlow<List<SessionOption>>
     val runs: StateFlow<Map<ChatSessionKey, ChatRun>>
+
+    suspend fun history(
+        session: LiveSession,
+        cursor: HistoryCursor? = null,
+        direction: HistoryDirection = HistoryDirection.Newer,
+    ): LiveHistoryResult = LiveHistoryResult.Unsupported
 
     /** @throws HostTrustFailure if SSH rejects the host key before Pi accepts the prompt. */
     suspend fun send(
