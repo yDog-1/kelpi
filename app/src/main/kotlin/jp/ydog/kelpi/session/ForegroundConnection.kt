@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -347,12 +348,14 @@ internal class ForegroundConnection(
                 session: LiveSession,
                 cursor: HistoryCursor?,
                 direction: HistoryDirection,
-            ): LiveHistoryResult {
-                checkReady(scope)
-                val result = client.history(session, cursor, direction)
-                checkReady(scope)
-                return result
-            }
+            ): LiveHistoryResult =
+                // History is requested directly by Compose, not by the connection worker.
+                withContext(Dispatchers.IO) {
+                    checkReady(scope)
+                    val result = client.history(session, cursor, direction)
+                    checkReady(scope)
+                    result
+                }
 
             override suspend fun send(
                 session: LiveSession,

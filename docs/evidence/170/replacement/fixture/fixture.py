@@ -227,6 +227,15 @@ def start_replacement():
     snapshot(replacement=True)
 
 
+def bridge_reply(pid, request):
+    with socket.socket(socket.AF_UNIX) as bridge:
+        bridge.settimeout(5)
+        bridge.connect(str(bridge_path(pid)))
+        bridge.sendall((json.dumps(request, separators=(',', ':')) + '\n').encode())
+        with bridge.makefile('rb') as reply:
+            return json.loads(reply.readline(397312))
+
+
 def snapshot(replacement=False, status=False):
     entries = json.loads(STATE.read_text())
     assert [e['name'] for e in entries] == ['Alpha', 'Beta']
@@ -246,20 +255,20 @@ def snapshot(replacement=False, status=False):
             history = history.with_name('replacement.jsonl')
         else:
             assert (pid, start_ticks) == (entry['pid'], entry['startTicks']), entry['name']
-        with socket.socket(socket.AF_UNIX) as bridge:
-            bridge.settimeout(5)
-            bridge.connect(str(bridge_path(pid)))
-            bridge.sendall(b'{"op":"identity","version":4}\n')
-            with bridge.makefile('rb') as reply:
-                hello = json.loads(reply.readline(16384))
+        hello = bridge_reply(pid, {'op': 'identity', 'version': 4})
         assert hello['kind'] == 'identity' and hello['version'] == 4
         identity = hello['identity']
+        if entry['historyFixture']:
+            page = bridge_reply(pid, dict(op='history-v1', version=4, expected=identity, terminal=address))
+            assert page['kind'] == 'history' and page['identity'] == identity and page['terminal'] == address
+            messages = [row['message']['content'] for row in page['entries'] if row['type'] == 'message']
+            assert messages == [f"Retained {entry['name']} only"], 'fixture did not expose its own history'
         raw = history.read_bytes()
         records = [json.loads(line) for line in raw.splitlines()]
         types = [record['type'] for record in records]
         if not status or entry['name'] == 'Beta':
-            expected = ['session'] + (['message'] if entry['historyFixture'] else [])
-            assert types == expected + ['model_change', 'thinking_level_change'], types
+            expected = ['session', 'message'] if entry['historyFixture'] else ['session', 'model_change']
+            assert types == expected + ['thinking_level_change'], types
         assert (identity['pid'], identity['startTicks'], identity['sessionId']) == (
             pid, start_ticks, records[0]['id'])
         row = dict(name=entry['name'], terminal=address, space=entry['space'], rootPid=t['pid'],
