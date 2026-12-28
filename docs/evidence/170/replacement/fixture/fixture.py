@@ -96,7 +96,7 @@ def members(space, document=None):
     return [address for tab in tabs for address in leaves(tab['root'])]
 
 
-def start(status=False):
+def start(status=False, activity=False, history_fixture=False):
     ROOT.mkdir(mode=0o700)
     (ROOT / 'requests.jsonl').touch(mode=0o600)
     run('hc', 'server', 'start')
@@ -116,12 +116,15 @@ def start(status=False):
             'baseUrl': f'http://127.0.0.1:{port}/v1', 'api': 'openai-completions',
             'apiKey': 'synthetic', 'models': [{'id': 'fixture'}]}}}))
         history = cwd / 'session.jsonl'
-        fresh_session(history, cwd)
+        fresh_session(history, cwd, seed=f'Retained {name} only' if history_fixture else None)
         space = json.loads(run('herdr-app', 'do', 'space.new', '--name', 'W01-' + name,
                                '--folder', str(cwd), '--argv', '["/bin/sh"]'))['space']
         pi_args = ['env', 'PI_CODING_AGENT_DIR=' + str(agent), 'pi', '--offline', '--no-extensions',
-                   '--provider', 'loopback', '--model', 'fixture', '-e', os.environ['W01_BRIDGE'],
-                   '--session']
+                   '--provider', 'loopback', '--model', 'fixture', '-e', os.environ['W01_BRIDGE']]
+        if activity and name == 'Alpha':
+            dialog = Path(os.environ['W01_FIXTURE']) / 'activity-dialog.ts'
+            pi_args.extend(['-e', str(dialog)])
+        pi_args.append('--session')
         if name == 'Alpha':
             replacement = cwd / 'replacement.jsonl'
             fresh_session(replacement, cwd)
@@ -152,14 +155,18 @@ def start(status=False):
         wait(adopted, 'desktop adoption')
         wait(lambda: (Path.home() / '.kelpi-pi' / f'{pid}.sock').is_socket(), 'Pi bridge')
         spaces.append(dict(name=name, space=space, terminal=address, pid=pid, startTicks=start_ticks,
-                           rootPid=shell_pid, rootTicks=shell_ticks, sessionFile=str(history)))
+                           rootPid=shell_pid, rootTicks=shell_ticks, sessionFile=str(history), historyFixture=history_fixture))
     STATE.write_text(json.dumps(spaces))
     print(json.dumps(spaces), flush=True)
 
 
-def fresh_session(path, cwd):
-    path.write_text(json.dumps({'type': 'session', 'version': 3, 'id': str(uuid.uuid4()),
-                               'timestamp': '2024-01-01T00:00:00.000Z', 'cwd': str(cwd)}) + '\n')
+def fresh_session(path, cwd, seed=None):
+    timestamp = '2024-01-01T00:00:00.000Z'
+    entries = [dict(type='session', version=3, id=str(uuid.uuid4()), timestamp=timestamp, cwd=str(cwd))]
+    if seed is not None:
+        entries.append(dict(type='message', id=uuid.uuid4().hex[:8], parentId=None, timestamp=timestamp,
+                            message=dict(role='user', content=seed, timestamp=1704067200000)))
+    path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
 
 
 def bridge_path(pid):
@@ -220,6 +227,15 @@ def start_replacement():
     snapshot(replacement=True)
 
 
+def bridge_reply(pid, request):
+    with socket.socket(socket.AF_UNIX) as bridge:
+        bridge.settimeout(5)
+        bridge.connect(str(bridge_path(pid)))
+        bridge.sendall((json.dumps(request, separators=(',', ':')) + '\n').encode())
+        with bridge.makefile('rb') as reply:
+            return json.loads(reply.readline(397312))
+
+
 def snapshot(replacement=False, status=False):
     entries = json.loads(STATE.read_text())
     assert [e['name'] for e in entries] == ['Alpha', 'Beta']
@@ -239,25 +255,27 @@ def snapshot(replacement=False, status=False):
             history = history.with_name('replacement.jsonl')
         else:
             assert (pid, start_ticks) == (entry['pid'], entry['startTicks']), entry['name']
-        with socket.socket(socket.AF_UNIX) as bridge:
-            bridge.settimeout(5)
-            bridge.connect(str(bridge_path(pid)))
-            bridge.sendall(b'{"op":"identity","version":4}\n')
-            with bridge.makefile('rb') as reply:
-                hello = json.loads(reply.readline(16384))
+        hello = bridge_reply(pid, {'op': 'identity', 'version': 4})
         assert hello['kind'] == 'identity' and hello['version'] == 4
         identity = hello['identity']
+        if entry['historyFixture']:
+            page = bridge_reply(pid, dict(op='history-v1', version=4, expected=identity, terminal=address))
+            assert page['kind'] == 'history' and page['identity'] == identity and page['terminal'] == address
+            messages = [row['message']['content'] for row in page['entries'] if row['type'] == 'message']
+            assert messages == [f"Retained {entry['name']} only"], 'fixture did not expose its own history'
         raw = history.read_bytes()
         records = [json.loads(line) for line in raw.splitlines()]
         types = [record['type'] for record in records]
         if not status or entry['name'] == 'Beta':
-            assert types == ['session', 'model_change', 'thinking_level_change'], types
+            expected = ['session', 'message'] if entry['historyFixture'] else ['session', 'model_change']
+            assert types == expected + ['thinking_level_change'], types
         assert (identity['pid'], identity['startTicks'], identity['sessionId']) == (
             pid, start_ticks, records[0]['id'])
         row = dict(name=entry['name'], terminal=address, space=entry['space'], rootPid=t['pid'],
                    rootTicks=entry['rootTicks'], foregroundPid=t['foreground']['pid'], pid=pid,
                    startTicks=start_ticks, sessionId=records[0]['id'],
-                   sha256=hashlib.sha256(raw).hexdigest(), rowTypes=types)
+                   sha256=hashlib.sha256(raw).hexdigest(), rowTypes=types,
+                   activitySupported='activity' in hello)
         if is_new:
             original = Path(entry['sessionFile']).read_bytes()
             original_records = [json.loads(line) for line in original.splitlines()]

@@ -8,6 +8,8 @@ import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.chat.ChatViewState
 import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.chat.SpaceScope
+import jp.ydog.kelpi.inbox.InboxStatus
+import jp.ydog.kelpi.inbox.liveInboxRows
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -513,6 +515,50 @@ class DynamicCoreSessionsTest {
         }
 
     @Test
+    fun inboxStatusFollowsVerifiedPiRepliesAndClearsOnFailedInventory() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(recordWithStatus("t1", 42, "done", "pi"), record("t2", 50)))
+            var alphaStatus = JsonPrimitive("idle")
+            withSessions(core, setOf(42, 50), identityActivity = { if (it == 42) alphaStatus else null }) { client ->
+                val dynamic = client as DynamicCoreSessions
+                val initial = resolved(client)
+                assertEquals(listOf(InboxStatus.Idle, InboxStatus.Unknown), inboxStatuses(client))
+                for ((wire, expected) in listOf(
+                    "working" to InboxStatus.Working,
+                    "needs_input" to InboxStatus.NeedsYou,
+                    "done" to InboxStatus.Done,
+                )) {
+                    alphaStatus = JsonPrimitive(wire)
+                    dynamic.refresh()
+                    assertEquals(listOf(expected, InboxStatus.Unknown), inboxStatuses(client))
+                    assertEquals(initial.map { it.chat }, client.sessions.value.map { it.chat })
+                }
+                core.listUnavailable = true
+                assertTrue(runCatching { dynamic.refresh() }.isFailure)
+                assertEquals(listOf(InboxStatus.Unknown, InboxStatus.Unknown), inboxStatuses(client))
+                assertEquals(initial.map { it.chat }, client.sessions.value.map { it.chat })
+
+                core.listUnavailable = false
+                alphaStatus = JsonPrimitive("unsupported")
+                dynamic.refresh()
+                assertEquals(listOf(InboxStatus.Unknown, InboxStatus.Unknown), inboxStatuses(client))
+                core.records = listOf(recordWithStatus("t1", 50, "done", "pi"))
+                dynamic.refresh()
+                assertEquals(listOf(InboxStatus.Unknown), inboxStatuses(client))
+                assertEquals(
+                    PiProcess(50, "100"),
+                    client.sessions.value
+                        .single()
+                        .chat
+                        ?.process,
+                )
+            }
+        }
+
+    private fun inboxStatuses(client: SessionClient) =
+        liveInboxRows(client.sessions.value, client.inventoryFreshness.value, emptyMap()).map { it.status }
+
+    @Test
     fun staleInventoryKeepsRowsSelectedPiAndDraftUntilCurrentInventoryOmitsIt() =
         runBlocking {
             val catalog = MutableStateFlow(currentInventory("t1", "t2"))
@@ -550,7 +596,16 @@ class DynamicCoreSessionsTest {
             val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
             val catalog = MutableStateFlow(currentInventory("t1", "t2"))
             val writes = mutableListOf<String>()
-            withSessions(core, setOf(42, 50), writes = writes, inventory = catalog) { client ->
+            val releaseAlphaRecovery = CompletableDeferred<Unit>()
+            var holdAlphaRecovery = false
+            withSessions(
+                core,
+                setOf(42, 50),
+                writes = writes,
+                identityActivity = { JsonPrimitive("idle") },
+                openDelay = { pid -> if (pid == 42 && holdAlphaRecovery) releaseAlphaRecovery.await() },
+                inventory = catalog,
+            ) { client ->
                 val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
                 val controller = chatController(client)
                 val state = controller.state
@@ -560,9 +615,11 @@ class DynamicCoreSessionsTest {
                 assertTrue(controller.editDraft(alpha, draft))
                 state.first { it.canSend && it.draft?.text == draft }
 
+                // An automatic refresh can otherwise restore Alpha before the blocked actions run.
+                holdAlphaRecovery = true
                 core.failNextTerminalGetFor = alpha.terminal.id.value
                 val sessions = client as DynamicCoreSessions
-                sessions.refresh()
+                val sample = async { sessions.refresh() }
                 val unverified = state.first { view -> view.sessions.any { it.terminal == alpha.terminal && it.chat == null } }
                 assertEquals(InventoryFreshness.CURRENT, unverified.inventoryFreshness)
                 assertEquals(listOf(alpha.terminal.id.value, beta.terminal.id.value), unverified.terminalIds())
@@ -570,10 +627,13 @@ class DynamicCoreSessionsTest {
                 assertNull("An unverified agent route must not expose chat", unverified.option?.chat)
                 assertNull("An unverified agent route must not expose the draft", unverified.draft)
                 assertFalse(unverified.canSend)
-                assertFalse(controller.editDraft(alpha, "stale edit"))
+                assertFalse("Cannot edit while Alpha is unverified", controller.editDraft(alpha, "stale edit"))
                 controller.send(alpha)
                 assertEquals(SendOutcome.Stale, client.send(alpha, RequestId("unverified"), draft))
+                assertTrue("No prompt may be written while Alpha is unverified", promptWrites(writes).isEmpty())
 
+                releaseAlphaRecovery.complete(Unit)
+                sample.await()
                 sessions.refresh()
                 val recovered = state.first { view -> view.sessions.any { it.chat?.key == alpha.key } }
                 assertEquals(InventoryFreshness.CURRENT, recovered.inventoryFreshness)
@@ -2705,6 +2765,7 @@ class DynamicCoreSessionsTest {
         identityStartTicks: (Int) -> String = { "100" },
         identityTerminal: (Int) -> String = { core.terminalFor(it) },
         identityLeaf: (Int) -> String = { "leaf" },
+        identityActivity: (Int) -> JsonPrimitive? = { null },
         openDelay: suspend (Int) -> Unit = {},
         inventory: Flow<CoreInventory>? = null,
         timeoutMillis: Long = 12_000,
@@ -2718,7 +2779,14 @@ class DynamicCoreSessionsTest {
             beforeOpen()
             openDelay(pid)
             if (pid !in available) throw PiSocketAbsent()
-            IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
+            IdentityReply(
+                identityPid(pid),
+                writes,
+                identityStartTicks(pid),
+                identityTerminal(pid),
+                identityLeaf(pid),
+                activity = identityActivity(pid),
+            )
         }
         try {
             withTimeout(timeoutMillis) {
@@ -3003,10 +3071,12 @@ private class IdentityReply(
     private val holdTurnOpen: Boolean = false,
     private val turnReply: ((JsonObject) -> String)? = null,
     private val awaitTurnEnd: suspend () -> Unit = {},
+    activity: JsonPrimitive? = null,
 ) : ByteStreamTransport {
     private var bytes =
         (
             """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,""" +
+                (activity?.let { """"activity":$it,""" }.orEmpty()) +
                 """"terminal":${JsonPrimitive(terminal)},"identity":{"pid":$pid,"startTicks":"$startTicks",""" +
                 """"sessionId":${JsonPrimitive(sessionId)},"leafId":${JsonPrimitive(leaf)}}}""" + "\n"
         ).encodeToByteArray()

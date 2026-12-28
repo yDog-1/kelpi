@@ -25,6 +25,12 @@ This path requires Linux. Core and Pi must report PIDs in the same host PID name
 
 Kelpi does not replay input after a disconnect. If a prompt's outcome is unknown, use **Reconnect** in the original chat to check the run. Only that Pi session is blocked while the run is unconfirmed. If the original process is gone, Kelpi cannot confirm the outcome through its replacement. You can still send prompts to other sessions.
 
+## Inbox activity
+
+Use the matching extension on Pi 1.10.0. Inbox samples the verified Pi, not the Core terminal's status label. **Needs you** means Pi reported a blocking extension UI prompt; **Working** means Pi is processing a run; **Done** means Pi observed a completed model response and the run settled. **Idle** means Pi reports no active run or observed blocking prompt and has no recent settlement to report. **Done** is not a claim that the task succeeded.
+
+The Inbox is a foreground snapshot, not an event history. It does not infer completion from exit, interruption, or failed reads. Older bridges still support chat: response text streaming to Kelpi shows **Working**, but otherwise the Inbox shows **Unknown** without activity evidence.
+
 ## View Pi history
 
 In a live Pi chat, Kelpi starts at the latest entries on the current Pi branch. Scroll upward or tap **Load older messages**. A bridge without history support still allows its existing chat and terminal actions.

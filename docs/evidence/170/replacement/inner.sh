@@ -73,6 +73,8 @@ lease_verify_vm
 ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
 start=start
 if [[ $MODE == status && ! $GET_ONCE ]]; then start=status-start; fi
+if [[ $LIVE_ACTIVITY ]]; then start='status-start activity'; fi
+if [[ $LIVE_HISTORY ]]; then start='status-start history'; fi
 if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; inbox-lease '"$start" > fixture.json; then
   ssh_guest 'for f in ~/.w01-inbox/xvfb.log ~/.w01-inbox/desktop.log; do echo "Guest setup log: ${f##*/}"; tail -n 15 "$f" 2>/dev/null || :; done' || :
   exit 1
@@ -107,7 +109,7 @@ reverses=$("${device[@]}" reverse --list)
 echo 'One fixed loopback mapping to the guest OpenSSH port'
 "${device[@]}" install app-debug.apk
 installed=1
-if [[ $MODE == status ]]; then
+if [[ $MODE == status && ! $GET_ONCE && ! $LIVE_HISTORY ]]; then
   "${device[@]}" shell wm size 1080x2400
 fi
 "${device[@]}" shell input keyevent KEYCODE_WAKEUP
@@ -138,6 +140,20 @@ launch
 python3 -EBs drive.py setup
 # Guest authorizes only the fresh UI-generated public key; no app files are injected.
 ssh-keygen -lf kelpi.pub >/dev/null
+if [[ $LIVE_HISTORY ]]; then
+  ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null' < kelpi.pub
+  stage=seeded-history-and-exact-drafts
+  python3 -EBs status_ui.py history-prepare
+  stage=inbox-status-and-history-switch
+  ssh_guest 'inbox-lease status-open-dialog'
+  python3 -EBs status_ui.py history-switch
+  ssh_guest 'inbox-lease status-dismiss-dialog'
+  python3 -EBs status_ui.py idle
+  snapshot after-history
+  stage=complete
+  product='PASS: exact Pi Inbox activity and live history, isolated drafts, no prompt or journal writes'
+  exit 0
+fi
 if [[ $MODE == status ]]; then
   printf 'restrict,port-forwarding,command="inbox-lease status-proxy" %s\n' "$(<kelpi.pub)" |
     ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null'
@@ -180,6 +196,14 @@ if [[ $MODE == status ]]; then
     product="PASS: $GET_ONCE one-shot Alpha get outcome; same Core and Pi, exact draft, no prompt"
     exit 0
   fi
+  if [[ $LIVE_ACTIVITY ]]; then
+    stage=inbox-idle-and-needs-input
+    python3 -EBs status_ui.py idle-connect
+    ssh_guest 'inbox-lease status-open-dialog'
+    python3 -EBs status_ui.py needs-input
+    ssh_guest 'inbox-lease status-dismiss-dialog'
+    python3 -EBs status_ui.py idle
+  fi
   stage=inbox-working-before-failure
   prompt=w01control$(date +%s%N)
   ssh_guest 'inbox-lease status-hold'
@@ -201,10 +225,15 @@ if [[ $MODE == status ]]; then
   else
     echo 'CONTROL STATUS PASS: unmodified list; Alpha still Working before model release'
   fi
-  stage=exact-agent-draft-restoration
   ssh_guest 'inbox-lease status-release'
-  draft_rc=0
-  python3 -EBs status_ui.py draft "$prompt" || draft_rc=$?
+  check_rc=0
+  if [[ $LIVE_ACTIVITY ]]; then
+    stage=completed-response-and-exact-selection
+    python3 -EBs status_ui.py done "$prompt" || check_rc=$?
+  else
+    stage=exact-agent-draft-restoration
+    python3 -EBs status_ui.py draft "$prompt" || check_rc=$?
+  fi
   ssh_guest "inbox-lease status-verify $prompt"
   ssh_guest 'inbox-lease status-snapshot' > final.json
   python3 - <<'CHECK'
@@ -217,9 +246,13 @@ for field in ('terminal', 'space', 'rootPid', 'rootTicks', 'foregroundPid', 'pid
     assert before[0][field] == after[0][field], f'Alpha changed {field}'
 print('Both Pi identities unchanged; Beta history digest unchanged')
 CHECK
-  if (( draft_rc != 0 )); then exit "$draft_rc"; fi
+  if (( check_rc != 0 )); then exit "$check_rc"; fi
   stage=complete
-  product="PASS: $STATUS_FAULT list scenario, exact original draft, empty Beta composer, no extra delivery"
+  if [[ $LIVE_ACTIVITY ]]; then
+    product='PASS: four live statuses, stale Unknown, exact agent selection, and one intended prompt'
+  else
+    product="PASS: $STATUS_FAULT list scenario, exact original draft, empty Beta composer, no extra delivery"
+  fi
   exit 0
 fi
 ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null' < kelpi.pub

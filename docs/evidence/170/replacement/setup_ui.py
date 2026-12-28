@@ -28,15 +28,16 @@ def nodes():
     return [node.attrib for node in ET.fromstring(xml).iter('node')]
 
 
-def find(ns, key, value, enabled=None):
+def find(ns, key, value, enabled=None, widget=None):
     return next((n for n in ns if n.get(key) == value
                  and n.get('bounds') != '[0,0][0,0]'
+                 and (widget is None or n.get('class') == widget)
                  and (enabled is None or n.get('enabled') == str(enabled).lower())), None)
 
 
-def lookup(key, value, tries=12, enabled=None):
+def lookup(key, value, tries=12, enabled=None, widget=None):
     for _ in range(tries):
-        node = find(nodes(), key, value, enabled)
+        node = find(nodes(), key, value, enabled, widget)
         if node:
             return node
         time.sleep(.35)
@@ -65,11 +66,15 @@ def input_text(text):
 
 def fill(label, text):
     tap(lookup('text', label))
+    widget = 'android.widget.EditText'
+    lookup('focused', 'true', widget=widget)
     for offset in range(0, len(text), 32):
         chunk = text[offset:offset + 32].replace(' ', '%s')
         shell(f"input text {shlex.quote(chunk)}")
         if offset + 32 < len(text):
             time.sleep(.15)
+    if lookup('focused', 'true', widget=widget).get('text') != text:
+        raise RuntimeError(f'{label} did not contain its exact fixture value')
     shell('input keyevent KEYCODE_BACK')
     time.sleep(.4)
 

@@ -49,7 +49,7 @@ internal class DynamicCoreSessions private constructor(
 ) : SessionClient {
     private val stateLock = Mutex()
     private val targetActions = mutableMapOf<TerminalTarget, TargetAction>()
-    private val probeLimit = Semaphore(4)
+    private val probeLimit = Semaphore(3) // Reserve one of the SDK's four SSH open slots for foreground actions.
     override val layout = MutableStateFlow(LayoutState())
     override val inventoryFreshness = MutableStateFlow(if (watchesInventory) InventoryFreshness.UNKNOWN else InventoryFreshness.CURRENT)
     private val refreshRequested = Channel<Unit>(Channel.CONFLATED)
@@ -299,6 +299,7 @@ internal class DynamicCoreSessions private constructor(
                     option.copy(
                         chat = null,
                         chatUnavailableReason = reason,
+                        piActivity = null,
                         unverifiedChatKey = lease.session.key.takeIf { reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE },
                     )
                 }
@@ -489,7 +490,7 @@ internal class DynamicCoreSessions private constructor(
 
     private fun clearWorking() {
         workingTargets = emptySet()
-        sessions.value = sessions.value.map { it.copy(coreWorking = false) }
+        sessions.value = sessions.value.map { it.copy(coreWorking = false, piActivity = null) }
     }
 
     internal suspend fun refresh() {
@@ -635,7 +636,10 @@ internal class DynamicCoreSessions private constructor(
                 discoveries
                     .filterNotNull()
                     .mapNotNull { discovery ->
-                        if (discovery.attachment == null || hasPendingRun(discovery.attachment.session)) {
+                        // The identity cache must not replay an earlier activity sample.
+                        if (discovery.attachment == null || discovery.attachment.activity != null ||
+                            hasPendingRun(discovery.attachment.session)
+                        ) {
                             null
                         } else {
                             discovery.candidate.target to (cached[discovery.candidate.target] ?: PositiveDiscovery(discovery, verifiedAt))
@@ -648,7 +652,7 @@ internal class DynamicCoreSessions private constructor(
                     if (discovery == null) {
                         // Deferral is not evidence. Merge only the state still current under the lock.
                         bindings[candidate.target]?.let { next[candidate.target] = it }
-                        return@mapNotNull previous[candidate.target]
+                        return@mapNotNull previous[candidate.target]?.copy(piActivity = null)
                     }
                     val attachment = discovery.attachment
                     if (attachment != null) {
@@ -714,6 +718,7 @@ internal class DynamicCoreSessions private constructor(
             chat = discovery.attachment?.session,
             chatUnavailableReason = discovery.reason,
             coreWorking = discovery.candidate.target in workingTargets,
+            piActivity = discovery.attachment?.activity,
             unverifiedChatKey =
                 if (discovery.reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE) {
                     previous?.chat?.key ?: previous?.unverifiedChatKey
@@ -1033,14 +1038,15 @@ internal class DynamicCoreSessions private constructor(
         session: LiveSession,
         cursor: HistoryCursor?,
         direction: HistoryDirection,
-    ): LiveHistoryResult {
-        fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
-        if (!current()) return LiveHistoryResult.Changed
-        val result = readPiHistory(session, cursor, direction) { openSocket(session.process.pid) }
-        // Refresh can rebuild the prompt client on every leaf advance. History is
-        // bound to the process/session key and bridge cursor, not that write client.
-        return if (current()) result else LiveHistoryResult.Changed
-    }
+    ): LiveHistoryResult =
+        probeLimit.withPermit {
+            fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
+            if (!current()) return@withPermit LiveHistoryResult.Changed
+            val result = readPiHistory(session, cursor, direction) { openSocket(session.process.pid) }
+            // Refresh can rebuild the prompt client on every leaf advance. History is
+            // bound to the process/session key and bridge cursor, not that write client.
+            if (current()) result else LiveHistoryResult.Changed
+        }
 
     override suspend fun reconnect(session: LiveSession) =
         targetAction(session.terminal).mutex.withLock {

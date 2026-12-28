@@ -1,4 +1,6 @@
 """Drive stale and refreshed ordinary Inbox rows and restore a saved draft."""
+import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -28,14 +30,32 @@ def type_text(field, text):
     adb.shell('input keyevent KEYCODE_BACK')
 
 
-def get_action(action):
+def save_draft(name, marker):
+    field = draft(name, '')
+    status_witness.tap('Message field', field.attrib)
+    adb.tap(field.attrib)
+    widget = 'android.widget.EditText'
+    adb.lookup('focused', 'true', widget=widget)
+    adb.input_text(marker)
+    require(adb.lookup('focused', 'true', widget=widget).get('text') == marker,
+            f'{name} composer did not receive the exact fixture draft')
+    adb.shell("if dumpsys input_method | grep -q 'mInputShown=true'; then input keyevent KEYCODE_BACK; fi")
+    draft(name, marker)
+
+
+def status_labels(snapshot):
+    capabilities = [row['activitySupported'] for row in snapshot['pi']]
+    require(capabilities in ([True, True], [False, False]), 'expected both Pi agents to use the same bridge')
+    return ('Idle', 'Done') if capabilities[0] else ('Unknown', 'Unknown')
+
+
+def get_action(action, background):
     if action == 'get-prepare':
         drive.connect()
-        rows('Unknown', 'Unknown')
+        rows(background, background)
         open_row('Alpha')
         marker = 'Get Alpha only ' + secrets.token_hex(6) + ' end'
-        type_text(draft('Alpha', ''), marker)
-        draft('Alpha', marker)
+        save_draft('Alpha', marker)
         Path('get-draft').write_text(marker)
         pid = drive.pid()
         require(pid.isdecimal(), 'missing unique Android PID')
@@ -66,9 +86,42 @@ def get_action(action):
     elif action in ('get-reselect-baseline', 'get-reselect-fixed'):
         context = (lambda s: unavailable(s, marker)) if action.endswith('baseline') else unchanged
         press(drive.BACK, context)
-        rows('Unknown', 'Unknown')
+        rows(background, background)
         open_row('Alpha')
         draft('Alpha', marker)
+    else:
+        raise ValueError(action)
+
+
+def history_action(action):
+    markers = {name: f'Saved {name} only' for name in ('Alpha', 'Beta')}
+
+    def check(s, name, with_draft):
+        field = chat(s, name)
+        s.one(f'Retained {name} only')
+        other = 'Beta' if name == 'Alpha' else 'Alpha'
+        require(not any(n.get('text') == f'Retained {other} only' for n in s.nodes), 'other Pi history leaked')
+        require(drive.field_value(field) == (markers[name] if with_draft else ''), f'{name} draft mismatch')
+        if with_draft:
+            s.one('Draft saved')
+
+    if action == 'history-prepare':
+        drive.connect()
+        rows('Idle', 'Idle')
+        Path('old-pid').write_text(drive.pid())
+        for name in markers:
+            open_row(name)
+            wait(lambda s: check(s, name, False), f'{name} retained history')
+            save_draft(name, markers[name])
+            drive.back(name)
+    elif action == 'history-switch':
+        drive.same_android_process()
+        for name in ('Alpha', 'Beta', 'Alpha'):
+            rows('Needs you', 'Idle')
+            open_row(name)
+            wait(lambda s: check(s, name, True), f'{name} own history and saved draft')
+            print(f'{name} owns the visible history and draft after Inbox selection', flush=True)
+            drive.back(name)
     else:
         raise ValueError(action)
 
@@ -84,12 +137,25 @@ def unavailable(s, marker):
 def main(action, *args):
     drive.init()
     status_witness.attach(action)
+    live_activity = bool(os.environ.get('LIVE_ACTIVITY'))
+    background, settled = status_labels(json.loads(Path('baseline.json').read_text()))
+    if live_activity:
+        require(background == 'Idle', '--activity requires a bridge with activity support')
     if action.startswith('get-'):
-        get_action(action)
+        get_action(action, background)
+    elif action.startswith('history-'):
+        require(background == 'Idle', '--history-activity requires a bridge with activity support')
+        history_action(action)
+    elif action == 'idle-connect':
+        drive.connect()
+        rows('Idle', 'Idle')
+    elif action in ('needs-input', 'idle'):
+        rows('Needs you' if action == 'needs-input' else 'Idle', 'Idle')
     elif action == 'send':
         prompt, = args
         require(re.fullmatch(r'w01control\d+', prompt), 'expected a synthetic control marker')
-        drive.connect()
+        if not live_activity:
+            drive.connect()
         open_row('Alpha')
         type_text(draft('Alpha', ''), prompt)
 
@@ -100,17 +166,18 @@ def main(action, *args):
         target = wait(send, 'only allowed Send').attrib
         status_witness.tap('Send', target)
         adb.tap(target)
-        press(drive.BACK, lambda s: drive.saved(s, 'Connected'))
-        rows('Working', 'Unknown')
+        # Keep the route open until the intended send is observable; don't hide a refusal.
+        press(drive.BACK, lambda s: chat(s, 'Alpha', 'Receiving…'))
+        rows('Working', background)
         Path('old-pid').write_text(drive.pid())
     elif action in ('stale', 'working'):
         drive.same_android_process()
         stale = 'Unknown · Stale snapshot'
-        rows(stale, stale) if action == 'stale' else rows('Working', 'Unknown')
-    elif action == 'draft':
+        rows(stale, stale) if action == 'stale' else rows('Working', background)
+    elif action in ('done', 'draft'):
         prompt, = args
         drive.same_android_process()
-        rows('Unknown', 'Unknown')
+        rows(settled, background)
         open_row('Alpha')
 
         def finished(s):
@@ -119,16 +186,20 @@ def main(action, *args):
             require(drive.field_value(field) == '', 'sent prompt remained in composer')
             return field
 
+        field = wait(finished, 'Alpha completed reply')
+        if action == 'done':
+            return
+
         marker = 'Saved Alpha only ' + secrets.token_hex(6) + ' end'
-        type_text(wait(finished, 'Alpha completed reply'), marker)
+        type_text(field, marker)
         draft('Alpha', marker, 'Response finished')
         press(drive.BACK, lambda s: chat(s, 'Alpha', 'Response finished'))
-        rows('Unknown', 'Unknown')
+        rows(settled, background)
         open_row('Alpha')
         draft('Alpha', marker, 'Response finished')
         print('DRAFT RESTORE OBSERVED: explicit Alpha Inbox selection restored the full saved draft', flush=True)
         press(drive.BACK, lambda s: chat(s, 'Alpha', 'Response finished'))
-        rows('Unknown', 'Unknown')
+        rows(settled, background)
         open_row('Beta')
         draft('Beta', '')
         drive.same_android_process()
