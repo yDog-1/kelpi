@@ -818,6 +818,17 @@ internal class DynamicCoreSessions private constructor(
         return Discovery(candidate, null, reason)
     }
 
+    private suspend fun revalidateForAction(discover: suspend () -> Discovery?): Discovery? =
+        try {
+            discover()
+        } catch (failure: HostTrustFailure) {
+            throw failure
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+
     private fun Candidates.sharesPidWith(all: List<Candidates>): Boolean =
         pids.any { pid -> all.any { it.target != target && pid in it.pids } }
 
@@ -914,15 +925,8 @@ internal class DynamicCoreSessions private constructor(
             var notAdmitted = false
             try {
                 val discovery =
-                    try {
-                        deadline.within { selected(session.terminal, verification) }
-                    } catch (failure: HostTrustFailure) {
-                        throw failure
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    } ?: return@withLock if (deadline.remainingMillis <= 0) SendOutcome.NotAdmitted else SendOutcome.Stale
+                    revalidateForAction { deadline.within { selected(session.terminal, verification) } }
+                        ?: return@withLock if (deadline.remainingMillis <= 0) SendOutcome.NotAdmitted else SendOutcome.Stale
                 val selectedBinding =
                     deadline.withLock(stateLock) {
                         if (!catalogAllowsSend(verified, spaceId, layoutRevision)) return@withLock null
@@ -1057,15 +1061,7 @@ internal class DynamicCoreSessions private constructor(
             val client = stateLock.withLock { clients[session.key] } ?: return@withLock
             if (runs.value[session.key] !is ChatRun.Interrupted) return@withLock
             val discovery =
-                try {
-                    withTimeoutOrNull(10_000) { selected(session.terminal) }
-                } catch (failure: HostTrustFailure) {
-                    throw failure
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                } ?: return@withLock
+                revalidateForAction { withTimeoutOrNull(10_000) { selected(session.terminal) } } ?: return@withLock
             stateLock.withLock { discardCachedProbe(discovery.candidate.target) }
             if (discovery.attachment?.session?.key != session.key) return@withLock
             client.reconnect(session)
