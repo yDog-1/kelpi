@@ -27,6 +27,26 @@ The watcher owns list and layout. The chat screen labels an unverified list and 
 
 The pinned SDK refreshes the two sources in one worker. A slow document read can delay an already queued inventory refresh until the read finishes or times out. The UI reports the latest emitted observation, not a guarantee that the worker has no pending reads. The smoke uses the Android app's session code on the JVM, not a phone, live Pi, or an SSH transport. App fixtures cover reply and draft isolation across replacement.
 
+## Verify actual terminal removal in the ordinary APK
+
+Run the [isolated Android replay](../android-replay/README.md) with a trusted renderer-enabled debug APK. Use the exact source commit or a `main` commit with the same Git tree so the replay can load the matching Pi bridge. From the repository root, with the replay inputs available:
+
+```sh
+bash docs/evidence/170/replacement/run.sh --terminal-removal \
+    /path/to/app-debug.apk "$apk_sha256" "$source_commit"
+```
+
+The replay uses two real Pi sessions in one disposable Core Space. It saves a draft in Beta without sending, then confirms both terminal rows in **All terminals** and **W01-Alpha**. From outside the app it runs `hc kill` and `hc rm` on Alpha's actual terminal. Separate `terminal.list` reads check that Alpha is absent from both live inventory and the full record list, while Beta is still live. Without restarting the app, the replay requires current inventory and Beta's row in both views, with Alpha absent. Opening Beta from Inbox must restore its exact unsent draft. Core and the Pi bridge verify Beta's terminal, process and session identity, and its session journal must be unchanged. The loopback model must receive zero requests.
+
+### Recorded result
+
+- **APK:** ordinary renderer-enabled Kelpi `0.3.0` (3), [PR #212 CI artifact](https://github.com/yDog-1/kelpi/actions/runs/52304526366/artifacts/18054301517), SHA-256 `8021b8212af02a95696b3d8907f6d4a9ccaa4e3203456fb66720fc37a90e57c1`. CI built `ac0dba102ec4da1a0724b608d22c08d340441265`, whose Git tree `1bd578fad6fd119cfa482ace9656eb716a8a7db2` matches `main` at `fcae6477a01f56882bcb726b59837c121fa1301e` exactly.
+- **Environment:** Android 16 (API 36), x86_64 Google APIs image `BE2A.250530.026.F3`, Android Emulator `37.3.9.0`. Published herdr-kt `0.4.0`; disposable OpenSSH guest with Core `0.1.23`, Herdr App `0.1.21`, and Pi `1.10.0`. Used the local Nix replay inputs with the Google APIs image rather than the default system image.
+- **Product pass:** Alpha (`t2`) disappeared from the independent Core reads and both app views. Beta (`t3`) remained visible, retained the exact editable draft, and kept the same Core and Pi identities and session journal. No Send was tapped and the loopback model received zero requests.
+- **Cleanup pass:** Replay exited `0`. It removed the APK and reverse mapping, shut down the disposable guest and emulator, verified no remaining namespace processes or TCP listeners, and removed runtime scratch and test credentials.
+
+This does not repeat same-terminal Pi replacement, inject a list error, or validate physical-device SSH continuity or IME behavior.
+
 ## Build and test the proof
 
 Use JDK 17 and a local herdr-kt Git repository with commit `87a2567ef4a5d2d657e18ce4c573961aae09b06b`, the merge of [herdr-kt #223](https://github.com/yDog-1/herdr-kt/pull/223). Run from the Kelpi root. Use a private Gradle home, not an active project's cache. The wrapper and dependencies need network access on the first run unless you supply a populated read-only dependency cache.

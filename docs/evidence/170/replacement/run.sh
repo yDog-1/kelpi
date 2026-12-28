@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 ulimit -c 0
-usage() { echo 'Usage: bash run.sh [--history-activity | --activity | --status | --status-diagnostics {fault|no-fault} | --get-once {baseline|fixed}] CANDIDATE.apk EXPECTED_SHA256 SOURCE_COMMIT | --lease-only' >&2; exit 2; }
+usage() { echo 'Usage: bash run.sh [--terminal-removal | --history-activity | --activity | --status | --status-diagnostics {fault|no-fault} | --get-once {baseline|fixed}] CANDIDATE.apk EXPECTED_SHA256 SOURCE_COMMIT | --lease-only' >&2; exit 2; }
 [[ $EUID != 0 ]] || usage
 src=$(dirname "$(readlink -f "$0")")
 repo=$(realpath "$src/../../../..")
@@ -13,6 +13,7 @@ get_once=
 activity=
 history_activity=
 case ${1-} in
+  --terminal-removal) mode=removal; shift ;;
   --history-activity) mode=status; history_activity=1; witness=1; shift ;;
   --activity) mode=status; activity=1; witness=1; shift ;;
   --status) mode=status; shift ;;
@@ -72,10 +73,15 @@ cp "$repo/docs/evidence/android-replay/lease.sh" .
 cp "$repo/docs/evidence/w01/stale-send/vm-quit.py" .
 cp -r "$src/fixture" .
 find ./fixture -type d ! -perm -u+w -exec chmod u+w -- {} +
+if [[ $mode == removal ]]; then
+  cp "$repo/docs/evidence/163/removal_ui.py" .
+fi
 if [[ $mode == status ]]; then
   cp "$src"/{status_ui.py,status_witness.py} .
   cp "$repo/docs/evidence/s04-view/fixture.py" fixture/s04.py
   cp "$repo/docs/evidence/w01/stale-send/model.py" fixture/status_model.py
+fi
+if [[ $mode == status || $mode == removal ]]; then
   git -C "$repo" show "$revision:host/pi/kelpi-bridge.ts" > bridge.ts
 else
   cp "$repo/host/pi/kelpi-bridge.ts" bridge.ts
