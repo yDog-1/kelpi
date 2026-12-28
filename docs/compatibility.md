@@ -1,5 +1,26 @@
 # Kelpi compatibility
 
+## Kelpi 0.4.0
+
+### Changes since 0.3.0
+
+- On one connected SSH host, Inbox opens existing Pi sessions and shows activity reported by the verified Pi, including work started outside Kelpi. The pane map is read-only and opens existing local Core terminals.
+- Live Pi chat can read retained messages on the current branch. **Open saved conversation** can read a retained conversation after Pi exits, without launching Pi or sending anything.
+- Ordinary APKs include the production terminal renderer. The terminal's **Paste text** dialog accepts multiline text, and chat and terminal content stay above the on-screen keyboard. This is not direct Japanese IME input into the terminal.
+- Kelpi keeps one SSH connection across ordinary backgrounding when Android and the network allow it, and can recover the original chat after a transport interruption without resending a prompt. Setup can suggest hosts from a user-selected SSH config; Kelpi does not apply the config as SSH policy.
+
+Writing to shared Spaces, push delivery while SSH is disconnected, and direct Japanese IME input into the terminal are not included.
+
+### Host compatibility
+
+Use the [host setup guide](../host/README.md). For structured chat, enable SSH Unix socket forwarding and load the [Kelpi Pi extension](../host/pi/kelpi-bridge.ts) from the same revision as the app; restart Pi after updating it. Pi 1.10.0 is the tested host version. Use the matching extension for Pi-reported Inbox activity (including **Needs you** and **Done**) and live history. An older compatible bridge can still serve chat, but without activity evidence Inbox shows **Unknown** unless a response is streaming to Kelpi; without history support it cannot load live history. Core terminal access does not require the extension. The saved viewer instead needs Python 3 on the SSH host and a selected directory of retained Pi v3 `.jsonl` files; it does not infer the last active position.
+
+### Verification scope
+
+Earlier ordinary debug APKs were exercised on Android 16 (API 36) x86_64 emulators with disposable Linux/OpenSSH hosts, Core 0.1.23, Pi 1.10.0, and a synthetic model. See the individual records for [Inbox and Pi activity](evidence/170/status.md), [history](evidence/pi-history/README.md), [pane map](evidence/174/ordinary-apk-api36.md), [terminal paste](evidence/terminal-paste.md), [keyboard](evidence/r01/keyboard-api36/README.md), [SSH continuity and recovery](evidence/b02/secure-lock-tcp.md), and [SSH config suggestions](evidence/ssh-config-suggestions/android-172.md). These results cover the APKs identified there, not a signed 0.4.0 APK.
+
+Signed 0.4.0 installation, in-place upgrade from signed 0.3.0, and physical-device behavior are not verified. Track supplemental checks in [#202](https://github.com/yDog-1/kelpi/issues/202) and [#189](https://github.com/yDog-1/kelpi/issues/189). Earlier API 26 tests do not establish 0.4.0 compatibility on API 26.
+
 ## Kelpi 0.3.0
 
 On one foreground SSH host, Kelpi can browse existing Herdr App Spaces and switch between live Pi chats while another agent is responding. Chat activity in the terminal list reflects prompts sent from Kelpi, not work started in another client. Space browsing is read-only. Kelpi cannot create Spaces or start agents in them. Push notifications are not available. The [notification fixture](evidence/n03/README.md) only posts synthetic events and is not part of the signed APK.
