@@ -42,6 +42,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class InboxFixtureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("metadata", false)) {
+            setContent { InboxMetadataFixture(PreferenceInboxMetadata(applicationContext)) }
+            return
+        }
         val fixture = InboxFixture()
         val client = FakeSessionClient(fixture.sessions)
         setContent {

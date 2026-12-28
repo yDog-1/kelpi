@@ -7,6 +7,9 @@ import jp.ydog.kelpi.history.HistoryCursor
 import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.hoststorage.SavedHostOpenException
+import jp.ydog.kelpi.inbox.InboxMetadata
+import jp.ydog.kelpi.inbox.InboxTracker
+import jp.ydog.kelpi.inbox.MemoryInboxMetadata
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
@@ -46,6 +49,7 @@ internal class ForegroundConnection(
     private val drafts: () -> DraftController,
     private val connectionFactory: (suspend (Command) -> ByteStreamTransport) -> CoreConnection = ::savedHostCoreConnection,
     private val retryWait: suspend (Long) -> Unit = { delay(it) },
+    private val inboxMetadata: InboxMetadata = MemoryInboxMetadata(),
     private val open: suspend (UUID, Command) -> ByteStreamTransport,
 ) {
     sealed interface Command {
@@ -304,7 +308,15 @@ internal class ForegroundConnection(
                         openTransport(command)
                     }
                 val chat =
-                    ChatController(guarded, drafts(), CoroutineScope(scope.coroutineContext + chatDispatcher), state, recovery, history)
+                    ChatController(
+                        guarded,
+                        drafts(),
+                        CoroutineScope(scope.coroutineContext + chatDispatcher),
+                        state,
+                        recovery,
+                        history,
+                        InboxTracker(profileId, inboxMetadata),
+                    )
                 setPhase(Phase.Ready(core, guarded, scope, Live(chat, core, scope)))
                 true
             }

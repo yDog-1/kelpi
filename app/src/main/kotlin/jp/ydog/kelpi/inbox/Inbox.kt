@@ -46,6 +46,8 @@ internal data class InboxRow(
     val agent: ChatSessionKey,
     val status: InboxStatus,
     val stale: Boolean,
+    val pinned: Boolean = false,
+    val unread: Boolean = false,
 )
 
 internal fun liveInboxRows(

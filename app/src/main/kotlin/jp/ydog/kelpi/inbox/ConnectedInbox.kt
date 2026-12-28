@@ -66,14 +66,18 @@ internal fun ConnectedInbox(
 
             InboxDestination.Inbox -> {
                 TextButton(onClick = { destination = InboxDestination.Browser }) { Text(stringResource(R.string.inbox_browser)) }
+                val tracker = chat.inbox
+                val trackedRows = tracker?.rows?.collectAsState()?.value
                 InboxScreen(
-                    rows = liveInboxRows(state.sessions, state.inventoryFreshness, state.phases),
+                    rows = trackedRows ?: liveInboxRows(state.sessions, state.inventoryFreshness, state.phases),
                     agentName = { it.terminal.id.value },
                     onOpen = { key ->
                         destination = if (chat.selectAgent(key)) InboxDestination.Agent(key) else InboxDestination.Unavailable
                     },
                     modifier = Modifier.weight(1f),
                     emptyState = inboxEmptyState(state.sessions, state.inventoryFreshness),
+                    onTogglePin = tracker?.let { chat::toggleInboxPin },
+                    onMarkRead = tracker?.let { chat::markInboxRead },
                 )
             }
 
