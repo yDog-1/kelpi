@@ -4,13 +4,13 @@ umask 077
 ulimit -c 0
 
 usage() {
-  printf 'Usage: bash run.sh {w01|inbox} APK SHA256 SOURCE_COMMIT ARTIFACT_URL HERDR_KT_VERSION\n'
+  printf 'Usage: bash run.sh {w01|inbox|inbox-metadata} APK SHA256 SOURCE_COMMIT ARTIFACT_URL HERDR_KT_VERSION\n'
 }
 if [[ $# == 1 && $1 == --help ]]; then
   usage
   exit 0
 fi
-if [[ $# != 6 || $EUID == 0 || ! $1 =~ ^(w01|inbox)$ || ! -f $2 || ! $3 =~ ^[0-9a-f]{64}$ ||
+if [[ $# != 6 || $EUID == 0 || ! $1 =~ ^(w01|inbox|inbox-metadata)$ || ! -f $2 || ! $3 =~ ^[0-9a-f]{64}$ ||
       ! $4 =~ ^[0-9a-f]{40}$ || ! $5 =~ ^https://[^[:space:]]+$ || ! $6 =~ ^[0-9][a-zA-Z0-9.+-]*$ ]]; then
   usage >&2
   exit 2
@@ -46,6 +46,9 @@ run() {
       ;;
     inbox)
       bash "$src/../170/replacement/run.sh" "$apk" "$expected" "$revision"
+      ;;
+    inbox-metadata)
+      bash "$src/../170/replacement/run.sh" --metadata "$apk" "$expected" "$revision"
       ;;
   esac
 }

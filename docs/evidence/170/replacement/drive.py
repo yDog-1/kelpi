@@ -1,5 +1,6 @@
 """Observe the ordinary Inbox during a normal same-terminal Pi replacement."""
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -152,6 +153,36 @@ def enter_inbox():
     print(f'Ordinary Inbox rows verified: {ADDRESSES}; row statuses: {statuses}', flush=True)
 
 
+def row_status(s, name, status, unread=False):
+    row = s.button(ADDRESSES[name])
+    texts = [n.get('text') for n in row.iter()]
+    require(status in texts, f'{name} is not {status}')
+    require(('Unread' in texts) == unread, f'{name} unread badge mismatch')
+
+
+def open_actions(s, name):
+    def vertical_bounds(node):
+        _, top, _, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+        return top, bottom
+
+    top, bottom = vertical_bounds(s.button(ADDRESSES[name]))
+    matches = []
+    for node in s.nodes:
+        if node.get('text') == 'Actions':
+            action_top, action_bottom = vertical_bounds(node)
+            if 2 * top <= action_top + action_bottom <= 2 * bottom:
+                matches.append(node)
+    require(len(matches) == 1, f'expected one Actions control on the {name} row')
+    adb.tap(matches[0].attrib)
+
+
+def check_metadata(s, status, pinned=False, unread=False):
+    inbox(s)
+    row_status(s, 'Alpha', status, unread)
+    row_status(s, 'Beta', 'Idle')
+    require(('Pinned' in labels(s)) == pinned, 'unexpected Pinned section')
+
+
 def open_row(name):
     press(ADDRESSES[name], inbox)
 
@@ -224,8 +255,26 @@ def main(action):
     if action == 'setup':
         adb.setup()
         return
-    if action == 'write':
+    metadata = os.environ.get('MODE') == 'metadata'
+    if action == 'metadata-pin':
         connect()
+        def initial(s):
+            check_metadata(s, 'Idle')
+            return s
+
+        view = wait(initial, 'both agents Idle and read')
+        open_actions(view, 'Alpha')
+        # Tap the label, not the containing popup semantics node.
+        adb.tap(wait(lambda s: s.one('Pin'), 'Alpha pin action').attrib)
+        wait(lambda s: check_metadata(s, 'Idle', pinned=True), 'original agent pinned')
+    elif action == 'metadata-unread':
+        wait(lambda s: check_metadata(s, 'Needs you', pinned=True, unread=True), 'original pinned and unread')
+        print('Original Alpha is pinned and unread after a real Pi confirmation; Beta stays read', flush=True)
+    elif action == 'write':
+        if metadata:
+            wait(lambda s: check_metadata(s, 'Idle', pinned=True, unread=True), 'unread survives dismissing the dialog')
+        else:
+            connect()
         open_row('Alpha')
         token = secrets.token_hex(5)
         text = f'Old chat only {token} end'
@@ -244,16 +293,36 @@ def main(action):
             unavailable(s)
             return labels(s)
         print(f'Original exited, still on old route: {wait(check, "unavailable after Pi exits", 70)}; no composer or Send', flush=True)
+    elif action == 'metadata-omitted':
+        same_android_process()
+        press(BACK, unavailable)
+
+        def omitted(s):
+            saved(s, 'Connected')
+            s.button(BROWSER)
+            row_status(s, 'Beta', 'Idle')
+            require(not set(labels(s)) & {ADDRESSES['Alpha'], 'Pinned', 'Unread'}, 'old Inbox row or badges remain')
+            no_composer(s)
+
+        wait(omitted, 'original row omitted after Pi exit', 70)
+        print('After original Pi exit, Inbox has only Beta and no Pinned section or Unread badge', flush=True)
     elif action == 'replacement':
         print(f'Android PID {same_android_process()} unchanged', flush=True)
-        count, sample = observe_for(unavailable, 12)
-        print(f'Replacement live: old route remained unavailable in {count} samples over >=12 s: {sample}; no composer or Send', flush=True)
-        press(BACK, unavailable)
-        wait(inbox_without_open_chat, 'refreshed Inbox action for same terminal', 70)
-        count, sample = observe_for(inbox_without_open_chat, 6)
+        if not metadata:
+            count, sample = observe_for(unavailable, 12)
+            print(f'Replacement live: old route remained unavailable in {count} samples over >=12 s: {sample}; no composer or Send', flush=True)
+            press(BACK, unavailable)
+
+        def replacement_inbox(s):
+            inbox_without_open_chat(s)
+            if metadata:
+                check_metadata(s, 'Idle')
+
+        wait(replacement_inbox, 'refreshed Inbox action for same terminal', 70)
+        count, sample = observe_for(replacement_inbox, 6)
         print(f'Refreshed Inbox stayed on the list in {count} samples over >=6 s: {sample}', flush=True)
         print(f'Explicitly tapping replacement row {ADDRESSES["Alpha"]}', flush=True)
-        press(ADDRESSES['Alpha'], inbox_without_open_chat)
+        press(ADDRESSES['Alpha'], replacement_inbox)
         draft('Alpha', '')
         same_android_process()
     else:
