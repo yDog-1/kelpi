@@ -15,6 +15,7 @@ import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -2178,6 +2179,59 @@ class DynamicCoreSessionsTest {
                             ?.content == "status"
                     },
                 )
+            }
+        }
+
+    @Test
+    fun reconnectPropagatesTrustFailureDuringRevalidation() =
+        runBlocking {
+            for (reason in HostTrustFailure.Reason.entries) {
+                val core = DiscoveryCore(listOf(record("t1", 42)))
+                val writes = mutableListOf<String>()
+                val failure = HostTrustFailure(reason)
+                var blocked = false
+                withSessions(core, setOf(42), writes, beforeOpen = { if (blocked) throw failure }) { client ->
+                    val session = checkNotNull(resolved(client).single().chat)
+                    val request = RequestId("request")
+                    assertEquals(SendOutcome.Unknown, client.send(session, request, "hello"))
+
+                    blocked = true
+                    val result = runCatching { client.reconnect(session) }
+                    assertEquals(reason, (result.exceptionOrNull() as? HostTrustFailure)?.reason)
+                    assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.runs.value[session.key])
+                    assertEquals(1, promptWrites(writes).size)
+                }
+            }
+        }
+
+    @Test
+    fun reconnectPropagatesCallerCancellationDuringRevalidation() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val writes = mutableListOf<String>()
+            val probeStarted = CompletableDeferred<Unit>()
+            var blockProbe = false
+            withSessions(core, setOf(42), writes, openDelay = {
+                if (blockProbe) {
+                    probeStarted.complete(Unit)
+                    awaitCancellation()
+                }
+            }) { client ->
+                val session = checkNotNull(resolved(client).single().chat)
+                val request = RequestId("request")
+                assertEquals(SendOutcome.Unknown, client.send(session, request, "hello"))
+
+                blockProbe = true
+                withTimeout(2_000) {
+                    val callResult = CompletableDeferred<Result<Unit>>()
+                    val reconnect = async { callResult.complete(runCatching { client.reconnect(session) }) }
+                    probeStarted.await()
+                    reconnect.cancelAndJoin()
+                    // Observe the call itself, since the job stays cancelled even if reconnect swallows cancellation.
+                    assertTrue(callResult.await().exceptionOrNull() is CancellationException)
+                }
+                assertEquals(ChatRun.Interrupted(session, request, ChatText("")), client.runs.value[session.key])
+                assertEquals(1, promptWrites(writes).size)
             }
         }
 
