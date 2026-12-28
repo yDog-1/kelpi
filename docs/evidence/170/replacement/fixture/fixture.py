@@ -96,7 +96,7 @@ def members(space, document=None):
     return [address for tab in tabs for address in leaves(tab['root'])]
 
 
-def start(status=False, activity=False, history_fixture=False):
+def start(status=False, activity=False, history_fixture=False, shared_space=False):
     ROOT.mkdir(mode=0o700)
     (ROOT / 'requests.jsonl').touch(mode=0o600)
     run('hc', 'server', 'start')
@@ -117,8 +117,11 @@ def start(status=False, activity=False, history_fixture=False):
             'apiKey': 'synthetic', 'models': [{'id': 'fixture'}]}}}))
         history = cwd / 'session.jsonl'
         fresh_session(history, cwd, seed=f'Retained {name} only' if history_fixture else None)
-        space = json.loads(run('herdr-app', 'do', 'space.new', '--name', 'W01-' + name,
-                               '--folder', str(cwd), '--argv', '["/bin/sh"]'))['space']
+        if shared_space and spaces:
+            space = spaces[0]['space']
+        else:
+            space = json.loads(run('herdr-app', 'do', 'space.new', '--name', 'W01-' + name,
+                                   '--folder', str(cwd), '--argv', '["/bin/sh"]'))['space']
         pi_args = ['env', 'PI_CODING_AGENT_DIR=' + str(agent), 'pi', '--offline', '--no-extensions',
                    '--provider', 'loopback', '--model', 'fixture', '-e', os.environ['W01_BRIDGE']]
         if activity and name == 'Alpha':
@@ -236,9 +239,17 @@ def bridge_reply(pid, request):
             return json.loads(reply.readline(397312))
 
 
-def snapshot(replacement=False, status=False):
+def snapshot(replacement=False, status=False, after_removal=False):
     entries = json.loads(STATE.read_text())
     assert [e['name'] for e in entries] == ['Alpha', 'Beta']
+    if after_removal:
+        alpha, beta = entries
+        assert alpha['space'] == beta['space'], 'expected both agents in one Space'
+        live = {t['address'] for t in rpc('terminal.list', {})['terminals']}
+        all_records = {t['address'] for t in rpc('terminal.list', {'all': True})['terminals']}
+        assert alpha['terminal'] not in live and alpha['terminal'] not in all_records, 'Alpha still in Core'
+        assert beta['terminal'] in live, 'Beta missing from live Core inventory'
+        entries = [beta]
     rows = []
     for entry in entries:
         address = entry['terminal']
@@ -283,11 +294,22 @@ def snapshot(replacement=False, status=False):
             row['originalSha256'] = hashlib.sha256(original).hexdigest()
         rows.append(row)
     for field in ('terminal', 'pid', 'sessionId'):
-        assert len({row[field] for row in rows}) == 2, field
+        assert len({row[field] for row in rows}) == len(entries), field
     result = dict(pi=rows)
     if not status:
         result['modelBytes'] = no_model_requests()
     print(json.dumps(result, sort_keys=True))
+
+
+def remove_terminal():
+    alpha, beta = json.loads(STATE.read_text())
+    assert alpha['space'] == beta['space'] and alpha['terminal'] != beta['terminal']
+    core(alpha)
+    core(beta)
+    assert no_model_requests() == 0
+    run('hc', 'kill', alpha['terminal'])
+    run('hc', 'rm', alpha['terminal'])
+    print('Ended and removed the disposable Alpha Core terminal', flush=True)
 
 
 def stop():
@@ -316,7 +338,9 @@ if __name__ == '__main__':
         status_gate.main(sys.modules[__name__], *sys.argv[1:])
         raise SystemExit(0)
     actions = {'start': start, 'snapshot': snapshot, 'stop': stop, 'exit-original': exit_original,
-               'start-replacement': start_replacement, 'replacement': lambda: snapshot(replacement=True)}
+               'start-replacement': start_replacement, 'replacement': lambda: snapshot(replacement=True),
+               'removal-start': lambda: start(shared_space=True), 'remove-terminal': remove_terminal,
+               'after-removal': lambda: snapshot(after_removal=True)}
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
         raise SystemExit('Unsupported inbox-lease action')
     actions[sys.argv[1]]()

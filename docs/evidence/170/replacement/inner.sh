@@ -72,6 +72,7 @@ ssh-keygen -lf server.pub >/dev/null
 lease_verify_vm
 ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
 start=start
+if [[ $MODE == removal ]]; then start=removal-start; fi
 if [[ $MODE == status && ! $GET_ONCE ]]; then start=status-start; fi
 if [[ $LIVE_ACTIVITY ]]; then start='status-start activity'; fi
 if [[ $LIVE_HISTORY ]]; then start='status-start history'; fi
@@ -100,7 +101,7 @@ if [[ $MODE == lease-only ]]; then
   echo 'LEASE PREFLIGHT PASS: no APK supplied or installed'
   exit 0
 fi
-[[ ( $MODE == product || $MODE == status ) && -f app-debug.apk ]]
+[[ ( $MODE == product || $MODE == status || $MODE == removal ) && -f app-debug.apk ]]
 stage=candidate-install
 "${device[@]}" reverse --no-rebind tcp:22222 tcp:22222
 routed=1
@@ -109,7 +110,7 @@ reverses=$("${device[@]}" reverse --list)
 echo 'One fixed loopback mapping to the guest OpenSSH port'
 "${device[@]}" install app-debug.apk
 installed=1
-if [[ $MODE == status && ! $GET_ONCE && ! $LIVE_HISTORY ]]; then
+if [[ $MODE == removal || ( $MODE == status && ! $GET_ONCE && ! $LIVE_HISTORY ) ]]; then
   "${device[@]}" shell wm size 1080x2400
 fi
 "${device[@]}" shell input keyevent KEYCODE_WAKEUP
@@ -256,6 +257,31 @@ CHECK
   exit 0
 fi
 ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null' < kelpi.pub
+if [[ $MODE == removal ]]; then
+  stage=two-live-agents-and-neighbor-draft
+  python3 -EBs removal_ui.py before
+  snapshot before-removal
+  stage=core-terminal-removal
+  ssh_guest 'inbox-lease remove-terminal'
+  ssh_guest 'inbox-lease after-removal' > removed.json
+  stage=ordinary-apk-observes-omission
+  python3 -EBs removal_ui.py after
+  stage=final-host-controls
+  ssh_guest 'inbox-lease after-removal' > final.json
+  cmp removed.json final.json
+  python3 - <<'CHECK'
+import json
+from pathlib import Path
+
+before, after = (json.loads(Path(f).read_text()) for f in ('baseline.json', 'final.json'))
+assert after['pi'] == [before['pi'][1]], 'Beta identity or session history changed'
+assert before['modelBytes'] == after['modelBytes'] == 0, 'unexpected model request'
+print('Independent Core reads: Alpha absent from live and all records; Beta live with unchanged Pi identity and journal; zero model requests')
+CHECK
+  stage=complete
+  product='PASS: actual Core terminal removal reflected in both scopes; surviving Pi and exact draft unchanged; zero prompt delivery'
+  exit 0
+fi
 stage=original-inbox-and-unsent-draft
 python3 -EBs drive.py write
 snapshot before-exit
