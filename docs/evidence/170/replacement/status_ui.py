@@ -1,4 +1,5 @@
 """Drive stale and refreshed ordinary Inbox rows and restore a saved draft."""
+import os
 from pathlib import Path
 import re
 import secrets
@@ -84,12 +85,21 @@ def unavailable(s, marker):
 def main(action, *args):
     drive.init()
     status_witness.attach(action)
+    live_activity = bool(os.environ.get('LIVE_ACTIVITY'))
+    background = 'Idle' if live_activity else 'Unknown'
+    settled = 'Done' if live_activity else 'Unknown'
     if action.startswith('get-'):
         get_action(action)
+    elif action == 'idle-connect':
+        drive.connect()
+        rows('Idle', 'Idle')
+    elif action in ('needs-input', 'idle'):
+        rows('Needs you' if action == 'needs-input' else 'Idle', 'Idle')
     elif action == 'send':
         prompt, = args
         require(re.fullmatch(r'w01control\d+', prompt), 'expected a synthetic control marker')
-        drive.connect()
+        if not live_activity:
+            drive.connect()
         open_row('Alpha')
         type_text(draft('Alpha', ''), prompt)
 
@@ -101,16 +111,16 @@ def main(action, *args):
         status_witness.tap('Send', target)
         adb.tap(target)
         press(drive.BACK, lambda s: drive.saved(s, 'Connected'))
-        rows('Working', 'Unknown')
+        rows('Working', background)
         Path('old-pid').write_text(drive.pid())
     elif action in ('stale', 'working'):
         drive.same_android_process()
         stale = 'Unknown · Stale snapshot'
-        rows(stale, stale) if action == 'stale' else rows('Working', 'Unknown')
+        rows(stale, stale) if action == 'stale' else rows('Working', background)
     elif action == 'draft':
         prompt, = args
         drive.same_android_process()
-        rows('Unknown', 'Unknown')
+        rows(settled, background)
         open_row('Alpha')
 
         def finished(s):
@@ -123,12 +133,12 @@ def main(action, *args):
         type_text(wait(finished, 'Alpha completed reply'), marker)
         draft('Alpha', marker, 'Response finished')
         press(drive.BACK, lambda s: chat(s, 'Alpha', 'Response finished'))
-        rows('Unknown', 'Unknown')
+        rows(settled, background)
         open_row('Alpha')
         draft('Alpha', marker, 'Response finished')
         print('DRAFT RESTORE OBSERVED: explicit Alpha Inbox selection restored the full saved draft', flush=True)
         press(drive.BACK, lambda s: chat(s, 'Alpha', 'Response finished'))
-        rows('Unknown', 'Unknown')
+        rows(settled, background)
         open_row('Beta')
         draft('Beta', '')
         drive.same_android_process()

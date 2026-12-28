@@ -165,6 +165,9 @@ export default function (pi: ExtensionAPI) {
   let attach: { identity: Identity; permit: string } | undefined;
   let predecessor: string | undefined;
   let subscriber: Socket | undefined;
+  let waitingForInput = false;
+  let completedTurn = false;
+  let settlement: { identity: Identity; completed: boolean } | undefined;
   const requestIds = new Set<string>();
   const tokens = new Set<string>();
   const sockets = new Set<Socket>();
@@ -234,8 +237,11 @@ export default function (pi: ExtensionAPI) {
         }
         if (request.op === "identity") {
           const current = currentIdentity(ctx);
-          const hello = { kind: "identity", bridge: "kelpi-streamlocal-v1", version, terminal, identity: current };
-          if (!ctx.isIdle() || (run && run.phase !== "settled")) return send(socket, hello, true);
+          const idle = ctx.isIdle();
+          const activity = waitingForInput ? "needs_input" : !idle ? "working"
+            : settlement && matches(settlement.identity, current) ? (settlement.completed ? "done" : "unknown") : "idle";
+          const hello = { kind: "identity", bridge: "kelpi-streamlocal-v1", version, terminal, identity: current, activity };
+          if (!idle || (run && run.phase !== "settled")) return send(socket, hello, true);
           if (!attach || !matches(attach.identity, current)) attach = { identity: current, permit: randomUUID() };
           return send(socket, { ...hello, attachPermit: attach.permit }, true);
         }
@@ -300,10 +306,28 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_tree", (event) => {
-    if (event.newLeafId !== event.oldLeafId) retireWrites();
+    if (event.newLeafId !== event.oldLeafId) {
+      settlement = undefined;
+      retireWrites();
+    }
   });
 
-  pi.on("session_compact", retireWrites);
+  pi.on("session_compact", () => {
+    settlement = undefined;
+    retireWrites();
+  });
+
+  pi.on("ui_prompt_start", () => { waitingForInput = true; });
+  pi.on("ui_prompt_end", () => { waitingForInput = false; });
+
+  pi.on("agent_start", () => {
+    settlement = undefined;
+    completedTurn = false;
+  });
+
+  pi.on("turn_end", (event) => {
+    completedTurn = event.outcome === "completed" && event.toolResults.length === 0;
+  });
 
   function interrupt(request: Binding) {
     run = { requestId: request.requestId, token: request.token, phase: "unconfirmed" };
@@ -353,10 +377,11 @@ export default function (pi: ExtensionAPI) {
     if (text && subscriber) send(subscriber, { kind: "delta", ...binding(run), text });
   });
 
-  pi.on("agent_settled", async (_event, ctx) => {
+  pi.on("agent_settled", async (event, ctx) => {
+    const settledIdentity = currentIdentity(ctx);
+    settlement = { identity: settledIdentity, completed: !event.aborted && completedTurn };
     if (run?.phase === "starting" || run?.phase === "pending") return interrupt(run);
     if (run?.phase !== "accepted") return;
-    const settledIdentity = currentIdentity(ctx);
     const accepted = run;
     const stillOnBranch = ctx.sessionManager.getBranch().some((entry) =>
       entry.id === accepted.entryId && entry.type === "custom_message" && owns(entry, accepted),
@@ -378,6 +403,9 @@ export default function (pi: ExtensionAPI) {
     owner = undefined;
     run = undefined;
     subscriber = undefined;
+    waitingForInput = false;
+    completedTurn = false;
+    settlement = undefined;
     retireWrites();
     requestIds.clear();
     tokens.clear();

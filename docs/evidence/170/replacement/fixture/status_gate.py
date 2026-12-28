@@ -163,6 +163,12 @@ def main(fixture, action, *args):
             proxy(root)
         case 'status-start', ():
             fixture.start(status=True)
+        case 'status-start', ('activity',):
+            fixture.start(status=True, activity=True)
+        case 'status-open-dialog', ():
+            fixture.run('hc', 'send', fixture.alpha_entry()['terminal'], '/inbox-confirm')
+        case 'status-dismiss-dialog', ():
+            fixture.run('hc', 'keys', fixture.alpha_entry()['terminal'], 'esc')
         case 'status-snapshot', ():
             fixture.snapshot(status=True)
         case 'status-hold', ():
@@ -172,7 +178,7 @@ def main(fixture, action, *args):
         case 'status-monitor', ():
             monitor(fixture)
         case 'status-arm', (mode,) if mode in ('fault', 'no-fault'):
-            assert (root / 'first-fragment').is_file()
+            fixture.wait(lambda: (root / 'first-fragment').is_file(), 'first model fragment')
             if mode == 'fault':
                 (root / 'fail-list').touch(exist_ok=False)
             fixture.run('hc', 'run', '--bg', '--no-parent', '--name', 'status-invalidation', '/bin/sh', '-c', 'sleep 600')

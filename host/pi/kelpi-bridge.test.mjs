@@ -18,6 +18,7 @@ const dir = `${userInfo().homedir}/.kelpi-pi`;
 const socketPath = (pid) => `${dir}/${pid}.sock`;
 const hello = { op: "identity", version: 4 };
 const extension = fileURLToPath(new URL("./kelpi-bridge.ts", import.meta.url));
+const dialogExtension = fileURLToPath(new URL("../../docs/evidence/170/replacement/fixture/activity-dialog.ts", import.meta.url));
 
 async function exchange(path, request) {
   const socket = createConnection(path);
@@ -132,6 +133,14 @@ test("reclaims a crashed listener's socket, and returning to a leaf does not rev
   await pi.emit("session_start");
   try {
     const [first] = await exchange(path, hello);
+    assert.equal(first.activity, "idle");
+    pi.emit("ui_prompt_start");
+    assert.equal((await exchange(path, hello))[0].activity, "needs_input");
+    pi.emit("ui_prompt_end");
+    assert.equal((await exchange(path, hello))[0].activity, "idle");
+    pi.emit("agent_start");
+    pi.emit("agent_settled", { aborted: true });
+    assert.equal((await exchange(path, hello))[0].activity, "unknown");
     pi.emit("session_tree", { oldLeafId: null, newLeafId: "other-leaf" });
     pi.emit("session_tree", { oldLeafId: "other-leaf", newLeafId: null });
     const stale = prompt(first.identity, { priorToken: null, attachPermit: first.attachPermit });
@@ -160,19 +169,23 @@ async function discover(child, pid = child.pid) {
   throw new Error(`Pi did not start the bridge at ${socketPath(pid)}`);
 }
 
-async function rpc(child, lines, type) {
-  const id = randomUUID();
-  const response = new Promise((resolve) => {
+function matchingRecord(lines, matches) {
+  return new Promise((resolve) => {
     const receive = (line) => {
       const message = JSON.parse(line);
-      if (message.type === "response" && message.id === id) {
+      if (matches(message)) {
         lines.off("line", receive);
         resolve(message);
       }
     };
     lines.on("line", receive);
   });
-  child.stdin.write(JSON.stringify({ id, type }) + "\n");
+}
+
+async function rpc(child, lines, type, fields = {}) {
+  const id = randomUUID();
+  const response = matchingRecord(lines, (message) => message.type === "response" && message.id === id);
+  child.stdin.write(JSON.stringify({ id, type, ...fields }) + "\n");
   assert.equal((await response).success, true);
 }
 
@@ -210,6 +223,11 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
     for await (const chunk of request) body += chunk;
     seenPrompts.push(JSON.parse(body).messages.filter((message) => message.role === "user"));
     if (seenPrompts.length === 2) await secondReply.promise;
+    if (body.includes("Synthetic Inbox error")) {
+      response.writeHead(400, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Synthetic Inbox error" } }));
+      return;
+    }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     const content = body.includes("Unicode boundary") ? ["x".repeat(65_535) + "😀", "later"] : ["Synthetic reply"];
     const deltas = content.map((text) => [{ role: "assistant", content: text }, null]);
@@ -231,7 +249,7 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
 
   function start(runtime, terminal, withTty = false) {
     const args = ["--offline", "--no-extensions", "--mode", "rpc", "--no-session",
-      "--provider", "loopback", "--model", "fixture", "-e", extension];
+      "--provider", "loopback", "--model", "fixture", "-e", extension, "-e", dialogExtension];
     const options = { cwd, env: { ...process.env, PI_CODING_AGENT_DIR: cwd, XDG_RUNTIME_DIR: runtime, HC_TERMINAL_ID: terminal } };
     const child = withTty ? spawn("python3", ["-c", ttySupervisor, "pi", ...args], options) : spawn("pi", args, options);
     const exit = once(child, "exit");
@@ -259,6 +277,7 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
     assert.equal(reply.kind, "identity");
     assert.equal(reply.bridge, "kelpi-streamlocal-v1");
     assert.equal(reply.version, 4);
+    assert.equal(reply.activity, "idle");
     assert.equal(reply.identity.pid, proc.pid);
     assert.equal(reply.identity.startTicks, startTicks(proc.pid));
     assert(reply.identity.sessionId);
@@ -270,6 +289,15 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
   }
   assert.notEqual(first.identity.sessionId, second.identity.sessionId);
   assert(!existsSync(`${cwd}/bridge.sock`));
+
+  const dialog = matchingRecord(b.lines, (message) => message.type === "extension_ui_request" && message.method === "confirm");
+  const command = rpc(b.child, b.lines, "prompt", { message: "/inbox-confirm" });
+  const { id: dialogId } = await dialog;
+  assert.equal((await exchange(socketPath(b.child.pid), hello))[0].activity, "needs_input");
+  assert.equal((await exchange(socketPath(a.child.pid), hello))[0].activity, "idle");
+  b.child.stdin.write(JSON.stringify({ id: dialogId, type: "extension_ui_response", cancelled: true }) + "\n");
+  await command;
+  assert.deepEqual(await exchange(socketPath(b.child.pid), hello), [second]);
 
   const path = socketPath(a.child.pid);
   for (const version of [undefined, 3, 5]) {
@@ -299,6 +327,7 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
   assert(receipt.settledIdentity.leafId);
   const status = { op: "status", version: 4, requestId: send.requestId, token: send.token };
   assert.deepEqual(await exchange(path, status), [receipt]);
+  assert.equal((await exchange(path, hello))[0].activity, "done");
   assert.deepEqual(await exchange(path, { ...send, expected: receipt.settledIdentity, priorToken: send.token, attachPermit: undefined }),
     [{ kind: "error", error: "busy, stale or duplicate" }]);
   assert.equal(seenPrompts.length, 1);
@@ -315,6 +344,7 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
     assert.equal(JSON.parse(accepted).kind, "accepted");
     const [busy] = await exchange(path, hello);
     assert.equal(busy.kind, "identity");
+    assert.equal(busy.activity, "working");
     assert(!("attachPermit" in busy));
   } finally {
     subscriber.destroy();
@@ -337,6 +367,7 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
   assert.equal(changed.identity.pid, first.identity.pid);
   assert.equal(changed.identity.startTicks, first.identity.startTicks);
   assert.notEqual(changed.identity.sessionId, first.identity.sessionId);
+  assert.equal(changed.activity, "idle");
   assert.deepEqual(await exchange(path, recover), [{ kind: "error", error: "no matching settled run" }]);
   assert.deepEqual(await exchange(path, send), [{ kind: "error", error: "stale identity" }]);
   assert.deepEqual(await exchange(socketPath(b.child.pid), hello), [second]);
@@ -371,6 +402,11 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
   tty.child.stdin.end();
   assert.deepEqual(await tty.exit, [0, null]);
   assert(!existsSync(ttyPath));
+
+  const failed = matchingRecord(b.lines, (message) => message.type === "agent_settled");
+  await rpc(b.child, b.lines, "prompt", { message: "Synthetic Inbox error" });
+  await failed;
+  assert.equal((await exchange(socketPath(b.child.pid), hello))[0].activity, "unknown");
 
   for (const { child, exit } of [a, b]) {
     child.stdin.end();

@@ -295,6 +295,7 @@ internal class DynamicCoreSessions private constructor(
                     option.copy(
                         chat = null,
                         chatUnavailableReason = reason,
+                        piActivity = null,
                         unverifiedChatKey = lease.session.key.takeIf { reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE },
                     )
                 }
@@ -485,7 +486,7 @@ internal class DynamicCoreSessions private constructor(
 
     private fun clearWorking() {
         workingTargets = emptySet()
-        sessions.value = sessions.value.map { it.copy(coreWorking = false) }
+        sessions.value = sessions.value.map { it.copy(coreWorking = false, piActivity = null) }
     }
 
     internal suspend fun refresh() {
@@ -631,7 +632,10 @@ internal class DynamicCoreSessions private constructor(
                 discoveries
                     .filterNotNull()
                     .mapNotNull { discovery ->
-                        if (discovery.attachment == null || hasPendingRun(discovery.attachment.session)) {
+                        // The identity cache must not replay an earlier activity sample.
+                        if (discovery.attachment == null || discovery.attachment.activity != null ||
+                            hasPendingRun(discovery.attachment.session)
+                        ) {
                             null
                         } else {
                             discovery.candidate.target to (cached[discovery.candidate.target] ?: PositiveDiscovery(discovery, verifiedAt))
@@ -644,7 +648,7 @@ internal class DynamicCoreSessions private constructor(
                     if (discovery == null) {
                         // Deferral is not evidence. Merge only the state still current under the lock.
                         bindings[candidate.target]?.let { next[candidate.target] = it }
-                        return@mapNotNull previous[candidate.target]
+                        return@mapNotNull previous[candidate.target]?.copy(piActivity = null)
                     }
                     val attachment = discovery.attachment
                     if (attachment != null) {
@@ -710,6 +714,7 @@ internal class DynamicCoreSessions private constructor(
             chat = discovery.attachment?.session,
             chatUnavailableReason = discovery.reason,
             coreWorking = discovery.candidate.target in workingTargets,
+            piActivity = discovery.attachment?.activity,
             unverifiedChatKey =
                 if (discovery.reason == ChatUnavailableReason.VERIFICATION_UNAVAILABLE) {
                     previous?.chat?.key ?: previous?.unverifiedChatKey

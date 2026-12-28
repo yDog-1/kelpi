@@ -4,6 +4,7 @@ import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatUnavailableReason
 import jp.ydog.kelpi.session.InventoryFreshness
+import jp.ydog.kelpi.session.PiActivity
 import jp.ydog.kelpi.session.SessionOption
 
 internal enum class InboxStatus { NeedsYou, Done, Working, Idle, Unknown }
@@ -59,12 +60,28 @@ internal fun liveInboxRows(
                 option.chat?.key?.let { key ->
                     key to
                         InboxObservation(
-                            status = if (phases[key] is Phase.Receiving) InboxStatus.Working else InboxStatus.Unknown,
+                            status = option.inboxStatus(phases[key]),
                             stale = freshness != InventoryFreshness.CURRENT,
                         )
                 }
             }.toMap(),
     )
+
+private fun SessionOption.inboxStatus(phase: Phase?): InboxStatus =
+    when {
+        piActivity == PiActivity.NeedsInput -> InboxStatus.NeedsYou
+
+        // An exact reply stream can start after the last idle sample (and works with older bridges).
+        phase is Phase.Receiving -> InboxStatus.Working
+
+        piActivity == PiActivity.Done -> InboxStatus.Done
+
+        piActivity == PiActivity.Working -> InboxStatus.Working
+
+        piActivity == PiActivity.Idle -> InboxStatus.Idle
+
+        else -> InboxStatus.Unknown
+    }
 
 internal fun inboxRows(
     sessions: List<SessionOption>,

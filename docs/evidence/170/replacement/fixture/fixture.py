@@ -96,7 +96,7 @@ def members(space, document=None):
     return [address for tab in tabs for address in leaves(tab['root'])]
 
 
-def start(status=False):
+def start(status=False, activity=False):
     ROOT.mkdir(mode=0o700)
     (ROOT / 'requests.jsonl').touch(mode=0o600)
     run('hc', 'server', 'start')
@@ -120,8 +120,11 @@ def start(status=False):
         space = json.loads(run('herdr-app', 'do', 'space.new', '--name', 'W01-' + name,
                                '--folder', str(cwd), '--argv', '["/bin/sh"]'))['space']
         pi_args = ['env', 'PI_CODING_AGENT_DIR=' + str(agent), 'pi', '--offline', '--no-extensions',
-                   '--provider', 'loopback', '--model', 'fixture', '-e', os.environ['W01_BRIDGE'],
-                   '--session']
+                   '--provider', 'loopback', '--model', 'fixture', '-e', os.environ['W01_BRIDGE']]
+        if activity and name == 'Alpha':
+            dialog = Path(os.environ['W01_FIXTURE']) / 'activity-dialog.ts'
+            pi_args.extend(['-e', str(dialog)])
+        pi_args.append('--session')
         if name == 'Alpha':
             replacement = cwd / 'replacement.jsonl'
             fresh_session(replacement, cwd)

@@ -13,6 +13,7 @@ import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ChatText
 import jp.ydog.kelpi.session.LiveSession
+import jp.ydog.kelpi.session.PiActivity
 import jp.ydog.kelpi.session.PiProcess
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.PiTurnCheckpoint
@@ -448,6 +449,7 @@ internal data class PiAttachment(
     val session: LiveSession,
     val permit: String?,
     val production: Boolean = false,
+    val activity: PiActivity? = null,
 )
 
 internal suspend fun discoverPiAttachment(
@@ -479,10 +481,27 @@ internal suspend fun discoverPiAttachment(
                 LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId)),
                 permit,
                 production,
+                if (production) record.piActivity() else null,
             )
     }
     return checkNotNull(discovered)
 }
+
+private fun JsonObject.piActivity(): PiActivity? =
+    when (this["activity"]) {
+        null -> null
+
+        // Older bridges did not publish activity.
+        JsonPrimitive("needs_input") -> PiActivity.NeedsInput
+
+        JsonPrimitive("done") -> PiActivity.Done
+
+        JsonPrimitive("working") -> PiActivity.Working
+
+        JsonPrimitive("idle") -> PiActivity.Idle
+
+        else -> PiActivity.Unknown
+    }
 
 private suspend fun exchange(
     transport: ByteStreamTransport,

@@ -8,6 +8,8 @@ import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.chat.ChatViewState
 import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.chat.SpaceScope
+import jp.ydog.kelpi.inbox.InboxStatus
+import jp.ydog.kelpi.inbox.liveInboxRows
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.transport.HostTrustFailure
@@ -511,6 +513,50 @@ class DynamicCoreSessionsTest {
                 assertEquals(working.chat, cleared.chat)
             }
         }
+
+    @Test
+    fun inboxStatusFollowsVerifiedPiRepliesAndClearsOnFailedInventory() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(recordWithStatus("t1", 42, "done", "pi"), record("t2", 50)))
+            var alphaStatus = JsonPrimitive("idle")
+            withSessions(core, setOf(42, 50), identityActivity = { if (it == 42) alphaStatus else null }) { client ->
+                val dynamic = client as DynamicCoreSessions
+                val initial = resolved(client)
+                assertEquals(listOf(InboxStatus.Idle, InboxStatus.Unknown), inboxStatuses(client))
+                for ((wire, expected) in listOf(
+                    "working" to InboxStatus.Working,
+                    "needs_input" to InboxStatus.NeedsYou,
+                    "done" to InboxStatus.Done,
+                )) {
+                    alphaStatus = JsonPrimitive(wire)
+                    dynamic.refresh()
+                    assertEquals(listOf(expected, InboxStatus.Unknown), inboxStatuses(client))
+                    assertEquals(initial.map { it.chat }, client.sessions.value.map { it.chat })
+                }
+                core.listUnavailable = true
+                assertTrue(runCatching { dynamic.refresh() }.isFailure)
+                assertEquals(listOf(InboxStatus.Unknown, InboxStatus.Unknown), inboxStatuses(client))
+                assertEquals(initial.map { it.chat }, client.sessions.value.map { it.chat })
+
+                core.listUnavailable = false
+                alphaStatus = JsonPrimitive("unsupported")
+                dynamic.refresh()
+                assertEquals(listOf(InboxStatus.Unknown, InboxStatus.Unknown), inboxStatuses(client))
+                core.records = listOf(recordWithStatus("t1", 50, "done", "pi"))
+                dynamic.refresh()
+                assertEquals(listOf(InboxStatus.Unknown), inboxStatuses(client))
+                assertEquals(
+                    PiProcess(50, "100"),
+                    client.sessions.value
+                        .single()
+                        .chat
+                        ?.process,
+                )
+            }
+        }
+
+    private fun inboxStatuses(client: SessionClient) =
+        liveInboxRows(client.sessions.value, client.inventoryFreshness.value, emptyMap()).map { it.status }
 
     @Test
     fun staleInventoryKeepsRowsSelectedPiAndDraftUntilCurrentInventoryOmitsIt() =
@@ -2697,6 +2743,7 @@ class DynamicCoreSessionsTest {
         identityStartTicks: (Int) -> String = { "100" },
         identityTerminal: (Int) -> String = { core.terminalFor(it) },
         identityLeaf: (Int) -> String = { "leaf" },
+        identityActivity: (Int) -> JsonPrimitive? = { null },
         openDelay: suspend (Int) -> Unit = {},
         inventory: Flow<CoreInventory>? = null,
         timeoutMillis: Long = 12_000,
@@ -2710,7 +2757,14 @@ class DynamicCoreSessionsTest {
             beforeOpen()
             openDelay(pid)
             if (pid !in available) throw PiSocketAbsent()
-            IdentityReply(identityPid(pid), writes, identityStartTicks(pid), identityTerminal(pid), identityLeaf(pid))
+            IdentityReply(
+                identityPid(pid),
+                writes,
+                identityStartTicks(pid),
+                identityTerminal(pid),
+                identityLeaf(pid),
+                activity = identityActivity(pid),
+            )
         }
         try {
             withTimeout(timeoutMillis) {
@@ -2995,10 +3049,12 @@ private class IdentityReply(
     private val holdTurnOpen: Boolean = false,
     private val turnReply: ((JsonObject) -> String)? = null,
     private val awaitTurnEnd: suspend () -> Unit = {},
+    activity: JsonPrimitive? = null,
 ) : ByteStreamTransport {
     private var bytes =
         (
             """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,""" +
+                (activity?.let { """"activity":$it,""" }.orEmpty()) +
                 """"terminal":${JsonPrimitive(terminal)},"identity":{"pid":$pid,"startTicks":"$startTicks",""" +
                 """"sessionId":${JsonPrimitive(sessionId)},"leafId":${JsonPrimitive(leaf)}}}""" + "\n"
         ).encodeToByteArray()

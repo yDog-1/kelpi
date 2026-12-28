@@ -73,6 +73,7 @@ lease_verify_vm
 ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
 start=start
 if [[ $MODE == status && ! $GET_ONCE ]]; then start=status-start; fi
+if [[ $LIVE_ACTIVITY ]]; then start='status-start activity'; fi
 if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; inbox-lease '"$start" > fixture.json; then
   ssh_guest 'for f in ~/.w01-inbox/xvfb.log ~/.w01-inbox/desktop.log; do echo "Guest setup log: ${f##*/}"; tail -n 15 "$f" 2>/dev/null || :; done' || :
   exit 1
@@ -179,6 +180,14 @@ if [[ $MODE == status ]]; then
     stage=complete
     product="PASS: $GET_ONCE one-shot Alpha get outcome; same Core and Pi, exact draft, no prompt"
     exit 0
+  fi
+  if [[ $LIVE_ACTIVITY ]]; then
+    stage=inbox-idle-and-needs-input
+    python3 -EBs status_ui.py idle-connect
+    ssh_guest 'inbox-lease status-open-dialog'
+    python3 -EBs status_ui.py needs-input
+    ssh_guest 'inbox-lease status-dismiss-dialog'
+    python3 -EBs status_ui.py idle
   fi
   stage=inbox-working-before-failure
   prompt=w01control$(date +%s%N)

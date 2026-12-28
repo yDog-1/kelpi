@@ -20,6 +20,16 @@ replay --status-diagnostics no-fault "$candidate_apk" "$candidate_sha256" "$brid
 
 Count a pass only when the product checks and both cleanup checks pass with exit zero. The no-fault and list-fault replays hold Alpha's model response while a disposable terminal creation triggers a list refresh. Only the list-fault replay substitutes errors for successful `terminal.list` replies. The one-shot get replay holds one successful Alpha `terminal.get` reply, checks the exact draft on the open route, then substitutes a same-ID error. It checks the route after genuine replies resume on the same Core connection without an intervening tap or reconnect. The [replacement replay](replacement/README.md) tests a different Pi in the same terminal.
 
+## Check live Pi activity
+
+Run the same lease with `--activity` and the matching app and bridge revision:
+
+```sh
+replay --activity "$candidate_apk" "$candidate_sha256" "$bridge_commit" >"$logs/activity.log" 2>&1
+```
+
+Both Pi rows start at **Idle**. Open a real Pi confirmation in Alpha's terminal: only Alpha shows **Needs you**. Cancel it, send a synthetic model prompt from Alpha's chat, and check **Working → Unknown · Stale snapshot → Working → Done** through a held response and failed inventory read. Beta stays **Idle** whenever the snapshot is current. Reopen Alpha to verify its exact saved draft and Beta's empty composer. Run the replacement lease separately to check removal and replacement.
+
 ## Run the one-shot baseline control
 
 Set `baseline_apk`, `baseline_sha256`, and `baseline_commit` to the frozen baseline APK path, SHA-256, and full source commit. Use the `replay` function and private log directory above. This is a separate lease; exit zero means the old failure was reproduced as expected.
