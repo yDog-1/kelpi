@@ -210,10 +210,15 @@ if [[ $MODE == status ]]; then
   else
     echo 'CONTROL STATUS PASS: unmodified list; Alpha still Working before model release'
   fi
-  stage=exact-agent-draft-restoration
   ssh_guest 'inbox-lease status-release'
-  draft_rc=0
-  python3 -EBs status_ui.py draft "$prompt" || draft_rc=$?
+  check_rc=0
+  if [[ $LIVE_ACTIVITY ]]; then
+    stage=completed-response-and-exact-selection
+    python3 -EBs status_ui.py done "$prompt" || check_rc=$?
+  else
+    stage=exact-agent-draft-restoration
+    python3 -EBs status_ui.py draft "$prompt" || check_rc=$?
+  fi
   ssh_guest "inbox-lease status-verify $prompt"
   ssh_guest 'inbox-lease status-snapshot' > final.json
   python3 - <<'CHECK'
@@ -226,9 +231,13 @@ for field in ('terminal', 'space', 'rootPid', 'rootTicks', 'foregroundPid', 'pid
     assert before[0][field] == after[0][field], f'Alpha changed {field}'
 print('Both Pi identities unchanged; Beta history digest unchanged')
 CHECK
-  if (( draft_rc != 0 )); then exit "$draft_rc"; fi
+  if (( check_rc != 0 )); then exit "$check_rc"; fi
   stage=complete
-  product="PASS: $STATUS_FAULT list scenario, exact original draft, empty Beta composer, no extra delivery"
+  if [[ $LIVE_ACTIVITY ]]; then
+    product='PASS: four live statuses, stale Unknown, exact agent selection, and one intended prompt'
+  else
+    product="PASS: $STATUS_FAULT list scenario, exact original draft, empty Beta composer, no extra delivery"
+  fi
   exit 0
 fi
 ssh_guest 'umask 077; mkdir -p ~/.ssh; tee ~/.ssh/authorized_keys >/dev/null' < kelpi.pub

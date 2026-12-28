@@ -12,7 +12,7 @@ witness=
 get_once=
 activity=
 case ${1-} in
-  --activity) mode=status; activity=1; shift ;;
+  --activity) mode=status; activity=1; witness=1; shift ;;
   --status) mode=status; shift ;;
   --status-diagnostics)
     [[ ${2-} == fault || ${2-} == no-fault ]] || usage

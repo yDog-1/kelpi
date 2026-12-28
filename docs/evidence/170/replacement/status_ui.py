@@ -1,4 +1,5 @@
 """Drive stale and refreshed ordinary Inbox rows and restore a saved draft."""
+import json
 import os
 from pathlib import Path
 import re
@@ -29,10 +30,16 @@ def type_text(field, text):
     adb.shell('input keyevent KEYCODE_BACK')
 
 
-def get_action(action):
+def status_labels(snapshot):
+    capabilities = [row['activitySupported'] for row in snapshot['pi']]
+    require(capabilities in ([True, True], [False, False]), 'expected both Pi agents to use the same bridge')
+    return ('Idle', 'Done') if capabilities[0] else ('Unknown', 'Unknown')
+
+
+def get_action(action, background):
     if action == 'get-prepare':
         drive.connect()
-        rows('Unknown', 'Unknown')
+        rows(background, background)
         open_row('Alpha')
         marker = 'Get Alpha only ' + secrets.token_hex(6) + ' end'
         type_text(draft('Alpha', ''), marker)
@@ -67,7 +74,7 @@ def get_action(action):
     elif action in ('get-reselect-baseline', 'get-reselect-fixed'):
         context = (lambda s: unavailable(s, marker)) if action.endswith('baseline') else unchanged
         press(drive.BACK, context)
-        rows('Unknown', 'Unknown')
+        rows(background, background)
         open_row('Alpha')
         draft('Alpha', marker)
     else:
@@ -86,10 +93,11 @@ def main(action, *args):
     drive.init()
     status_witness.attach(action)
     live_activity = bool(os.environ.get('LIVE_ACTIVITY'))
-    background = 'Idle' if live_activity else 'Unknown'
-    settled = 'Done' if live_activity else 'Unknown'
+    background, settled = status_labels(json.loads(Path('baseline.json').read_text()))
+    if live_activity:
+        require(background == 'Idle', '--activity requires a bridge with activity support')
     if action.startswith('get-'):
-        get_action(action)
+        get_action(action, background)
     elif action == 'idle-connect':
         drive.connect()
         rows('Idle', 'Idle')
@@ -110,14 +118,15 @@ def main(action, *args):
         target = wait(send, 'only allowed Send').attrib
         status_witness.tap('Send', target)
         adb.tap(target)
-        press(drive.BACK, lambda s: drive.saved(s, 'Connected'))
+        # Keep the route open until the intended send is observable; don't hide a refusal.
+        press(drive.BACK, lambda s: chat(s, 'Alpha', 'Receiving…'))
         rows('Working', background)
         Path('old-pid').write_text(drive.pid())
     elif action in ('stale', 'working'):
         drive.same_android_process()
         stale = 'Unknown · Stale snapshot'
         rows(stale, stale) if action == 'stale' else rows('Working', background)
-    elif action == 'draft':
+    elif action in ('done', 'draft'):
         prompt, = args
         drive.same_android_process()
         rows(settled, background)
@@ -129,8 +138,12 @@ def main(action, *args):
             require(drive.field_value(field) == '', 'sent prompt remained in composer')
             return field
 
+        field = wait(finished, 'Alpha completed reply')
+        if action == 'done':
+            return
+
         marker = 'Saved Alpha only ' + secrets.token_hex(6) + ' end'
-        type_text(wait(finished, 'Alpha completed reply'), marker)
+        type_text(field, marker)
         draft('Alpha', marker, 'Response finished')
         press(drive.BACK, lambda s: chat(s, 'Alpha', 'Response finished'))
         rows(settled, background)

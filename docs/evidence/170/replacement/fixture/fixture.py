@@ -260,7 +260,8 @@ def snapshot(replacement=False, status=False):
         row = dict(name=entry['name'], terminal=address, space=entry['space'], rootPid=t['pid'],
                    rootTicks=entry['rootTicks'], foregroundPid=t['foreground']['pid'], pid=pid,
                    startTicks=start_ticks, sessionId=records[0]['id'],
-                   sha256=hashlib.sha256(raw).hexdigest(), rowTypes=types)
+                   sha256=hashlib.sha256(raw).hexdigest(), rowTypes=types,
+                   activitySupported='activity' in hello)
         if is_new:
             original = Path(entry['sessionFile']).read_bytes()
             original_records = [json.loads(line) for line in original.splitlines()]

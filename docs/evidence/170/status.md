@@ -28,7 +28,7 @@ Run the same lease with `--activity` and the matching app and bridge revision:
 replay --activity "$candidate_apk" "$candidate_sha256" "$bridge_commit" >"$logs/activity.log" 2>&1
 ```
 
-Both Pi rows start at **Idle**. Open a real Pi confirmation in Alpha's terminal: only Alpha shows **Needs you**. Cancel it, send a synthetic model prompt from Alpha's chat, and check **Working → Unknown · Stale snapshot → Working → Done** through a held response and failed inventory read. Beta stays **Idle** whenever the snapshot is current. Reopen Alpha to verify its exact saved draft and Beta's empty composer. Run the replacement lease separately to check removal and replacement.
+Both Pi rows start at **Idle**. Open a real Pi confirmation in Alpha's terminal: only Alpha shows **Needs you**. Cancel it, send a synthetic model prompt from Alpha's chat, and check **Working → Unknown · Stale snapshot → Working → Done** through a held response and failed inventory read. Beta stays **Idle** whenever the snapshot is current. Reopen Alpha to verify the completed reply. Run the replacement lease separately to check the original draft, removal, and explicit replacement selection without replay. The `--status` and `--status-diagnostics` modes still check reselection of a newly saved draft after the reply. They and `--get-once` derive their expected labels from the guest bridge's verified identity replies, not from what appears on Android.
 
 ## Run the one-shot baseline control
 
@@ -39,6 +39,14 @@ replay --get-once baseline "$baseline_apk" "$baseline_sha256" "$baseline_commit"
 ```
 
 The frozen baseline from `a102b38bf3dba774df8dd82e691fb796e8e52207` had APK SHA-256 `d8f3863f246743e5b276a6b4fc6078fb2055a0e9d39eb09110383bfd111001e8`. After the injected get error, Alpha's open route became unavailable and stayed unavailable through two later genuine Alpha gets. An explicit Inbox tap restored the exact saved draft. The Pi identities and journals did not change, the model received no requests, and both cleanup checks passed. This control shows one route-loss trigger. It does not explain an earlier spontaneous route loss.
+
+## Activity and replacement acceptance, 2026-12-28
+
+- Renderer-enabled ordinary debug APK and Pi bridge source: `787d54a3e71ea770e6f1455a0a0c06fff1163fea`. APK SHA-256: `623ebf485290f83a2071de60e22ee04988c8c7dcdac52d661a8d804ce95a53a3`. This follow-up changes only the replay and evidence, not the APK or bridge source.
+- Both runs used fresh isolated Android 16 API 36 x86-64 Google APIs emulators (`BE2A.250530.026.F3`, emulator `37.3.9.0`), published herdr-kt `0.4.0`, Core `0.1.23`, Herdr App `0.1.21`, and Pi `1.10.0`. The offline replay's configured store paths were missing; the guest dependencies were realized ahead of time and the runs used locally installed Nixpkgs, SDK, and Android image paths through the existing `W01_*` inputs.
+- `--activity` exited zero: Alpha showed **Idle → Needs you → Idle → Working → Unknown · Stale snapshot → Working → Done**. Beta showed **Idle** on current snapshots and **Unknown · Stale snapshot** during the list fault. Alpha's completed reply reopened on the exact row. The journals and model log showed one intended Alpha prompt and reply, unchanged Beta history, and unchanged Pi identities. The Core proxy confirmed failure and recovery on the same connection.
+- The [replacement lease](replacement/README.md) exited zero: Alpha had the exact saved draft before exit. With the same Core terminal address and shell but a different Pi, the old route remained unavailable with no composer or Send. Only explicitly tapping the replacement opened it, with an empty composer. The host recorded no history writes or model requests. Both leases passed namespace and scratch cleanup.
+- Supplemental `--get-once fixed` did not reach fault injection: both rows correctly showed **Idle**, but the driver did not observe the saved draft after typing. An earlier activity setup also dropped the first digit of the fixture host; the driver now verifies focus and exact field contents before continuing. The physical-device and separate `--get-once` replays are not covered by these passes.
 
 ## Recorded acceptance, 2026-12-27
 
