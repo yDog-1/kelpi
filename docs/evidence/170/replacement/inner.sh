@@ -108,7 +108,7 @@ reverses=$("${device[@]}" reverse --list)
 echo 'One fixed loopback mapping to the guest OpenSSH port'
 "${device[@]}" install app-debug.apk
 installed=1
-if [[ $MODE == status ]]; then
+if [[ $MODE == status && ! $GET_ONCE ]]; then
   "${device[@]}" shell wm size 1080x2400
 fi
 "${device[@]}" shell input keyevent KEYCODE_WAKEUP

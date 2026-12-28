@@ -42,7 +42,15 @@ def get_action(action, background):
         rows(background, background)
         open_row('Alpha')
         marker = 'Get Alpha only ' + secrets.token_hex(6) + ' end'
-        type_text(draft('Alpha', ''), marker)
+        field = draft('Alpha', '')
+        status_witness.tap('Message field', field.attrib)
+        adb.tap(field.attrib)
+        widget = 'android.widget.EditText'
+        adb.lookup('focused', 'true', widget=widget)
+        adb.input_text(marker)
+        require(adb.lookup('focused', 'true', widget=widget).get('text') == marker,
+                'Alpha composer did not receive the exact fixture draft')
+        adb.shell("if dumpsys input_method | grep -q 'mInputShown=true'; then input keyevent KEYCODE_BACK; fi")
         draft('Alpha', marker)
         Path('get-draft').write_text(marker)
         pid = drive.pid()

@@ -82,7 +82,7 @@ if [[ $mode != lease-only ]]; then
   cp -- "$apk" app-debug.apk
   printf '%s  app-debug.apk\n' "$expected" | sha256sum --check
   if [[ $get_once == fixed ]]; then
-    printf 'Caller-supplied APK base commit (local app patch applied): %s\nFixture bridge source commit: %s\n' "$revision" "$revision"
+    printf 'Caller-supplied APK source or patch base: %s\nFixture bridge source commit: %s\n' "$revision" "$revision"
   else
     printf 'Caller-supplied APK source commit: %s\n' "$revision"
   fi
