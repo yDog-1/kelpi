@@ -55,6 +55,13 @@ The frozen baseline from `a102b38bf3dba774df8dd82e691fb796e8e52207` had APK SHA-
 - Alpha's selected route and exact saved draft were visible while one successful background `terminal.get` reply was held. The proxy substituted one error, then recorded two genuine Alpha gets and later list replies on the same Core connection. The same Pi route and exact saved draft were visible again without a tap or reconnect; explicit reselection also restored the draft. Host snapshots matched: the Pi identities and session journals did not change, and the model log contained zero bytes. Both cleanup checks passed and the lease exited zero.
 - This follow-up changes only replay and evidence files. The two previously passing scenarios and physical hardware were not rerun.
 
+## Inbox and Pi history after merging main, 2026-12-28
+
+- `--history-activity` passed with the ordinary renderer-enabled debug APK built from `c274db8c352e4593ab22324288b9749505b5d632` (main `efad15dbdd4f56b93bcdb798e98f262fd29165b1`). APK SHA-256: `955ef37e71587e0a8bd82d472ad1727900e7ec5f6f8aee0ae58c3788b64f6253`. Pi bridge SHA-256: `d9c114a8a97b847097cb5886ca6d95e26eefdb0d9e613f502f3f8b3e601760e8`. This evidence-only follow-up does not change the APK or bridge inputs.
+- The first application failure on the merge-only APK was opening Alpha's retained history after both rows showed **Idle**: Android showed “Could not read Pi history.” The bridge independently returned Alpha's history for its verified identity. A diagnostic build reported that the SDK had no SSH open slot available. History now shares the verification allowance, which reserves one of the four SDK open slots for other foreground actions.
+- On the passing run, Alpha changed from **Idle** to **Needs you** while Beta stayed **Idle**. Opening Alpha → Beta → Alpha from the Inbox showed only the selected Pi's retained message and exact saved draft. Dismissing Alpha's dialog returned both rows to **Idle**. Both Pi identities and journals were unchanged, no model requests were recorded, and namespace and scratch cleanup passed.
+- Used an isolated Android 16 API 36 Google APIs x86-64 emulator (`BE2A.250530.026.F3`, emulator `37.3.9.0`), Core `0.1.23`, Pi `1.10.0`, and published herdr-kt `0.4.0`. Did not rerun the prior activity, replacement, or one-shot scenarios, or test physical hardware.
+
 ## Recorded acceptance, 2026-12-27
 
 - Ordinary APK SHA-256: `7c982826fb78b425db8a8663ccd3e03338bb740866681373d3140aee94a83e54`.
