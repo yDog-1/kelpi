@@ -1708,7 +1708,9 @@ class DynamicCoreSessionsTest {
             val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
             val catalog = MutableStateFlow(currentInventory("t1", "t2"))
             val writes = mutableListOf<String>()
-            withSessions(core, setOf(42, 50), writes = writes, inventory = catalog) { client ->
+            // Keep periodic refresh from consuming the one-shot peer error before send revalidates.
+            val clock = ProbeClock()
+            withSessions(core, setOf(42, 50), writes = writes, inventory = catalog, backgroundDispatcher = clock) { client ->
                 val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
                 val controller = chatController(client)
                 val state = controller.state
@@ -1720,6 +1722,7 @@ class DynamicCoreSessionsTest {
 
                 core.failNextTerminalGetFor = beta.terminal.id.value
                 assertEquals(SendOutcome.Stale, client.send(alpha, RequestId("peer-unverified"), draft))
+                assertNull("Send revalidation must consume the peer error", core.failNextTerminalGetFor)
                 val unverified = state.first { view -> view.sessions.any { it.terminal == alpha.terminal && it.chat == null } }
                 assertFalse(unverified.canSend)
                 assertNull(unverified.draft)
