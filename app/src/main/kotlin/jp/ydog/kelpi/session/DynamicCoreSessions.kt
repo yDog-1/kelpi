@@ -49,7 +49,7 @@ internal class DynamicCoreSessions private constructor(
 ) : SessionClient {
     private val stateLock = Mutex()
     private val targetActions = mutableMapOf<TerminalTarget, TargetAction>()
-    private val probeLimit = Semaphore(4)
+    private val probeLimit = Semaphore(3) // Reserve one of the SDK's four SSH open slots for foreground actions.
     override val layout = MutableStateFlow(LayoutState())
     override val inventoryFreshness = MutableStateFlow(if (watchesInventory) InventoryFreshness.UNKNOWN else InventoryFreshness.CURRENT)
     private val refreshRequested = Channel<Unit>(Channel.CONFLATED)
@@ -1038,14 +1038,15 @@ internal class DynamicCoreSessions private constructor(
         session: LiveSession,
         cursor: HistoryCursor?,
         direction: HistoryDirection,
-    ): LiveHistoryResult {
-        fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
-        if (!current()) return LiveHistoryResult.Changed
-        val result = readPiHistory(session, cursor, direction) { openSocket(session.process.pid) }
-        // Refresh can rebuild the prompt client on every leaf advance. History is
-        // bound to the process/session key and bridge cursor, not that write client.
-        return if (current()) result else LiveHistoryResult.Changed
-    }
+    ): LiveHistoryResult =
+        probeLimit.withPermit {
+            fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
+            if (!current()) return@withPermit LiveHistoryResult.Changed
+            val result = readPiHistory(session, cursor, direction) { openSocket(session.process.pid) }
+            // Refresh can rebuild the prompt client on every leaf advance. History is
+            // bound to the process/session key and bridge cursor, not that write client.
+            if (current()) result else LiveHistoryResult.Changed
+        }
 
     override suspend fun reconnect(session: LiveSession) =
         targetAction(session.terminal).mutex.withLock {
