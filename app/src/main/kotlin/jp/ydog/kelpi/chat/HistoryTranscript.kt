@@ -47,7 +47,6 @@ internal fun LiveTranscript(
     var served by remember { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
     var readingOlder by remember { mutableStateOf(false) }
-    var verified by remember { mutableStateOf(false) }
     val activeTurn = phase is Phase.Receiving || phase == Phase.Awaiting || phase == Phase.Sending
     LaunchedEffect(session.leaf, activeTurn, requested, retry) {
         try {
@@ -62,7 +61,6 @@ internal fun LiveTranscript(
                 page = load(null, HistoryDirection.Newer)
             }
             while (page is LiveHistoryResult.Page) {
-                verified = true
                 current = current?.merge(page, HistoryDirection.Newer)
                     ?: LiveHistoryWindow(page.epoch, page.leaf, page.entries, page.older)
                 window = current
@@ -92,7 +90,6 @@ internal fun LiveTranscript(
 
                 LiveHistoryResult.Unsupported -> {
                     window = null
-                    verified = false
                     notice = R.string.history_unsupported
                 }
 
@@ -122,7 +119,7 @@ internal fun LiveTranscript(
             modifier = modifier,
             footer = {
                 Column {
-                    footer(verified)
+                    footer(current != null)
                     if (notice != 0) Text(stringResource(notice))
                     if (notice == R.string.history_unavailable || notice == R.string.history_branch_changed) {
                         TextButton(onClick = { retry++ }) { Text(stringResource(R.string.history_retry)) }
@@ -140,6 +137,7 @@ internal fun HistoryTranscript(
     canLoadOlder: Boolean,
     onOlder: () -> Unit,
     modifier: Modifier = Modifier,
+    startLabel: Int = R.string.history_start,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val state = rememberLazyListState()
@@ -186,7 +184,7 @@ internal fun HistoryTranscript(
                 }
             }
         } else if (entries.isNotEmpty()) {
-            item("start") { Text(stringResource(R.string.history_start), style = MaterialTheme.typography.labelMedium) }
+            item("start") { Text(stringResource(startLabel), style = MaterialTheme.typography.labelMedium) }
         }
     }
 }

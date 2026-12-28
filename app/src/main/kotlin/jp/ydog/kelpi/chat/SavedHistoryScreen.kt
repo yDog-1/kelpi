@@ -115,7 +115,8 @@ private fun SavedTranscriptView(
     }
     Text(file.name, modifier = Modifier.fillMaxWidth())
     when (val result = transcript) {
-        is SavedTranscript.Branch -> {
+        is SavedTranscript.RetainedPath -> {
+            Text(stringResource(R.string.history_saved_position_unknown))
             if (result.entries.isEmpty()) {
                 Text(stringResource(R.string.history_empty))
             } else {
@@ -126,6 +127,7 @@ private fun SavedTranscriptView(
                     canLoadOlder = true,
                     onOlder = { shown = (shown + HISTORY_PAGE_SIZE).coerceAtMost(result.entries.size) },
                     modifier = modifier,
+                    startLabel = R.string.history_saved_start,
                 )
             }
         }

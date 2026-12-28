@@ -40,7 +40,7 @@ internal data class SavedHistoryFile(
 internal sealed interface SavedTranscript {
     data object Ambiguous : SavedTranscript
 
-    data class Branch(
+    data class RetainedPath(
         val entries: List<HistoryEntry>,
     ) : SavedTranscript
 }
@@ -57,9 +57,10 @@ internal fun decodeSavedTranscript(bytes: ByteArray): SavedTranscript {
         leaves.remove(parent)
         leaves.add(id)
     }
-    // V3 stores the graph, not the runtime's selected leaf. Only a single
-    // complete chain has no competing branch; never infer selection from line order.
-    return if (leaves.size > 1) SavedTranscript.Ambiguous else SavedTranscript.Branch(records.map(::historyEntry))
+    // V3 stores the graph, not the last active position. Even a single chain
+    // may end beyond the point Pi navigated back to without writing another entry.
+    // A linear file can be read as a retained path, not as the last active branch.
+    return if (leaves.size > 1) SavedTranscript.Ambiguous else SavedTranscript.RetainedPath(records.map(::historyEntry))
 }
 
 /** One connection's pinned SSH opener. Neither operation starts Pi or opens a terminal. */

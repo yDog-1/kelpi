@@ -13,6 +13,8 @@
     <string name="history_allow">Allow this directory and list conversations</string>
     <string name="history_no_saved">No saved Pi conversations found in this directory.</string>
     <string name="history_saved_unavailable">Saved history is unavailable. The directory or file may be unreadable, changed, malformed, or over the read limit.</string>
+    <string name="history_saved_position_unknown">Showing the saved path. The file does not record where Pi was last positioned.</string>
+    <string name="history_saved_start">Start of retained path</string>
     <string name="history_saved_ambiguous">The saved file has more than one branch and does not identify the active branch.</string>
     <string name="history_loading">Reading history…</string>
     <string name="history_empty">No retained entries for this conversation.</string>

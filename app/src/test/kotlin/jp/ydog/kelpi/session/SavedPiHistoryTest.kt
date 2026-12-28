@@ -31,8 +31,8 @@ class SavedPiHistoryTest {
         (listOf(header) + entries).joinToString("\n", postfix = "\n").encodeToByteArray()
 
     @Test
-    fun `single chain retains Japanese and tool interactions and marks unsupported blocks`() {
-        val history = decodeSavedTranscript(fixture(user, assistant, tool)) as SavedTranscript.Branch
+    fun `single chain is a retained path not an active position and keeps text and tool interactions`() {
+        val history = decodeSavedTranscript(fixture(user, assistant, tool)) as SavedTranscript.RetainedPath
         assertEquals(listOf("a", "b", "c"), history.entries.map { it.id })
         val parts = history.entries.flatMap { it.parts }
         assertEquals(listOf(HistoryRole.User, HistoryRole.Assistant, HistoryRole.ToolCall, HistoryRole.ToolResult), parts.map { it.role })
