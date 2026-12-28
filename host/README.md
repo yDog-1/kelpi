@@ -25,6 +25,14 @@ This path requires Linux. Core and Pi must report PIDs in the same host PID name
 
 Kelpi does not replay input after a disconnect. If a prompt's outcome is unknown, use **Reconnect** in the original chat to check the run. Only that Pi session is blocked while the run is unconfirmed. If the original process is gone, Kelpi cannot confirm the outcome through its replacement. You can still send prompts to other sessions.
 
+## View Pi history
+
+In a live Pi chat, Kelpi starts at the latest entries on the current Pi branch. Scroll upward or tap **Load older messages**. A bridge without history support still allows its existing chat and terminal actions.
+
+To read a retained file without starting Pi, connect to the host and choose **Open saved conversation**. Enter the directory containing the `.jsonl` files relative to the SSH account's home (for example, `.pi/agent/sessions/--home-example-project--`). Tap **Allow this directory and list conversations**. The permission applies only to this browser visit on this connection. The host needs Python 3 on its SSH command PATH. Kelpi does not recurse or follow symlinks, and opens only a selected, unchanged regular file up to 4 MiB. Pi v3 files with multiple branch tips do not identify the current branch, so Kelpi does not choose one. Only retained content is available; unreadable files and entries that cannot be shown are indicated in the app.
+
+See [the isolated APK replay checklist](../docs/evidence/pi-history/README.md) for the history acceptance scenarios.
+
 ## Verify the extension locally
 
 From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mjs` with Node.js 22.18 or later, Python 3, and Pi 1.10.0 on `PATH`. The test uses a loopback model server and does not contact a model provider or an SSH host.

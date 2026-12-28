@@ -291,6 +291,10 @@ class PiSocketTrustTest {
                                     forwards += command
                                     VerificationReply(byteArrayOf())
                                 }
+
+                                is Command.SavedHistory -> {
+                                    error("Unexpected history read")
+                                }
                             }
                         }.close()
                     }

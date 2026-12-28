@@ -2197,6 +2197,10 @@ class DynamicCoreSessionsTest {
                         is ForegroundConnection.Command.VerifyPiSocketPath -> {
                             error("This fixture takes the socket path directly")
                         }
+
+                        is ForegroundConnection.Command.SavedHistory -> {
+                            error("Unexpected history read")
+                        }
                     }
                 }
             try {
@@ -2347,6 +2351,10 @@ class DynamicCoreSessionsTest {
 
                         is ForegroundConnection.Command.VerifyPiSocketPath -> {
                             error("This fixture takes the socket path directly")
+                        }
+
+                        is ForegroundConnection.Command.SavedHistory -> {
+                            error("Unexpected history read")
                         }
                     }
                 }

@@ -1,5 +1,8 @@
 package jp.ydog.kelpi.chat
 
+import jp.ydog.kelpi.history.HistoryCursor
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.persistence.DRAFT_MAX_LENGTH
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
@@ -12,6 +15,7 @@ import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.PiTurnCheckpoint
 import jp.ydog.kelpi.session.PiTurnCheckpoints
 import jp.ydog.kelpi.session.RequestId
+import jp.ydog.kelpi.session.SavedPiHistory
 import jp.ydog.kelpi.session.SendOutcome
 import jp.ydog.kelpi.session.SessionClient
 import jp.ydog.kelpi.session.SessionOption
@@ -55,6 +59,7 @@ internal class ChatController(
     private val scope: CoroutineScope,
     private val trust: StateFlow<HostTrustState>,
     private val recovery: ChatRecovery? = null,
+    val savedHistory: SavedPiHistory? = null,
 ) {
     private data class SelectedTerminal(
         val id: TerminalId,
@@ -222,6 +227,27 @@ internal class ChatController(
     ): Boolean {
         val view = currentView()
         return option != null && view.selectionEpoch == epoch && view.selectedScope == scope && view.option == option
+    }
+
+    suspend fun history(
+        selectionEpoch: Long,
+        session: LiveSession,
+        cursor: HistoryCursor?,
+        direction: HistoryDirection,
+    ): LiveHistoryResult {
+        fun selected() =
+            currentView().let {
+                it.selectionEpoch == selectionEpoch && it.option?.chat?.key == session.key && it.trustFailure == null
+            }
+        if (!selected()) return LiveHistoryResult.Changed
+        return try {
+            val result = client.history(session, cursor, direction)
+            if (selected()) result else LiveHistoryResult.Changed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LiveHistoryResult.Unavailable
+        }
     }
 
     fun editDraft(
