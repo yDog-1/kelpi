@@ -596,7 +596,16 @@ class DynamicCoreSessionsTest {
             val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
             val catalog = MutableStateFlow(currentInventory("t1", "t2"))
             val writes = mutableListOf<String>()
-            withSessions(core, setOf(42, 50), writes = writes, inventory = catalog) { client ->
+            val releaseAlphaRecovery = CompletableDeferred<Unit>()
+            var holdAlphaRecovery = false
+            withSessions(
+                core,
+                setOf(42, 50),
+                writes = writes,
+                identityActivity = { JsonPrimitive("idle") },
+                openDelay = { pid -> if (pid == 42 && holdAlphaRecovery) releaseAlphaRecovery.await() },
+                inventory = catalog,
+            ) { client ->
                 val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
                 val controller = chatController(client)
                 val state = controller.state
@@ -606,9 +615,11 @@ class DynamicCoreSessionsTest {
                 assertTrue(controller.editDraft(alpha, draft))
                 state.first { it.canSend && it.draft?.text == draft }
 
+                // An automatic refresh can otherwise restore Alpha before the blocked actions run.
+                holdAlphaRecovery = true
                 core.failNextTerminalGetFor = alpha.terminal.id.value
                 val sessions = client as DynamicCoreSessions
-                sessions.refresh()
+                val sample = async { sessions.refresh() }
                 val unverified = state.first { view -> view.sessions.any { it.terminal == alpha.terminal && it.chat == null } }
                 assertEquals(InventoryFreshness.CURRENT, unverified.inventoryFreshness)
                 assertEquals(listOf(alpha.terminal.id.value, beta.terminal.id.value), unverified.terminalIds())
@@ -616,10 +627,13 @@ class DynamicCoreSessionsTest {
                 assertNull("An unverified agent route must not expose chat", unverified.option?.chat)
                 assertNull("An unverified agent route must not expose the draft", unverified.draft)
                 assertFalse(unverified.canSend)
-                assertFalse(controller.editDraft(alpha, "stale edit"))
+                assertFalse("Cannot edit while Alpha is unverified", controller.editDraft(alpha, "stale edit"))
                 controller.send(alpha)
                 assertEquals(SendOutcome.Stale, client.send(alpha, RequestId("unverified"), draft))
+                assertTrue("No prompt may be written while Alpha is unverified", promptWrites(writes).isEmpty())
 
+                releaseAlphaRecovery.complete(Unit)
+                sample.await()
                 sessions.refresh()
                 val recovered = state.first { view -> view.sessions.any { it.chat?.key == alpha.key } }
                 assertEquals(InventoryFreshness.CURRENT, recovered.inventoryFreshness)
