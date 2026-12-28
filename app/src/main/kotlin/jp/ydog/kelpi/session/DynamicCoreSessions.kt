@@ -9,9 +9,13 @@ import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
 import jp.ydog.herdr.kt.rpc.generated.TerminalListRpc
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.kelpi.history.HistoryCursor
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.pi.PiAttachment
 import jp.ydog.kelpi.pi.PiSessionClient
 import jp.ydog.kelpi.pi.discoverPiAttachment
+import jp.ydog.kelpi.pi.readPiHistory
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1029,6 +1033,19 @@ internal class DynamicCoreSessions private constructor(
     ): Boolean =
         verifiedChats[verified.session.terminal] === verified &&
             (!watchesInventory || spaceId == null || layoutRevision == watchedLayoutRevision)
+
+    override suspend fun history(
+        session: LiveSession,
+        cursor: HistoryCursor?,
+        direction: HistoryDirection,
+    ): LiveHistoryResult {
+        fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
+        if (!current()) return LiveHistoryResult.Changed
+        val result = readPiHistory(session, cursor, direction) { openSocket(session.process.pid) }
+        // Refresh can rebuild the prompt client on every leaf advance. History is
+        // bound to the process/session key and bridge cursor, not that write client.
+        return if (current()) result else LiveHistoryResult.Changed
+    }
 
     override suspend fun reconnect(session: LiveSession) =
         targetAction(session.terminal).mutex.withLock {

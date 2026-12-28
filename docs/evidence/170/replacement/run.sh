@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 ulimit -c 0
-usage() { echo 'Usage: bash run.sh [--activity | --status | --status-diagnostics {fault|no-fault} | --get-once {baseline|fixed}] CANDIDATE.apk EXPECTED_SHA256 SOURCE_COMMIT | --lease-only' >&2; exit 2; }
+usage() { echo 'Usage: bash run.sh [--history-activity | --activity | --status | --status-diagnostics {fault|no-fault} | --get-once {baseline|fixed}] CANDIDATE.apk EXPECTED_SHA256 SOURCE_COMMIT | --lease-only' >&2; exit 2; }
 [[ $EUID != 0 ]] || usage
 src=$(dirname "$(readlink -f "$0")")
 repo=$(realpath "$src/../../../..")
@@ -11,7 +11,9 @@ fault=fault
 witness=
 get_once=
 activity=
+history_activity=
 case ${1-} in
+  --history-activity) mode=status; history_activity=1; witness=1; shift ;;
   --activity) mode=status; activity=1; witness=1; shift ;;
   --status) mode=status; shift ;;
   --status-diagnostics)
@@ -110,5 +112,5 @@ parent_proc=$(stat -Lc '%d:%i' /proc)
 parent_tmp=$(stat -Lc '%d:%i' /tmp)
 timeout -k 20 750 env -i PATH="$PATH" HOME="$PWD" parent_user="$parent_user" parent_net="$parent_net" \
   parent_pid="$parent_pid" parent_mnt="$parent_mnt" parent_proc="$parent_proc" parent_tmp="$parent_tmp" \
-  MODE="$mode" LIVE_ACTIVITY="$activity" STATUS_FAULT="$fault" STATUS_WITNESS="$witness" GET_ONCE="$get_once" SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" \
+  MODE="$mode" LIVE_HISTORY="$history_activity" LIVE_ACTIVITY="$activity" STATUS_FAULT="$fault" STATUS_WITNESS="$witness" GET_ONCE="$get_once" SDK="$sdk" EMULATOR="$emulator" ADB="$sdk/platform-tools/adb" IMAGE="$image" \
   unshare -Urmnpf --propagation private --kill-child --mount-proc bash "$PWD/inner.sh" inner

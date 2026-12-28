@@ -8,6 +8,11 @@ import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshHostKeyVerification
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
+import jp.ydog.kelpi.history.HISTORY_PAGE_SIZE
+import jp.ydog.kelpi.history.HistoryCursor
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.history.LiveHistoryResult
+import jp.ydog.kelpi.history.historyEntry
 import jp.ydog.kelpi.session.BranchLeafId
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
@@ -46,6 +51,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -502,6 +508,93 @@ private fun JsonObject.piActivity(): PiActivity? =
 
         else -> PiActivity.Unknown
     }
+
+internal suspend fun readPiHistory(
+    session: LiveSession,
+    cursor: HistoryCursor?,
+    direction: HistoryDirection,
+    open: suspend () -> ByteStreamTransport,
+): LiveHistoryResult {
+    val request =
+        buildJsonObject {
+            put("op", "history-v1")
+            put("version", PROTOCOL_VERSION)
+            put("expected", identity(session))
+            put("terminal", session.terminal.id.value)
+            if (cursor != null) {
+                put("direction", if (direction == HistoryDirection.Older) "older" else "newer")
+                put(
+                    "cursor",
+                    buildJsonObject {
+                        put("epoch", cursor.epoch)
+                        put("anchor", cursor.anchor?.let(::JsonPrimitive) ?: JsonNull)
+                        put("tail", cursor.tail?.let(::JsonPrimitive) ?: JsonNull)
+                    },
+                )
+            }
+        }.toString().plus("\n").encodeToByteArray()
+    return try {
+        withTimeoutOrNull(12_000) {
+            var result: LiveHistoryResult? = null
+            exchange(open(), request) { response ->
+                check(result == null)
+                result =
+                    when (response.string("kind")) {
+                        "history-changed" -> {
+                            LiveHistoryResult.Changed
+                        }
+
+                        "error" -> {
+                            if (cursor == null && response["error"] == JsonPrimitive("invalid input")) {
+                                LiveHistoryResult.Unsupported
+                            } else {
+                                LiveHistoryResult.Unavailable
+                            }
+                        }
+
+                        "history" -> {
+                            decodeHistoryPage(session, cursor, response)
+                        }
+
+                        else -> {
+                            LiveHistoryResult.Unavailable
+                        }
+                    }
+            }
+            result
+        } ?: LiveHistoryResult.Unavailable
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        LiveHistoryResult.Unavailable
+    }
+}
+
+private fun decodeHistoryPage(
+    session: LiveSession,
+    cursor: HistoryCursor?,
+    response: JsonObject,
+): LiveHistoryResult.Page {
+    val expected = identity(session)
+    val actual = response["identity"] as JsonObject
+    check(actual - "leafId" == expected - "leafId" && response.string("terminal") == session.terminal.id.value)
+    val epoch = response.string("epoch")
+    check(UUID.fromString(epoch).toString() == epoch && (cursor == null || cursor.epoch == epoch))
+    val entries = (response["entries"] as JsonArray).map { historyEntry(it as JsonObject) }
+    check(entries.size <= HISTORY_PAGE_SIZE && entries.map { it.id }.distinct().size == entries.size)
+
+    fun flag(key: String): Boolean =
+        when (response[key]) {
+            JsonPrimitive(true) -> true
+            JsonPrimitive(false) -> false
+            else -> error("invalid history flag")
+        }
+    val older = flag("older")
+    val newer = flag("newer")
+    check(entries.isNotEmpty() || !newer)
+    val leaf = if (actual["leafId"] == JsonNull) null else BranchLeafId(actual.string("leafId"))
+    return LiveHistoryResult.Page(epoch, leaf, entries, older, newer)
+}
 
 private suspend fun exchange(
     transport: ByteStreamTransport,

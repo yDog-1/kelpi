@@ -21,6 +21,30 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 const limit = 64 * 1024;
 const maxRecord = 6 * limit + 4096;
+const historyPageSize = 16;
+const historyEntryBytes = 12 * 1024;
+
+function historyEntry(entry: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>[number]) {
+  const { id, type } = entry;
+  const omitted = { id, type: "omitted" };
+  let row: object = { id, type };
+  if (entry.type === "message") {
+    const { role, content } = entry.message as { role: string; content: unknown };
+    if (role !== "user" && role !== "assistant" && role !== "toolResult") return omitted;
+    const blocks = Array.isArray(content) ? content.map((block: unknown) => {
+      if (!record(block)) return { type: "omitted" };
+      if (block.type === "text") return { type: "text", text: block.text };
+      if (block.type === "toolCall") return { type: "toolCall", name: block.name, arguments: block.arguments };
+      return { type: "omitted" };
+    }) : content;
+    const toolName = "toolName" in entry.message ? entry.message.toolName : undefined;
+    row = { id, type, message: { role, content: blocks, toolName } };
+  } else if (entry.type === "custom_message") {
+    row = entry.customType === promptType && typeof entry.content === "string"
+      ? { id, type, customType: promptType, content: entry.content } : omitted;
+  }
+  return Buffer.byteLength(JSON.stringify(row)) <= historyEntryBytes ? row : omitted;
+}
 
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
@@ -164,6 +188,7 @@ export default function (pi: ExtensionAPI) {
   let run: Run | undefined;
   let attach: { identity: Identity; permit: string } | undefined;
   let predecessor: string | undefined;
+  let historyEpoch = randomUUID();
   let subscriber: Socket | undefined;
   let waitingForInput = false;
   let completedTurn = false;
@@ -245,6 +270,44 @@ export default function (pi: ExtensionAPI) {
           if (!attach || !matches(attach.identity, current)) attach = { identity: current, permit: randomUUID() };
           return send(socket, { ...hello, attachPermit: attach.permit }, true);
         }
+        if (request.op === "history-v1") {
+          const current = currentIdentity(ctx);
+          if (!record(request.expected) || !sameSession(request.expected, current) || request.terminal !== terminal) {
+            return send(socket, { kind: "history-changed" }, true);
+          }
+          let branch = ctx.sessionManager.getBranch();
+          // The prompt stream owns an admitted turn's reply until it settles. Do not
+          // show committed intermediate assistant/tool messages alongside that stream.
+          if (run?.phase === "accepted") {
+            const entryId = run.entryId;
+            const promptIndex = branch.findIndex((entry) => entry.id === entryId);
+            if (promptIndex >= 0) branch = branch.slice(0, promptIndex + 1);
+          }
+          const cursor = request.cursor;
+          let from = Math.max(0, branch.length - historyPageSize);
+          let until = branch.length;
+          if (cursor !== undefined) {
+            if (!record(cursor) || cursor.epoch !== historyEpoch ||
+                (cursor.anchor !== null && typeof cursor.anchor !== "string")) {
+              return send(socket, { kind: "history-changed" }, true);
+            }
+            const index = cursor.anchor === null ? -1 : branch.findIndex((entry) => entry.id === cursor.anchor);
+            if (index < 0 && cursor.anchor !== null) return send(socket, { kind: "history-changed" }, true);
+            if (request.direction === "older" && index >= 0 && branch.some((entry) => entry.id === cursor.tail)) {
+              until = index;
+              from = Math.max(0, until - historyPageSize);
+            } else if (request.direction === "newer") {
+              from = index + 1;
+              until = Math.min(from + historyPageSize, branch.length);
+            } else {
+              return send(socket, { kind: "history-changed" }, true);
+            }
+          }
+          return send(socket, {
+            kind: "history", epoch: historyEpoch, identity: current, terminal,
+            entries: branch.slice(from, until).map(historyEntry), older: from > 0, newer: until < branch.length,
+          }, true);
+        }
         if (request.op === "status") {
           if (run?.phase !== "settled" || request.requestId !== run.requestId || request.token !== run.token) {
             return send(socket, { kind: "error", error: "no matching settled run" }, true);
@@ -308,6 +371,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_tree", (event) => {
     if (event.newLeafId !== event.oldLeafId) {
       settlement = undefined;
+      historyEpoch = randomUUID();
       retireWrites();
     }
   });

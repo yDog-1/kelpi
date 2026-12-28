@@ -96,7 +96,7 @@ def members(space, document=None):
     return [address for tab in tabs for address in leaves(tab['root'])]
 
 
-def start(status=False, activity=False):
+def start(status=False, activity=False, history_fixture=False):
     ROOT.mkdir(mode=0o700)
     (ROOT / 'requests.jsonl').touch(mode=0o600)
     run('hc', 'server', 'start')
@@ -116,7 +116,7 @@ def start(status=False, activity=False):
             'baseUrl': f'http://127.0.0.1:{port}/v1', 'api': 'openai-completions',
             'apiKey': 'synthetic', 'models': [{'id': 'fixture'}]}}}))
         history = cwd / 'session.jsonl'
-        fresh_session(history, cwd)
+        fresh_session(history, cwd, seed=f'Retained {name} only' if history_fixture else None)
         space = json.loads(run('herdr-app', 'do', 'space.new', '--name', 'W01-' + name,
                                '--folder', str(cwd), '--argv', '["/bin/sh"]'))['space']
         pi_args = ['env', 'PI_CODING_AGENT_DIR=' + str(agent), 'pi', '--offline', '--no-extensions',
@@ -155,14 +155,18 @@ def start(status=False, activity=False):
         wait(adopted, 'desktop adoption')
         wait(lambda: (Path.home() / '.kelpi-pi' / f'{pid}.sock').is_socket(), 'Pi bridge')
         spaces.append(dict(name=name, space=space, terminal=address, pid=pid, startTicks=start_ticks,
-                           rootPid=shell_pid, rootTicks=shell_ticks, sessionFile=str(history)))
+                           rootPid=shell_pid, rootTicks=shell_ticks, sessionFile=str(history), historyFixture=history_fixture))
     STATE.write_text(json.dumps(spaces))
     print(json.dumps(spaces), flush=True)
 
 
-def fresh_session(path, cwd):
-    path.write_text(json.dumps({'type': 'session', 'version': 3, 'id': str(uuid.uuid4()),
-                               'timestamp': '2024-01-01T00:00:00.000Z', 'cwd': str(cwd)}) + '\n')
+def fresh_session(path, cwd, seed=None):
+    timestamp = '2024-01-01T00:00:00.000Z'
+    entries = [dict(type='session', version=3, id=str(uuid.uuid4()), timestamp=timestamp, cwd=str(cwd))]
+    if seed is not None:
+        entries.append(dict(type='message', id=uuid.uuid4().hex[:8], parentId=None, timestamp=timestamp,
+                            message=dict(role='user', content=seed, timestamp=1704067200000)))
+    path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
 
 
 def bridge_path(pid):
@@ -254,7 +258,8 @@ def snapshot(replacement=False, status=False):
         records = [json.loads(line) for line in raw.splitlines()]
         types = [record['type'] for record in records]
         if not status or entry['name'] == 'Beta':
-            assert types == ['session', 'model_change', 'thinking_level_change'], types
+            expected = ['session'] + (['message'] if entry['historyFixture'] else [])
+            assert types == expected + ['model_change', 'thinking_level_change'], types
         assert (identity['pid'], identity['startTicks'], identity['sessionId']) == (
             pid, start_ticks, records[0]['id'])
         row = dict(name=entry['name'], terminal=address, space=entry['space'], rootPid=t['pid'],

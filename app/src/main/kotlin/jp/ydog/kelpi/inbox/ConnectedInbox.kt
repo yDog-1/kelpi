@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.chat.ChatRoute
+import jp.ydog.kelpi.chat.SavedHistoryScreen
 import jp.ydog.kelpi.chat.TerminalDestination
 import jp.ydog.kelpi.session.ChatSessionKey
 
@@ -26,6 +27,8 @@ internal sealed interface InboxDestination {
     data object Inbox : InboxDestination
 
     data object Unavailable : InboxDestination
+
+    data object SavedHistory : InboxDestination
 
     data class Agent(
         val key: ChatSessionKey,
@@ -41,7 +44,7 @@ internal fun ConnectedInbox(
     var destination by navigation
     val state by chat.state.collectAsState()
     val current = destination
-    BackHandler(enabled = current != InboxDestination.Browser) {
+    BackHandler(enabled = current != InboxDestination.Browser && current != InboxDestination.SavedHistory) {
         destination =
             if (current is InboxDestination.Agent || current == InboxDestination.Unavailable) {
                 InboxDestination.Inbox
@@ -53,6 +56,11 @@ internal fun ConnectedInbox(
         when (current) {
             InboxDestination.Browser -> {
                 TextButton(onClick = { destination = InboxDestination.Inbox }) { Text(stringResource(R.string.inbox_title)) }
+                if (chat.savedHistory != null) {
+                    TextButton(onClick = { destination = InboxDestination.SavedHistory }) {
+                        Text(stringResource(R.string.history_open_saved))
+                    }
+                }
                 ChatRoute(chat, enableReconnect = true, onTerminal = onTerminal)
             }
 
@@ -67,6 +75,11 @@ internal fun ConnectedInbox(
                     modifier = Modifier.weight(1f),
                     emptyState = inboxEmptyState(state.sessions, state.inventoryFreshness),
                 )
+            }
+
+            InboxDestination.SavedHistory -> {
+                val source = chat.savedHistory
+                if (source != null) SavedHistoryScreen(source) { destination = InboxDestination.Browser }
             }
 
             InboxDestination.Unavailable -> {

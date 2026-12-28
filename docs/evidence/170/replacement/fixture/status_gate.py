@@ -165,6 +165,8 @@ def main(fixture, action, *args):
             fixture.start(status=True)
         case 'status-start', ('activity',):
             fixture.start(status=True, activity=True)
+        case 'status-start', ('history',):
+            fixture.start(activity=True, history_fixture=True)
         case 'status-open-dialog', ():
             fixture.run('hc', 'send', fixture.alpha_entry()['terminal'], '/inbox-confirm')
         case 'status-dismiss-dialog', ():

@@ -31,6 +31,14 @@ Use the matching extension on Pi 1.10.0. Inbox samples the verified Pi, not the 
 
 The Inbox is a foreground snapshot, not an event history. It does not infer completion from exit, interruption, or failed reads. Older bridges still support chat: response text streaming to Kelpi shows **Working**, but otherwise the Inbox shows **Unknown** without activity evidence.
 
+## View Pi history
+
+In a live Pi chat, Kelpi starts at the latest entries on the current Pi branch. Scroll upward or tap **Load older messages**. A bridge without history support still allows its existing chat and terminal actions.
+
+To read a retained file without starting Pi, connect to the host and choose **Open saved conversation**. Enter the directory containing the `.jsonl` files relative to the SSH account's home (for example, `.pi/agent/sessions/--home-example-project--`). Tap **Allow this directory and list conversations**. The permission applies only to this browser visit on this connection. The host needs Python 3 on its SSH command PATH. Kelpi does not recurse or follow symlinks, and opens only a selected, unchanged regular file up to 4 MiB. Pi v3 files do not record the last active position. Kelpi labels a single chain as the saved path, not the last active branch. If there are multiple branch tips, Kelpi does not choose one. Only retained content is available; unreadable files and entries that cannot be shown are indicated in the app.
+
+See [the isolated APK replay checklist](../docs/evidence/pi-history/README.md) for the history acceptance scenarios.
+
 ## Verify the extension locally
 
 From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mjs` with Node.js 22.18 or later, Python 3, and Pi 1.10.0 on `PATH`. The test uses a loopback model server and does not contact a model provider or an SSH host.

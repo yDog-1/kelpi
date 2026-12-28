@@ -74,6 +74,7 @@ ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
 start=start
 if [[ $MODE == status && ! $GET_ONCE ]]; then start=status-start; fi
 if [[ $LIVE_ACTIVITY ]]; then start='status-start activity'; fi
+if [[ $LIVE_HISTORY ]]; then start='status-start history'; fi
 if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; inbox-lease '"$start" > fixture.json; then
   ssh_guest 'for f in ~/.w01-inbox/xvfb.log ~/.w01-inbox/desktop.log; do echo "Guest setup log: ${f##*/}"; tail -n 15 "$f" 2>/dev/null || :; done' || :
   exit 1
@@ -108,7 +109,7 @@ reverses=$("${device[@]}" reverse --list)
 echo 'One fixed loopback mapping to the guest OpenSSH port'
 "${device[@]}" install app-debug.apk
 installed=1
-if [[ $MODE == status && ! $GET_ONCE ]]; then
+if [[ $MODE == status && ! $GET_ONCE && ! $LIVE_HISTORY ]]; then
   "${device[@]}" shell wm size 1080x2400
 fi
 "${device[@]}" shell input keyevent KEYCODE_WAKEUP
@@ -151,6 +152,19 @@ if [[ $MODE == status ]]; then
     ssh_guest 'inbox-lease status-witness'
     timeout 240 ssh "${sshopt[@]}" w01@127.0.0.1 'inbox-lease status-monitor' > diagnostics/bridge.jsonl &
     witness_pid=$!
+  fi
+  if [[ $LIVE_HISTORY ]]; then
+    stage=seeded-history-and-exact-drafts
+    python3 -EBs status_ui.py history-prepare
+    stage=inbox-status-and-history-switch
+    ssh_guest 'inbox-lease status-open-dialog'
+    python3 -EBs status_ui.py history-switch
+    ssh_guest 'inbox-lease status-dismiss-dialog'
+    python3 -EBs status_ui.py idle
+    snapshot after-history
+    stage=complete
+    product='PASS: exact Pi Inbox activity and live history, isolated drafts, no prompt or journal writes'
+    exit 0
   fi
   if [[ $GET_ONCE ]]; then
     stage=get-exact-alpha-draft-before-arm

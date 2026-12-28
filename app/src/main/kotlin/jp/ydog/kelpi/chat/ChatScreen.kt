@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,6 +34,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
+import jp.ydog.kelpi.history.HistoryCursor
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.session.ChatUnavailableReason
 import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.SessionOption
@@ -62,18 +67,26 @@ internal fun ChatScreen(
     onRetry: () -> Unit,
     onSend: () -> Unit,
     onReconnect: () -> Unit,
+    loadHistory: (suspend (HistoryCursor?, HistoryDirection) -> LiveHistoryResult)?,
 ) {
     val option = state.option
     val draftState = state.draft
+    val live = option?.chat
 
     BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
         val compact = maxHeight < 240.dp
+        val headerHeight = maxHeight * 0.30f
         Column(
             modifier = Modifier.padding(horizontal = 24.dp, vertical = if (compact) 8.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 12.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (live != null) Modifier.heightIn(max = headerHeight) else Modifier.weight(1f, fill = false),
+                        ).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(stringResource(R.string.chat_title), style = MaterialTheme.typography.headlineMedium)
@@ -116,48 +129,6 @@ internal fun ChatScreen(
                                 onClick = onReconnect,
                             ) { Text(if (state.reconnecting) "Checking response…" else "Reconnect") }
                         }
-                        when (val phase = state.phase) {
-                            Phase.Idle -> {
-                                if (state.trustFailure == null) Text(stringResource(R.string.chat_idle))
-                            }
-
-                            Phase.Sending -> {
-                                Text(stringResource(R.string.chat_sending))
-                            }
-
-                            Phase.Awaiting -> {
-                                Text(stringResource(R.string.chat_awaiting))
-                            }
-
-                            Phase.Unknown -> {
-                                Text(stringResource(R.string.chat_unknown))
-                            }
-
-                            is Phase.Rejected -> {
-                                Text(stringResource(R.string.chat_failed))
-                                Text(phase.reason ?: stringResource(R.string.chat_stale))
-                            }
-
-                            is Phase.Receiving -> {
-                                Text(stringResource(R.string.chat_receiving))
-                                Text(phase.text)
-                            }
-
-                            is Phase.Interrupted -> {
-                                Text(stringResource(R.string.chat_interrupted))
-                                Text(phase.text)
-                            }
-
-                            is Phase.Settled -> {
-                                Text(stringResource(R.string.chat_complete))
-                                Text(phase.text)
-                                when (phase.completeness) {
-                                    TextCompleteness.Complete -> Unit
-                                    TextCompleteness.Truncated -> Text(stringResource(R.string.chat_truncated))
-                                    TextCompleteness.Unknown -> Text(stringResource(R.string.chat_completeness_unknown))
-                                }
-                            }
-                        }
                         when (draftState?.status) {
                             DraftStatus.Error -> {
                                 Text(stringResource(R.string.draft_storage_failed))
@@ -182,8 +153,71 @@ internal fun ChatScreen(
                     }
                 }
             }
-            if (option?.chat != null) {
+            if (live != null) {
+                if (loadHistory != null && state.trustFailure == null) {
+                    key(live.key, state.selectionEpoch) {
+                        LiveTranscript(live, state.selectionEpoch, state.phase, loadHistory, Modifier.weight(1f)) { hasHistory ->
+                            CurrentTurn(state.phase, state.trustFailure, hasHistory)
+                        }
+                    }
+                } else {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        CurrentTurn(state.phase, state.trustFailure, false)
+                    }
+                }
                 ChatComposer(draftState, state.canSend, onEdit, onSend, compact)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CurrentTurn(
+    phase: Phase,
+    trustFailure: HostTrustFailure.Reason?,
+    hasHistory: Boolean,
+) {
+    when (phase) {
+        Phase.Idle -> {
+            if (trustFailure == null) Text(stringResource(R.string.chat_idle))
+        }
+
+        Phase.Sending -> {
+            Text(stringResource(R.string.chat_sending))
+        }
+
+        Phase.Awaiting -> {
+            Text(stringResource(R.string.chat_awaiting))
+        }
+
+        Phase.Unknown -> {
+            Text(stringResource(R.string.chat_unknown))
+        }
+
+        is Phase.Rejected -> {
+            Text(stringResource(R.string.chat_failed))
+            Text(phase.reason ?: stringResource(R.string.chat_stale))
+        }
+
+        is Phase.Receiving -> {
+            Text(stringResource(R.string.chat_receiving))
+            Text(phase.text)
+        }
+
+        is Phase.Interrupted -> {
+            Text(stringResource(R.string.chat_interrupted))
+            if (!hasHistory) Text(phase.text)
+        }
+
+        is Phase.Settled -> {
+            Text(stringResource(R.string.chat_complete))
+            if (!hasHistory) {
+                Text(phase.text)
+                when (phase.completeness) {
+                    TextCompleteness.Complete -> Unit
+                    TextCompleteness.Truncated -> Text(stringResource(R.string.chat_truncated))
+                    TextCompleteness.Unknown -> Text(stringResource(R.string.chat_completeness_unknown))
+                }
             }
         }
     }
