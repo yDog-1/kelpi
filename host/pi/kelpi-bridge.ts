@@ -20,6 +20,7 @@ const capabilities = {
   identity: "kelpi-streamlocal-v1",
   "prompt-v4": "prompt-v4",
   status: "settlement-v4",
+  activity: "pi-activity-v1",
   "history-v1": "branch-page-v1",
 };
 const promptType = "kelpi-s02-prompt";

@@ -5,8 +5,10 @@ import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.history.LiveHistoryWindow
 import jp.ydog.kelpi.pi.PiAttachment
+import jp.ydog.kelpi.pi.PiCapabilityMetadata
 import jp.ydog.kelpi.pi.PiCompatibility
 import jp.ydog.kelpi.pi.PiOperation
+import jp.ydog.kelpi.pi.discoverPiAttachment
 import jp.ydog.kelpi.pi.piCompatibility
 import jp.ydog.kelpi.pi.readPiHistory
 import kotlinx.coroutines.runBlocking
@@ -101,9 +103,54 @@ class LivePiHistoryTest {
         }
 
     @Test
+    fun `a history-capable legacy bridge only establishes activity support with a recognized payload`() =
+        runBlocking {
+            val page = readPiHistory(session, null, HistoryDirection.Newer) { Reply(records("b")) }
+            for ((fields, expected) in listOf(
+                """"activity":"working"""" to PiCompatibility.Supported,
+                """"activity":"unknown"""" to PiCompatibility.Supported,
+                """"activity":"future-state"""" to PiCompatibility.Unknown,
+                """"activity":{}""" to PiCompatibility.Unknown,
+                "" to PiCompatibility.Unknown,
+            )) {
+                val attachment = observedIdentity(fields)
+                assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.History, attachment, page))
+                assertEquals(expected, piCompatibility(PiOperation.Activity, attachment))
+            }
+        }
+
+    @Test
+    fun `an explicit activity mismatch does not affect chat or history`() =
+        runBlocking {
+            val attachment = observedIdentity(""""activity":"working","capabilities":{"activity":"pi-activity-v2"}""")
+            val page = readPiHistory(session, null, HistoryDirection.Newer, attachment) { Reply(records("b")) }
+            assertEquals(PiCompatibility.MissingOrIncompatible, piCompatibility(PiOperation.Activity, attachment))
+            assertEquals(PiActivity.Unknown, attachment.activity)
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Prompt, attachment))
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.History, attachment, page))
+        }
+
+    @Test
+    fun `a generic history rejection is inconclusive with malformed or partial advertisements`() =
+        runBlocking {
+            for ((fields, metadata) in listOf(
+                """"capabilities":[]""" to PiCapabilityMetadata.Malformed,
+                """"capabilities":{"activity":"pi-activity-v1"}""" to
+                    PiCapabilityMetadata.Present(buildJsonObject { put("activity", "pi-activity-v1") }),
+            )) {
+                val confirmation = identityWith(fields)
+                val responses = listOf(Reply(rejected), Reply(confirmation)).iterator()
+                assertUnknownHistory { responses.next() }
+                val attachment = observedIdentity(fields)
+                assertEquals(metadata, attachment.capabilities)
+                assertEquals(PiCompatibility.Unknown, piCompatibility(PiOperation.History, attachment, LiveHistoryResult.Unsupported))
+            }
+        }
+
+    @Test
     fun `an advertised history mismatch skips only reads for the matching session`() =
         runBlocking {
-            val incompatible = legacyAttachment.copy(capabilities = buildJsonObject { put("history-v1", "branch-page-v2") })
+            val incompatible = observedIdentity(""""capabilities":{"history-v1":"branch-page-v2"}""")
             val reads = mutableListOf<Reply>()
             val open = { Reply(records("b")).also(reads::add) }
             assertEquals(LiveHistoryResult.Unsupported, readPiHistory(session, null, HistoryDirection.Newer, incompatible) { open() })
@@ -113,6 +160,11 @@ class LivePiHistoryTest {
             assertTrue(readPiHistory(session, null, HistoryDirection.Newer, stale) { open() } is LiveHistoryResult.Page)
             assertTrue(reads.single().closed)
         }
+
+    private fun identityWith(fields: String): String = if (fields.isEmpty()) identity else identity.removeSuffix("}\n") + ",$fields}\n"
+
+    private suspend fun observedIdentity(fields: String): PiAttachment =
+        discoverPiAttachment(session.terminal, requireProductionIdentity = true) { Reply(identityWith(fields)) }
 
     private suspend fun assertUnknownHistory(open: suspend () -> ByteStreamTransport) {
         val result = readPiHistory(session, null, HistoryDirection.Newer, open = open)

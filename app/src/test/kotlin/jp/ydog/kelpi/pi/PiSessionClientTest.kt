@@ -87,7 +87,7 @@ class PiSessionClientTest {
             val response =
                 """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,"terminal":"term",""" +
                     """"identity":{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf","extra":0},""" +
-                    """"capabilities":{"history-v1":"branch-page-v1","future-action":{"schema":"new"}},"extra":true}"""
+                    """"capabilities":{"activity":"pi-activity-v1","history-v1":"branch-page-v1","future-action":{"schema":"new"}},"extra":true}"""
             val sent = mutableListOf<String>()
             val attachment =
                 discoverPiAttachment(session.terminal, requireProductionIdentity = true) {
@@ -97,6 +97,7 @@ class PiSessionClientTest {
             assertEquals(session, attachment.session)
             assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Prompt, attachment))
             assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.History, attachment))
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Activity, attachment))
         }
 
     @Test

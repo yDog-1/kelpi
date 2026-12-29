@@ -455,9 +455,18 @@ internal data class PiAttachment(
     val session: LiveSession,
     val permit: String?,
     val production: Boolean = false,
-    val activity: PiActivity? = null,
-    val capabilities: JsonObject? = null,
-)
+    val capabilities: PiCapabilityMetadata = PiCapabilityMetadata.Absent,
+    val reportedActivity: PiActivity? = null,
+    val hasActivityField: Boolean = false,
+) {
+    val activity: PiActivity?
+        get() =
+            when {
+                !production || !hasActivityField -> null
+                piCompatibility(PiOperation.Activity, this) == PiCompatibility.Supported -> reportedActivity ?: PiActivity.Unknown
+                else -> PiActivity.Unknown
+            }
+}
 
 internal suspend fun discoverPiAttachment(
     terminal: TerminalTarget,
@@ -488,27 +497,22 @@ internal suspend fun discoverPiAttachment(
                 LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId)),
                 permit,
                 production,
-                if (production) record.piActivity() else null,
                 record.piCapabilities(),
+                record.reportedPiActivity(),
+                hasActivityField = "activity" in record,
             )
     }
     return checkNotNull(discovered)
 }
 
-private fun JsonObject.piActivity(): PiActivity? =
-    when (this["activity"]) {
-        null -> null
-
-        // Older bridges did not publish activity.
+private fun JsonObject.reportedPiActivity(): PiActivity? =
+    when (this[PiOperation.Activity.wireName]) {
         JsonPrimitive("needs_input") -> PiActivity.NeedsInput
-
         JsonPrimitive("done") -> PiActivity.Done
-
         JsonPrimitive("working") -> PiActivity.Working
-
         JsonPrimitive("idle") -> PiActivity.Idle
-
-        else -> PiActivity.Unknown
+        JsonPrimitive("unknown") -> PiActivity.Unknown
+        else -> null
     }
 
 internal suspend fun readPiHistory(
@@ -567,11 +571,13 @@ internal suspend fun readPiHistory(
                     }
             }
             if (legacyRejection) {
-                // Old bridges reject a well-formed unknown operation with this generic error.
-                // Confirm that the same session accepts identity at the request's wire version;
-                // a wrong-version rejection or an endpoint that stopped is not negative evidence.
+                // Only an unadvertised legacy endpoint is known to use this generic error
+                // for an unknown operation. Verify the same session and wire version; a
+                // malformed or partial advertisement cannot confirm that legacy behavior.
                 val current = discoverPiAttachment(session.terminal, requireProductionIdentity = true, open = open)
-                if (current.session.key == session.key && current.capabilities?.containsKey(PiOperation.History.wireName) != true) {
+                if (current.session.key == session.key &&
+                    piCompatibility(PiOperation.History, current, LiveHistoryResult.Unsupported) == PiCompatibility.MissingOrIncompatible
+                ) {
                     result = LiveHistoryResult.Unsupported
                 }
             }

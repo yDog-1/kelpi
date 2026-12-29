@@ -135,7 +135,8 @@ test("reclaims a crashed listener's socket, and returning to a leaf does not rev
     const [first] = await exchange(path, hello);
     assert.equal(first.activity, "idle");
     assert.deepEqual(first.capabilities, {
-      identity: "kelpi-streamlocal-v1", "prompt-v4": "prompt-v4", status: "settlement-v4", "history-v1": "branch-page-v1",
+      identity: "kelpi-streamlocal-v1", "prompt-v4": "prompt-v4", status: "settlement-v4",
+      activity: "pi-activity-v1", "history-v1": "branch-page-v1",
     });
     pi.emit("ui_prompt_start");
     assert.equal((await exchange(path, hello))[0].activity, "needs_input");

@@ -11,7 +11,18 @@ internal enum class PiOperation(
     Identity("identity", "kelpi-streamlocal-v1"),
     Prompt("prompt-v4", "prompt-v4"),
     Status("status", "settlement-v4"),
+    Activity("activity", "pi-activity-v1"),
     History("history-v1", "branch-page-v1"),
+}
+
+internal sealed interface PiCapabilityMetadata {
+    data object Absent : PiCapabilityMetadata
+
+    data object Malformed : PiCapabilityMetadata
+
+    data class Present(
+        val operations: JsonObject,
+    ) : PiCapabilityMetadata
 }
 
 internal enum class PiCompatibility {
@@ -20,7 +31,10 @@ internal enum class PiCompatibility {
     Unknown,
 }
 
-/** Evaluates one operation for one verified endpoint, independently of release and protocol numbers. */
+/**
+ * Evaluates one operation for one verified endpoint, independently of release and protocol numbers.
+ * History evidence must come from a read bound to the same session, not an Inbox or history UI fallback.
+ */
 internal fun piCompatibility(
     operation: PiOperation,
     attachment: PiAttachment?,
@@ -29,7 +43,7 @@ internal fun piCompatibility(
     // A failed discovery supplies no attachment. A helper identity outside the production
     // StreamLocal contract is not evidence of that contract's operations either.
     if (attachment?.production != true) return PiCompatibility.Unknown
-    val advertised = attachment.capabilities?.get(operation.wireName)
+    val advertised = (attachment.capabilities as? PiCapabilityMetadata.Present)?.operations?.get(operation.wireName)
     if (advertised != null) {
         val schema = (advertised as? JsonPrimitive)?.takeIf { it.isString }?.content
         return when {
@@ -38,14 +52,27 @@ internal fun piCompatibility(
             else -> PiCompatibility.Unknown
         }
     }
-    // The verified legacy StreamLocal identity comes from the existing chat contract.
-    // A busy Pi may omit its permit; that is not a change in supported operations.
-    if (operation != PiOperation.History) return PiCompatibility.Supported
-    return when (history) {
-        is LiveHistoryResult.Page -> PiCompatibility.Supported
-        LiveHistoryResult.Unsupported -> PiCompatibility.MissingOrIncompatible
-        else -> PiCompatibility.Unknown
+    // A verified legacy identity establishes the baseline chat contract even when busy.
+    return when (operation) {
+        PiOperation.History -> legacyHistoryCompatibility(attachment.capabilities, history)
+        PiOperation.Activity -> if (attachment.reportedActivity != null) PiCompatibility.Supported else PiCompatibility.Unknown
+        PiOperation.Identity, PiOperation.Prompt, PiOperation.Status -> PiCompatibility.Supported
     }
 }
 
-internal fun JsonObject.piCapabilities(): JsonObject? = this["capabilities"] as? JsonObject
+private fun legacyHistoryCompatibility(
+    capabilities: PiCapabilityMetadata,
+    history: LiveHistoryResult?,
+): PiCompatibility =
+    when {
+        history is LiveHistoryResult.Page -> PiCompatibility.Supported
+        history == LiveHistoryResult.Unsupported && capabilities == PiCapabilityMetadata.Absent -> PiCompatibility.MissingOrIncompatible
+        else -> PiCompatibility.Unknown
+    }
+
+internal fun JsonObject.piCapabilities(): PiCapabilityMetadata =
+    when (val field = this["capabilities"]) {
+        null -> PiCapabilityMetadata.Absent
+        is JsonObject -> PiCapabilityMetadata.Present(field)
+        else -> PiCapabilityMetadata.Malformed
+    }
