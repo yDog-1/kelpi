@@ -41,6 +41,14 @@ To read a retained file without starting Pi, connect to the host and choose **Op
 
 See [the isolated APK replay checklist](../docs/evidence/pi-history/README.md) for the history acceptance scenarios.
 
+## Managed bridge transaction
+
+The management backend is separate from the live Pi connection. It needs a release APK's pinned asset metadata, explicit approval for one saved SSH account and host-key pin, and the exact, existing Pi extensions directory confirmed by the operator. The settings and controls that use this backend are tracked in #231. Debug APKs have no release metadata and cannot download the bridge.
+
+The host must already have Python 3 and a Linux filesystem that supports user extended attributes and directory locks. The backend will not create an extensions directory, follow symlinks, or adopt a manual install. It recognizes `kelpi-bridge.ts` as managed only when its file ownership, `0600` permissions, and `user.kelpi.pi-release` marker match the installed bytes. Keep this directory under the approved account's control. The lock coordinates Kelpi attempts; it is not a lock against other programs running as the same account. Kelpi checks again for changes before replacing a managed file. If a connection drops after publication but before acknowledgement, the outcome is unconfirmed; the next check can recognize the installed file without fetching it again.
+
+The currently running Pi is never reloaded by this backend. To exercise the transaction with two disposable, separately pinned local OpenSSH endpoints, run `python3 host/pi/pi-management.test.py -v` as an unprivileged user with `ssh`, `sshd`, and `ssh-keygen` on `PATH`. The test uses separate extension directories and injected download bytes; it does not contact GitHub.
+
 ## Verify the extension locally
 
 From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mjs` with Node.js 22.18 or later, Python 3, and Pi 1.10.0 on `PATH`. The test uses a loopback model server and does not contact a model provider or an SSH host.

@@ -75,6 +75,21 @@ class SavedHostSshTest {
         }
 
     @Test
+    fun `Pi management approval must match the current saved account and pin before DNS`() =
+        runBlocking {
+            val id = UUID.randomUUID()
+            val target = profile()
+            val ssh =
+                SavedHostSsh(root.root.toPath(), { loaded ->
+                    assertEquals(id, loaded)
+                    target
+                }, HostResolver { error("unexpected resolution") })
+            val permission = PiManagementPermission(id, target.host, target.port, target.username, "old pin", "/home/user/extensions")
+            val failure = runCatching { ssh.openForPiManagement(permission, listOf("fixed")) }.exceptionOrNull()
+            assertTrue(failure is PiManagementNotAuthorized)
+        }
+
+    @Test
     fun `saved host opener preserves non trust failures`() =
         runBlocking {
             val ssh = SavedHostSsh(root.root.toPath(), { null }, localResolver())

@@ -73,6 +73,17 @@ internal class SavedHostSsh(
     suspend fun open(
         id: UUID,
         remoteCommand: List<String>,
+    ): ByteStreamTransport = openExec(id, remoteCommand)
+
+    internal suspend fun openForPiManagement(
+        permission: PiManagementPermission,
+        remoteCommand: List<String>,
+    ): ByteStreamTransport = openExec(permission.profileId, remoteCommand, permission)
+
+    private suspend fun openExec(
+        id: UUID,
+        remoteCommand: List<String>,
+        permission: PiManagementPermission? = null,
     ): ByteStreamTransport {
         val command = remoteCommand.toList()
         require(command.isNotEmpty() && command.all { it.isNotEmpty() && '\u0000' !in it }) { "Invalid SSH command" }
@@ -86,7 +97,7 @@ internal class SavedHostSsh(
                 remoteCommand = command,
                 connectTimeoutMillis = timeoutMillis,
             )
-        }, connect)
+        }, connect, permission)
     }
 
     suspend fun openSocket(
@@ -109,12 +120,14 @@ internal class SavedHostSsh(
         id: UUID,
         makeConfig: (SavedTarget) -> C,
         opener: suspend (C, List<InetAddress>, SshOpenTimeout, SshCredentialProvider) -> ByteStreamTransport,
+        permission: PiManagementPermission? = null,
     ): ByteStreamTransport {
         val snapshot = AtomicReference<HostProfile?>()
         return try {
             val (host, config) =
                 withContext(Dispatchers.IO) {
                     val profile = loadProfile(id)
+                    if (permission != null && !permission.matches(profile)) throw PiManagementNotAuthorized()
                     val target = profile.target()
                     snapshot.set(profile)
                     target.host to makeConfig(target)
