@@ -33,6 +33,7 @@ SLOT_READER = r'''
 import hashlib, os, re, stat, sys
 
 SLOT_PREFIX = '.kelpi-release-'
+MANUAL_RELEASE_NAME = re.compile(r'kelpi-bridge-v[0-9]+\.[0-9]+\.[0-9]+\.ts')
 SLOT_NAME = re.compile(r'\.kelpi-release-(v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2})\.slot')
 SLOT_LIMIT = 1024 * 1024
 
@@ -50,7 +51,7 @@ def slot_regular(info, limit=SLOT_LIMIT, links=1):
             and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= limit)
 
 
-def slot_candidates(fd):
+def extension_names(fd):
     # Bound work even on a directory populated by another program.
     scan = os.open('.', os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
     try:
@@ -58,10 +59,17 @@ def slot_candidates(fd):
             for count, entry in enumerate(entries, 1):
                 if count > 4096:
                     raise ValueError('too many extension entries')
-                if entry.name.startswith(SLOT_PREFIX):
-                    yield entry.name
+                yield entry.name
     finally:
         os.close(scan)
+
+
+def slot_candidates(fd):
+    return (name for name in extension_names(fd) if name.startswith(SLOT_PREFIX))
+
+
+def has_manual_release(fd):
+    return any(MANUAL_RELEASE_NAME.fullmatch(name) for name in extension_names(fd))
 
 
 def read_slot(fd, name, installation):
@@ -86,6 +94,10 @@ exec(SLOT_READER)
 SLOT_LOAD = SLOT_READER + r'''
 fd = os.open(sys.argv[1], os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
 try:
+    if has_manual_release(fd):
+        # A manual copy may arrive after publication. Do not register a second bridge.
+        sys.stdout.buffer.write(b'\0')
+        sys.exit(0)
     active = slot_order(sys.argv[2])
     payload = b''
     for name in slot_candidates(fd):
@@ -112,6 +124,7 @@ export default async function (pi) {
     const update = execFileSync('python3', ['-I', '-c', slotReader, directory, seedTag, installation], {
         timeout: 3000, maxBuffer: 1024 * 1024,
     });
+    if (update.length === 1 && update[0] === 0) return;
     const bytes = update.length ? update : Buffer.from(seed, 'base64');
     const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     // Load the verified bytes themselves, not a path that can change after the read.
@@ -298,6 +311,11 @@ def supports(schemas, required):
 
 
 def publish(fd, staged_fd, destination):
+    if destination == BRIDGE:
+        require_empty(fd)
+    elif has_manual_release(fd):
+        raise Refused('conflict')
+    connected()
     # The staged inode has no pathname to swap or clean up. linkat follows
     # our own procfs descriptor and publishes only if the destination is absent.
     try:
@@ -312,7 +330,8 @@ def require_empty(fd):
     try:
         os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
-        if next(slot_candidates(fd), None) is None:
+        if not any(name.startswith(SLOT_PREFIX) or MANUAL_RELEASE_NAME.fullmatch(name)
+                   for name in extension_names(fd)):
             return
     raise Refused('conflict')
 
@@ -340,7 +359,7 @@ def confirm_publication(path, fd, staged, tag, offered, installation, old):
             # observation from that detached descriptor as the approved path.
             observed = directory(path)
             try:
-                if not os.path.samestat(os.fstat(current), os.fstat(observed)):
+                if not os.path.samestat(os.fstat(current), os.fstat(observed)) or has_manual_release(observed):
                     return False
                 if slot_revision(os.stat(BRIDGE, dir_fd=observed, follow_symlinks=False)) != active.entry_revision:
                     return False
@@ -377,6 +396,8 @@ def reconcile(request):
             require_empty(fd)
             old = None
         else:
+            if has_manual_release(fd):
+                return 'external'
             old = installed(fd)
             if old is None:
                 return 'missing'
@@ -439,7 +460,6 @@ def reconcile(request):
                 os.close(current)
             if not slot_regular(os.fstat(staging), LOADER_LIMIT, links=0):
                 raise Refused('conflict')
-            connected()
             # Publication is never a replacement. New Pi sessions choose the
             # highest verified version; the loader and earlier slots stay put.
             destination = BRIDGE if old is None else f'{SLOT_PREFIX}{tag}.slot'

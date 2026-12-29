@@ -386,6 +386,49 @@ console.log(JSON.stringify(events));
         self.assertEqual(self.bridge(1).stat().st_ino, other)
         self.assertEqual(list(self.bridge(0).parent.glob('*.tmp')), [])
 
+    def test_first_install_refuses_a_manual_release_asset_before_download(self):
+        manual = self.bridge(0).with_name('kelpi-bridge-v0.4.1.ts')
+        original = Path(__file__).with_name('kelpi-bridge.ts').read_bytes()
+        manual.write_bytes(original)
+        inode = manual.stat().st_ino
+        self.line(self.start(action='first-install'), 'conflict')
+        self.assertEqual(self.downloads(), 0)
+        self.assertFalse(self.bridge(0).exists())
+        self.assertEqual(manual.stat().st_ino, inode)
+        self.assertEqual(manual.read_bytes(), original)
+
+    def test_first_install_rechecks_manual_release_during_preparation_and_at_commit(self):
+        original = Path(__file__).with_name('kelpi-bridge.ts').read_bytes()
+        for host, phase in enumerate(('fetching', 'committing')):
+            with self.subTest(phase=phase):
+                proc = self.start(host=host, action='first-install', block=phase == 'fetching',
+                                  at_commit=phase == 'committing')
+                self.line(proc, phase)
+                manual = self.bridge(host).with_name('kelpi-bridge-v0.4.1.ts')
+                manual.write_bytes(original)
+                inode = manual.stat().st_ino
+                self.resume_fetch(host)
+                self.line(proc, 'conflict')
+                self.assertEqual(self.downloads(host), 1)
+                self.assertFalse(self.bridge(host).exists())
+                self.assertEqual(manual.stat().st_ino, inode)
+                self.assertEqual(manual.read_bytes(), original)
+
+    def test_pinned_pi_uses_only_the_manual_release_if_one_is_added_later(self):
+        executable = os.environ.get('KELPI_TEST_PI')
+        if not executable:
+            self.skipTest('set KELPI_TEST_PI to the direct, unwrapped Pi 1.10.0 executable')
+        seed = self.install_seed()
+        manual = self.bridge(0).with_name('kelpi-bridge-v0.4.1.ts')
+        manual.write_bytes(payload(FULL))
+        marker = self.root / 'manual-pi'
+        self.start_pi(executable, marker)
+        self.assertEqual([json.loads(line) for line in marker.read_text().splitlines()], [FULL])
+        self.line(self.start(), 'external')
+        self.assertEqual(self.downloads(), 1)
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+        self.assertEqual(manual.read_bytes(), payload(FULL))
+
     def test_explicit_first_install_rechecks_for_orphaned_slots(self):
         proc = self.start(action='first-install', block=True)
         self.line(proc, 'fetching')
