@@ -64,7 +64,7 @@ class ManagementTest(unittest.TestCase):
         return bridge.stat().st_ino
 
     def start(self, host=0, tag='v2.0.0', write=True, source=FULL, block=False,
-              wrong_pin=False, directory=None, offered=FULL):
+              wrong_pin=False, directory=None, offered=FULL, at_commit=False):
         name, home, config, _ = self.hosts[host]
         path = directory or home
         # Only the fixture replaces the downloader. The host runs the production transaction,
@@ -72,23 +72,34 @@ class ManagementTest(unittest.TestCase):
         script = HELPER.read_text().replace("if __name__ == '__main__':\n    main()", '') + f'''
 from pathlib import Path
 
+def gate_at(stage):
+    gate = os.open({str(home / 'continue')!r}, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        print(stage, flush=True)
+        ready, _, _ = select.select([gate, sys.stdin.buffer], [], [], 10)
+        connected()
+        if gate not in ready:
+            raise Refused('failed')
+        os.read(gate, 1)
+    finally:
+        os.close(gate)
+
 def fixture_download(url, target):
     with Path({str(home / 'requests')!r}).open('a') as log:
         log.write(url + '\\n')
     if {block!r}:
-        gate = os.open({str(home / 'continue')!r}, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            print('fetching', flush=True)
-            ready, _, _ = select.select([gate, sys.stdin.buffer], [], [], 10)
-            connected()
-            if gate not in ready:
-                raise Refused('failed')
-            os.read(gate, 1)
-        finally:
-            os.close(gate)
+        gate_at('fetching')
     target.write({payload(source)!r})
 
+real_link = os.link
+
+def fixture_link(*args, **kwargs):
+    if {at_commit!r}:
+        gate_at('committing')
+    return real_link(*args, **kwargs)
+
 download = fixture_download
+os.link = fixture_link
 main()
 '''
         _, _, _, wrong = self.hosts[1 - host]
@@ -146,40 +157,51 @@ main()
         self.assertEqual((self.downloads(), self.downloads(host=1)), (0, 0))
         self.assertEqual((self.bridge(0).stat().st_ino, self.bridge(1).stat().st_ino), (first, second))
 
-    def test_interruption_and_hash_mismatch_keep_old_file(self):
-        first = self.seed()
+    def test_interruption_and_hash_mismatch_never_publish_staged_file(self):
+        old = self.seed(host=1)
         proc = self.start(block=True)
         self.line(proc, 'fetching')
         proc.stdin.close()  # SSH sends EOF on the command channel.
         self.line(proc, 'failed')
         self.line(self.start(source=BASE), 'failed')
-        self.assertEqual(self.bridge(0).stat().st_ino, first)
-        self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
+        self.assertFalse(self.bridge(0).exists())
+        self.assertEqual(self.bridge(1).stat().st_ino, old)
+        self.assertEqual(self.bridge(1).read_bytes(), payload(BASE))
         self.assertEqual(list(self.bridge(0).parent.glob('*.tmp')), [])
 
-    def test_duplicate_attempts_download_and_replace_once(self):
-        first = self.seed()
+    def test_duplicate_attempts_download_and_publish_once(self):
         proc = self.start(block=True)
         self.line(proc, 'fetching')
         self.line(self.start(), 'conflict')
         self.resume_fetch()
         self.line(proc, 'installed')
+        first = self.bridge(0).stat().st_ino
         self.line(self.start(), 'compatible')
         self.assertEqual(self.downloads(), 1)
-        self.assertNotEqual(self.bridge(0).stat().st_ino, first)
+        self.assertEqual(self.bridge(0).stat().st_ino, first)
         self.assertEqual(self.bridge(0).read_bytes(), payload(FULL))
 
-    def test_asset_must_fill_gap_and_concurrent_edit_is_preserved(self):
-        self.seed()
+    def test_existing_managed_file_cannot_be_conditionally_replaced(self):
+        first = self.seed()
         self.line(self.start(offered=BASE), 'insufficient')
+        self.line(self.start(), 'update-unavailable')
         self.assertEqual(self.downloads(), 0)
-        proc = self.start(block=True)
-        self.line(proc, 'fetching')
-        self.seed(tag='v1.1.0')
+        self.assertEqual(self.bridge(0).stat().st_ino, first)
+        self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
+        self.assertTrue(os.getxattr(self.bridge(0), MARKER).startswith(b'v1.0.0:'))
+
+    def test_unmanaged_install_at_commit_wins(self):
+        other = self.seed(host=1)
+        proc = self.start(at_commit=True)
+        self.line(proc, 'committing')
+        manual = self.seed(managed=False)
         self.resume_fetch()
         self.line(proc, 'conflict')
+        self.assertEqual(self.bridge(0).stat().st_ino, manual)
         self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
-        self.assertTrue(os.getxattr(self.bridge(0), MARKER).startswith(b'v1.1.0:'))
+        self.assertNotIn(MARKER.decode(), os.listxattr(self.bridge(0)))
+        self.assertEqual(self.bridge(1).stat().st_ino, other)
+        self.assertEqual(list(self.bridge(0).parent.glob('*.tmp')), [])
 
     def test_new_install_refusals_and_wrong_pin(self):
         self.line(self.start(write=False), 'missing')

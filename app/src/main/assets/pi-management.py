@@ -170,8 +170,13 @@ def reconcile(request):
         # Keep every existing operation and schema, not just the triggering operation.
         if not supports(offered, required) or (old and not supports(offered, old[2])):
             return 'insufficient'
-        if old and old[1] >= release_version(tag):
-            return 'conflict'
+        if old:
+            if old[1] >= release_version(tag):
+                return 'conflict'
+            # flock only excludes other Kelpi attempts. Linux rename cannot compare
+            # the destination inode/revision at commit; a manual writer need not lock.
+            # Do not even fetch where safe replacement cannot be guaranteed.
+            return 'update-unavailable'
         connected()
         temp = '.kelpi-bridge-' + secrets.token_hex(16) + '.tmp'
         with os.fdopen(os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd), 'w+b') as target:
@@ -196,19 +201,15 @@ def reconcile(request):
                 if not regular(staged) or revision(os.stat(temp, dir_fd=fd, follow_symlinks=False)) != revision(staged):
                     raise Refused('conflict')
                 connected()
-                if old is None:
-                    # Atomic no-clobber publish. A concurrent, unmanaged install wins.
-                    try:
-                        os.link(temp, BRIDGE, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
-                    except FileExistsError:
-                        raise Refused('conflict') from None
-                else:
-                    os.replace(temp, BRIDGE, src_dir_fd=fd, dst_dir_fd=fd)
-                    temp = None
+                # Atomic no-clobber publish. Even an installer that does not use
+                # our lock and creates the file on this exact boundary wins.
+                try:
+                    os.link(temp, BRIDGE, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                except FileExistsError:
+                    raise Refused('conflict') from None
                 return 'installed'
             finally:
-                if temp is not None:
-                    os.unlink(temp, dir_fd=fd)
+                os.unlink(temp, dir_fd=fd)
     finally:
         os.close(fd)
 

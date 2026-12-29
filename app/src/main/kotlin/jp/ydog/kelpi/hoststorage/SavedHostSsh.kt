@@ -16,6 +16,9 @@ import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeout
 import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeoutException
 import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshExec
 import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshStreamLocal
+import jp.ydog.kelpi.session.ForegroundConnection.Command
+import jp.ydog.kelpi.session.openVerifiedPiSocket
+import jp.ydog.kelpi.session.piSocketVerificationCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -80,6 +83,18 @@ internal class SavedHostSsh(
         remoteCommand: List<String>,
     ): ByteStreamTransport = openExec(permission.profileId, remoteCommand, permission)
 
+    internal suspend fun openPiManagementProbe(
+        permission: PiManagementPermission,
+        pid: Int,
+    ): ByteStreamTransport =
+        openVerifiedPiSocket(pid) { command ->
+            when (command) {
+                is Command.VerifyPiSocketPath -> openForPiManagement(permission, piSocketVerificationCommand(command.pid))
+                is Command.PiSocket -> openSocket(permission.profileId, command.path, permission)
+                else -> error("unexpected Pi probe command")
+            }
+        }
+
     private suspend fun openExec(
         id: UUID,
         remoteCommand: List<String>,
@@ -103,6 +118,12 @@ internal class SavedHostSsh(
     suspend fun openSocket(
         id: UUID,
         socketPath: String,
+    ): ByteStreamTransport = openSocket(id, socketPath, null)
+
+    private suspend fun openSocket(
+        id: UUID,
+        socketPath: String,
+        permission: PiManagementPermission?,
     ): ByteStreamTransport =
         openTarget(id, { target ->
             SshStreamLocalConfig(
@@ -114,7 +135,7 @@ internal class SavedHostSsh(
                 socketPath = socketPath,
                 connectTimeoutMillis = timeoutMillis,
             )
-        }, connectSocket)
+        }, connectSocket, permission)
 
     private suspend fun <C> openTarget(
         id: UUID,

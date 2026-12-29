@@ -3,8 +3,15 @@ package jp.ydog.kelpi.hoststorage
 import android.content.Context
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshExecTransport
+import jp.ydog.kelpi.history.HistoryDirection
+import jp.ydog.kelpi.pi.PiBridgeHost
+import jp.ydog.kelpi.pi.PiCapabilityMetadata
 import jp.ydog.kelpi.pi.PiCompatibility
+import jp.ydog.kelpi.pi.PiHistoryEvidence
 import jp.ydog.kelpi.pi.PiOperation
+import jp.ydog.kelpi.pi.discoverPiAttachment
+import jp.ydog.kelpi.pi.piCompatibility
+import jp.ydog.kelpi.session.LiveSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,6 +23,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** Create only after explicit approval of this saved account, pin and exact Pi directory. */
 internal data class PiManagementPermission(
@@ -36,11 +45,13 @@ internal data class PiManagementPermission(
             }
 }
 
-/** One explicit attempt. Does not start Pi, trigger reload, retry, or drive any live channel. */
+/** One explicit attempt. Probes via a new read-only channel; never starts or reloads Pi. */
 internal class PiExtensionManager(
     private val readAsset: (String) -> String?,
     private val open: suspend (PiManagementPermission, List<String>) -> ByteStreamTransport,
+    private val openProbe: suspend (PiManagementPermission, Int) -> ByteStreamTransport,
     private val exitOk: suspend (ByteStreamTransport) -> Boolean = { (it as SshExecTransport).awaitExit() == 0 },
+    private val clock: TimeSource = TimeSource.Monotonic,
 ) {
     constructor(context: Context, ssh: SavedHostSsh) : this(
         { name ->
@@ -54,6 +65,7 @@ internal class PiExtensionManager(
             }
         },
         ssh::openForPiManagement,
+        ssh::openPiManagementProbe,
     )
 
     enum class Result {
@@ -62,6 +74,7 @@ internal class PiExtensionManager(
         Missing,
         Compatible,
         Insufficient,
+        UpdateUnavailable,
         ReloadRequired,
         External,
         Unknown,
@@ -70,11 +83,11 @@ internal class PiExtensionManager(
         Unconfirmed,
     }
 
-    /** [live] must refer to this host and operation; a discovery or transport failure is Unknown, not a missing capability. */
+    /** [expected] is only a session selector, not evidence. Never accept a caller's compatibility observation. */
     suspend fun reconcile(
         permission: PiManagementPermission?,
         operation: PiOperation,
-        live: PiCompatibility,
+        expected: LiveSession?,
     ): Result =
         withContext(Dispatchers.IO) {
             if (permission == null) return@withContext Result.NotAuthorized
@@ -82,17 +95,22 @@ internal class PiExtensionManager(
             var started = false
             try {
                 val metadata = readAsset("pi-release.json") ?: return@withContext Result.NoReleaseAsset
-                val request = request(metadata, permission.extensionDirectory, operation, live) ?: return@withContext Result.Unknown
+                val request = request(metadata, permission.extensionDirectory, operation) ?: return@withContext Result.Unknown
                 val script = readAsset("pi-management.py") ?: return@withContext Result.Unknown
+                // No cached evidence: both channels recheck the exact approved account and pin.
+                val live = expected?.let { freshCompatibility(permission, operation, it) } ?: PiCompatibility.Unknown
+                val expires = clock.markNow() + 5.seconds
                 withTimeoutOrNull(45_000) {
                     // The command contains only bundled code; all per-call values travel on stdin.
                     val transport = open(permission, listOf("python3", "-I", "-c", script))
                     try {
+                        val current = if (expires.hasPassedNow()) PiCompatibility.Unknown else live
+                        val message = request(current == PiCompatibility.MissingOrIncompatible) ?: return@withTimeoutOrNull Result.Unknown
                         started = true
                         var offset = 0
-                        while (offset < request.size) {
-                            val count = transport.write(request, offset, request.size - offset)
-                            check(count in 1..(request.size - offset))
+                        while (offset < message.size) {
+                            val count = transport.write(message, offset, message.size - offset)
+                            check(count in 1..(message.size - offset))
                             offset += count
                         }
                         val response = ByteArrayOutputStream()
@@ -105,10 +123,11 @@ internal class PiExtensionManager(
                         }
                         check(exitOk(transport))
                         when (response.toString("UTF-8")) {
-                            "compatible\n" -> if (live == PiCompatibility.Supported) Result.Compatible else Result.ReloadRequired
+                            "compatible\n" -> if (current == PiCompatibility.Supported) Result.Compatible else Result.ReloadRequired
                             "installed\n" -> Result.ReloadRequired
                             "missing\n" -> Result.Missing
                             "insufficient\n" -> Result.Insufficient
+                            "update-unavailable\n" -> Result.UpdateUnavailable
                             "external\n" -> Result.External
                             "unknown\n" -> Result.Unknown
                             "conflict\n" -> Result.Conflict
@@ -127,6 +146,35 @@ internal class PiExtensionManager(
                 if (started) Result.Unconfirmed else Result.Failed
             }
         }
+
+    private suspend fun freshCompatibility(
+        permission: PiManagementPermission,
+        operation: PiOperation,
+        expected: LiveSession,
+    ): PiCompatibility =
+        try {
+            withTimeoutOrNull(20_000) {
+                val host = PiBridgeHost { pid -> openProbe(permission, pid) }
+                val attachment =
+                    discoverPiAttachment(expected.terminal, requireProductionIdentity = true, host = host) {
+                        host.openSocket(expected.process.pid)
+                    }
+                if (attachment.session.key != expected.key) return@withTimeoutOrNull PiCompatibility.Unknown
+                val history =
+                    if (operation == PiOperation.History && attachment.capabilities == PiCapabilityMetadata.Absent) {
+                        PiHistoryEvidence.read(host, attachment.session, null, HistoryDirection.Older, attachment).evidence
+                    } else {
+                        null
+                    }
+                piCompatibility(operation, attachment, history)
+            } ?: PiCompatibility.Unknown
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (denied: PiManagementNotAuthorized) {
+            throw denied
+        } catch (_: Exception) {
+            PiCompatibility.Unknown
+        }
 }
 
 internal class PiManagementNotAuthorized : Exception()
@@ -139,8 +187,7 @@ private fun request(
     encoded: String,
     path: String,
     operation: PiOperation,
-    live: PiCompatibility,
-): ByteArray? {
+): ((Boolean) -> ByteArray?)? {
     val asset = runCatching { Json.parseToJsonElement(encoded) as? JsonObject }.getOrNull() ?: return null
     if (asset.keys != setOf("url", "sha256", "capabilities")) return null
     val url = (asset["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
@@ -152,14 +199,16 @@ private fun request(
         return null
     }
     val required = setOf(PiOperation.Identity, PiOperation.Prompt, PiOperation.Status, operation)
-    return (
-        buildJsonObject {
-            put("directory", path)
-            put("url", url)
-            put("sha256", digest)
-            put("capabilities", schemas)
-            put("required", buildJsonObject { required.forEach { put(it.wireName, it.schema) } })
-            put("write", live == PiCompatibility.MissingOrIncompatible)
-        }.toString() + "\n"
-    ).encodeToByteArray().takeIf { it.size <= 8192 }
+    return { write ->
+        (
+            buildJsonObject {
+                put("directory", path)
+                put("url", url)
+                put("sha256", digest)
+                put("capabilities", schemas)
+                put("required", buildJsonObject { required.forEach { put(it.wireName, it.schema) } })
+                put("write", write)
+            }.toString() + "\n"
+        ).encodeToByteArray().takeIf { it.size <= 8192 }
+    }
 }
