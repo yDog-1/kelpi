@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -26,7 +27,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-internal class SshConnectionService : Service() {
+internal class SshConnectionService(
+    private val connectHost: suspend (Context, UUID) -> Flow<Status>? = { context, id ->
+        SavedHostOwner.get(context).connect(id)?.map { it.summary.status }
+    },
+    private val disconnectHost: suspend (Context, UUID) -> Unit = { context, id ->
+        SavedHostOwner.get(context).disconnect(id)
+    },
+) : Service() {
     private val sessions = linkedMapOf<UUID, Session>()
     private val draining = mutableMapOf<UUID, Job>()
     private var latestStartId = 0
@@ -96,9 +104,8 @@ internal class SshConnectionService : Service() {
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     cleanup[request.id]?.join()
-                    val owner = SavedHostOwner.get(applicationContext)
                     attempted = true
-                    owner.connect(request.id)?.first { it.summary.status in terminalStatuses }
+                    connectHost(applicationContext, request.id)?.first { it in terminalStatuses }
                     Log.i(TAG, "SSH connection service reached terminal state")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -124,7 +131,7 @@ internal class SshConnectionService : Service() {
                 try {
                     previousCleanup?.join()
                     active.work.join()
-                    if (active.attempted) SavedHostOwner.get(applicationContext).disconnect(id)
+                    if (active.attempted) disconnectHost(applicationContext, id)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
