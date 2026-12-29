@@ -16,6 +16,13 @@ type Run = Binding & (
 );
 
 const version = 4;
+const capabilities = {
+  identity: "kelpi-streamlocal-v1",
+  "prompt-v4": "prompt-v4",
+  status: "settlement-v4",
+  activity: "pi-activity-v1",
+  "history-v1": "branch-page-v1",
+};
 const promptType = "kelpi-s02-prompt";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -265,7 +272,7 @@ export default function (pi: ExtensionAPI) {
           const idle = ctx.isIdle();
           const activity = waitingForInput ? "needs_input" : !idle ? "working"
             : settlement && matches(settlement.identity, current) ? (settlement.completed ? "done" : "unknown") : "idle";
-          const hello = { kind: "identity", bridge: "kelpi-streamlocal-v1", version, terminal, identity: current, activity };
+          const hello = { kind: "identity", bridge: "kelpi-streamlocal-v1", version, terminal, identity: current, activity, capabilities };
           if (!idle || (run && run.phase !== "settled")) return send(socket, hello, true);
           if (!attach || !matches(attach.identity, current)) attach = { identity: current, permit: randomUUID() };
           return send(socket, { ...hello, attachPermit: attach.permit }, true);

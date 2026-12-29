@@ -420,7 +420,7 @@ class PiSessionClient internal constructor(
 
     private suspend fun refreshAttachment(session: LiveSession): PiAttachment? =
         try {
-            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, requireProductionIdentity, open) }?.takeIf {
+            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, requireProductionIdentity, open = open) }?.takeIf {
                 it.permit != null && it.session.copy(leaf = session.leaf) == session
             }
         } catch (e: CancellationException) {
@@ -451,16 +451,33 @@ class PiSessionClient internal constructor(
     }
 }
 
+/** A connection-local namespace for identities read through the same verified SSH socket opener. */
+internal class PiBridgeHost(
+    val openSocket: suspend (Int) -> ByteStreamTransport,
+)
+
 internal data class PiAttachment(
     val session: LiveSession,
     val permit: String?,
     val production: Boolean = false,
-    val activity: PiActivity? = null,
-)
+    val capabilities: PiCapabilityMetadata = PiCapabilityMetadata.Absent,
+    val reportedActivity: PiActivity? = null,
+    val hasActivityField: Boolean = false,
+    val host: PiBridgeHost? = null,
+) {
+    val activity: PiActivity?
+        get() =
+            when {
+                !production || !hasActivityField -> null
+                piCompatibility(PiOperation.Activity, this) == PiCompatibility.Supported -> reportedActivity ?: PiActivity.Unknown
+                else -> PiActivity.Unknown
+            }
+}
 
 internal suspend fun discoverPiAttachment(
     terminal: TerminalTarget,
     requireProductionIdentity: Boolean = false,
+    host: PiBridgeHost? = null,
     open: suspend () -> ByteStreamTransport,
 ): PiAttachment {
     var discovered: PiAttachment? = null
@@ -487,86 +504,132 @@ internal suspend fun discoverPiAttachment(
                 LiveSession(terminal, PiProcess(pid, startTicks), PiSessionId(sessionId), leafId?.let(::BranchLeafId)),
                 permit,
                 production,
-                if (production) record.piActivity() else null,
+                record.piCapabilities(),
+                record.reportedPiActivity(),
+                hasActivityField = "activity" in record,
+                host = host,
             )
     }
     return checkNotNull(discovered)
 }
 
-private fun JsonObject.piActivity(): PiActivity? =
-    when (this["activity"]) {
-        null -> null
-
-        // Older bridges did not publish activity.
+private fun JsonObject.reportedPiActivity(): PiActivity? =
+    when (this[PiOperation.Activity.wireName]) {
         JsonPrimitive("needs_input") -> PiActivity.NeedsInput
-
         JsonPrimitive("done") -> PiActivity.Done
-
         JsonPrimitive("working") -> PiActivity.Working
-
         JsonPrimitive("idle") -> PiActivity.Idle
-
-        else -> PiActivity.Unknown
+        JsonPrimitive("unknown") -> PiActivity.Unknown
+        else -> null
     }
 
-internal suspend fun readPiHistory(
-    session: LiveSession,
-    cursor: HistoryCursor?,
-    direction: HistoryDirection,
-    open: suspend () -> ByteStreamTransport,
-): LiveHistoryResult {
-    val request =
-        buildJsonObject {
-            put("op", "history-v1")
-            put("version", PROTOCOL_VERSION)
-            put("expected", identity(session))
-            put("terminal", session.terminal.id.value)
-            if (cursor != null) {
-                put("direction", if (direction == HistoryDirection.Older) "older" else "newer")
-                put(
-                    "cursor",
-                    buildJsonObject {
-                        put("epoch", cursor.epoch)
-                        put("anchor", cursor.anchor?.let(::JsonPrimitive) ?: JsonNull)
-                        put("tail", cursor.tail?.let(::JsonPrimitive) ?: JsonNull)
-                    },
-                )
-            }
-        }.toString().plus("\n").encodeToByteArray()
-    return try {
-        withTimeoutOrNull(12_000) {
-            var result: LiveHistoryResult? = null
-            exchange(open(), request) { response ->
-                check(result == null)
-                result =
-                    when (response.string("kind")) {
-                        "history-changed" -> {
-                            LiveHistoryResult.Changed
-                        }
+internal class PiHistoryRead(
+    val result: LiveHistoryResult,
+    val evidence: PiHistoryEvidence? = null,
+)
 
-                        "error" -> {
-                            if (cursor == null && response["error"] == JsonPrimitive("invalid input")) {
-                                LiveHistoryResult.Unsupported
-                            } else {
-                                LiveHistoryResult.Unavailable
+internal class PiHistoryEvidence private constructor(
+    private val host: PiBridgeHost,
+    private val sessionKey: ChatSessionKey,
+    private val observed: PiCompatibility,
+) {
+    fun compatibilityFor(attachment: PiAttachment): PiCompatibility {
+        if (!attachment.production || attachment.host !== host || attachment.session.key != sessionKey) return PiCompatibility.Unknown
+        if (observed == PiCompatibility.MissingOrIncompatible && attachment.capabilities != PiCapabilityMetadata.Absent) {
+            return PiCompatibility.Unknown
+        }
+        return observed
+    }
+
+    companion object {
+        suspend fun read(
+            host: PiBridgeHost,
+            session: LiveSession,
+            cursor: HistoryCursor?,
+            direction: HistoryDirection,
+            attachment: PiAttachment? = null,
+        ): PiHistoryRead {
+            val verified = attachment?.takeIf { it.host === host && it.session.key == session.key }
+            if (piCompatibility(PiOperation.History, verified) == PiCompatibility.MissingOrIncompatible) {
+                return PiHistoryRead(LiveHistoryResult.Unsupported)
+            }
+            val open: suspend () -> ByteStreamTransport = { host.openSocket(session.process.pid) }
+            val request =
+                buildJsonObject {
+                    put("op", PiOperation.History.wireName)
+                    put("version", PROTOCOL_VERSION)
+                    put("expected", identity(session))
+                    put("terminal", session.terminal.id.value)
+                    if (cursor != null) {
+                        put("direction", if (direction == HistoryDirection.Older) "older" else "newer")
+                        put(
+                            "cursor",
+                            buildJsonObject {
+                                put("epoch", cursor.epoch)
+                                put("anchor", cursor.anchor?.let(::JsonPrimitive) ?: JsonNull)
+                                put("tail", cursor.tail?.let(::JsonPrimitive) ?: JsonNull)
+                            },
+                        )
+                    }
+                }.toString().plus("\n").encodeToByteArray()
+            return try {
+                withTimeoutOrNull(12_000) {
+                    var result: LiveHistoryResult? = null
+                    var legacyRejection = false
+                    exchange(open(), request) { response ->
+                        check(result == null)
+                        result =
+                            when (response.string("kind")) {
+                                "history-changed" -> {
+                                    LiveHistoryResult.Changed
+                                }
+
+                                "error" -> {
+                                    legacyRejection = cursor == null && response["error"] == JsonPrimitive("invalid input")
+                                    LiveHistoryResult.Unavailable
+                                }
+
+                                "history" -> {
+                                    decodeHistoryPage(session, cursor, response)
+                                }
+
+                                else -> {
+                                    LiveHistoryResult.Unavailable
+                                }
+                            }
+                    }
+                    if (legacyRejection) {
+                        // Only an unadvertised legacy endpoint is known to use this generic error
+                        // for an unknown operation. Verify the same session and wire version; a
+                        // malformed or partial advertisement cannot confirm that legacy behavior.
+                        val current = discoverPiAttachment(session.terminal, requireProductionIdentity = true, host = host, open = open)
+                        if (current.session.key == session.key) {
+                            if (current.capabilities == PiCapabilityMetadata.Absent &&
+                                (verified == null || verified.capabilities == PiCapabilityMetadata.Absent)
+                            ) {
+                                return@withTimeoutOrNull PiHistoryRead(
+                                    LiveHistoryResult.Unsupported,
+                                    PiHistoryEvidence(host, current.session.key, PiCompatibility.MissingOrIncompatible),
+                                )
+                            }
+                            if (piCompatibility(PiOperation.History, current) == PiCompatibility.MissingOrIncompatible) {
+                                result = LiveHistoryResult.Unsupported
                             }
                         }
-
-                        "history" -> {
-                            decodeHistoryPage(session, cursor, response)
-                        }
-
-                        else -> {
-                            LiveHistoryResult.Unavailable
-                        }
                     }
+                    val page = result
+                    if (page is LiveHistoryResult.Page) {
+                        PiHistoryRead(page, PiHistoryEvidence(host, session.key, PiCompatibility.Supported))
+                    } else {
+                        PiHistoryRead(page ?: LiveHistoryResult.Unavailable)
+                    }
+                } ?: PiHistoryRead(LiveHistoryResult.Unavailable)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                PiHistoryRead(LiveHistoryResult.Unavailable)
             }
-            result
-        } ?: LiveHistoryResult.Unavailable
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        LiveHistoryResult.Unavailable
+        }
     }
 }
 
@@ -577,7 +640,8 @@ private fun decodeHistoryPage(
 ): LiveHistoryResult.Page {
     val expected = identity(session)
     val actual = response["identity"] as JsonObject
-    check(actual - "leafId" == expected - "leafId" && response.string("terminal") == session.terminal.id.value)
+    check(expected.keys.filterNot { it == "leafId" }.all { actual[it] == expected[it] })
+    check(response.string("terminal") == session.terminal.id.value)
     val epoch = response.string("epoch")
     check(UUID.fromString(epoch).toString() == epoch && (cursor == null || cursor.epoch == epoch))
     val entries = (response["entries"] as JsonArray).map { historyEntry(it as JsonObject) }
