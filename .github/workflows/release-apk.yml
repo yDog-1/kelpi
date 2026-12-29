@@ -21,6 +21,7 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.digest.outputs.sha256 }}
+      bridge-sha256: ${{ steps.digest.outputs.bridge-sha256 }}
       tag-object: ${{ steps.source.outputs.tag-object }}
       tag: ${{ steps.source.outputs.tag }}
       commit: ${{ steps.source.outputs.commit }}
@@ -80,14 +81,20 @@ jobs:
             echo 'Release APK must be unsigned' >&2
             exit 1
           fi
-      - name: Record APK digest
+      - name: Stage and verify unsigned release inputs
         id: digest
-        run: echo "sha256=$(sha256sum app/build/outputs/apk/release/app-release-unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/stage-pi-release.py "$TAG" staging --apk app/build/outputs/apk/release/app-release-unsigned.apk
+          echo "sha256=$(sha256sum staging/app-release-unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "bridge-sha256=$(sha256sum "staging/kelpi-bridge-$TAG.ts" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7.0.2
         id: upload
         with:
-          name: unsigned-apk-${{ github.run_attempt }}
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          name: unsigned-release-${{ github.run_attempt }}
+          path: staging/
           if-no-files-found: error
           retention-days: 7
 
@@ -137,13 +144,18 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
           COMMIT: ${{ needs.build.outputs.commit }}
           DIGEST: ${{ steps.sign.outputs.sha256 }}
+          BRIDGE_DIGEST: ${{ needs.build.outputs.bridge-sha256 }}
           SIGNER: ${{ steps.sign.outputs.signer }}
           TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
           repo=yDog-1/kelpi
-          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$SIGNER" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$SIGNER" =~ ^[0-9a-f]{64}$ && "$BRIDGE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          bridge="kelpi-bridge-$TAG.ts"
           echo "$DIGEST  signed/kelpi.apk" | sha256sum -c -
+          echo "$BRIDGE_DIGEST  incoming/$bridge" | sha256sum -c -
           check_tag() {
             local refs
             refs=$(git ls-remote --tags https://github.com/yDog-1/kelpi.git "refs/tags/$TAG" "refs/tags/$TAG^{}")
@@ -158,24 +170,31 @@ jobs:
             exit 1
           fi
           asset="kelpi-$TAG.apk"
-          printf -v notes "APK SHA-256: \`%s\`\n\nAndroid signer SHA-256: \`%s\`\n\n[Compatibility notes](https://github.com/yDog-1/kelpi/blob/%s/docs/compatibility.md)\n" "$DIGEST" "$SIGNER" "$COMMIT"
+          printf -v notes "APK SHA-256: \`%s\`\n\nAndroid signer SHA-256: \`%s\`\n\nPi extension (\`%s\`) SHA-256: \`%s\`\n\n[Compatibility notes](https://github.com/yDog-1/kelpi/blob/%s/docs/compatibility.md)\n" "$DIGEST" "$SIGNER" "$bridge" "$BRIDGE_DIGEST" "$COMMIT"
           check_tag
           release_id=$(gh api --method POST "repos/$repo/releases" \
             -f tag_name="$TAG" -f name="$TAG" -f body="$notes" \
             -F draft=true -F prerelease=true --jq 'select(.draft and .prerelease) | .id')
           [[ "$release_id" =~ ^[0-9]+$ ]]
           echo "Created draft release $release_id for $TAG"
-          check_tag
-          asset_id=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-            curl --config - --fail-with-body --silent --show-error \
-              --header 'Content-Type: application/vnd.android.package-archive' \
-              --data-binary @signed/kelpi.apk "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$asset" |
-            jq -er --arg asset "$asset" 'select(.name == $asset and .state == "uploaded") | .id')
-          [[ "$asset_id" =~ ^[0-9]+$ ]]
-          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$asset_id" > "$RUNNER_TEMP/draft.apk"
-          echo "$DIGEST  $RUNNER_TEMP/draft.apk" | sha256sum -c -
-          draft_asset_id=$(gh api "repos/$repo/releases/$release_id" --jq 'select(.draft and .prerelease) | .assets[].id')
-          [[ "$draft_asset_id" == "$asset_id" ]]
+          upload_and_verify() {
+            local name=$1 file=$2 content_type=$3 digest=$4 id
+            check_tag
+            id=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --config - --fail-with-body --silent --show-error \
+                --header "Content-Type: $content_type" \
+                --data-binary "@$file" "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$name" |
+              jq -er --arg name "$name" 'select(.name == $name and .state == "uploaded") | .id')
+            [[ "$id" =~ ^[0-9]+$ ]] || return 1
+            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$id" > "$RUNNER_TEMP/draft-$name"
+            echo "$digest  $RUNNER_TEMP/draft-$name" | sha256sum -c - >&2
+            echo "$id"
+          }
+          asset_id=$(upload_and_verify "$asset" signed/kelpi.apk application/vnd.android.package-archive "$DIGEST")
+          bridge_id=$(upload_and_verify "$bridge" "incoming/$bridge" application/octet-stream "$BRIDGE_DIGEST")
+          [[ "$asset_id" != "$bridge_id" ]]
+          draft_ids=$(gh api "repos/$repo/releases/$release_id" --jq 'select(.draft and .prerelease) | .assets[].id' | sort)
+          [[ "$draft_ids" == "$(printf '%s\n%s\n' "$asset_id" "$bridge_id" | sort)" ]]
           check_tag
           published_id=$(gh api --method PATCH "repos/$repo/releases/$release_id" -F draft=false \
             --jq 'select((.draft | not) and .prerelease) | .id')
@@ -185,3 +204,6 @@ jobs:
           curl --fail --silent --show-error --location --retry 4 --retry-all-errors \
             --output "$RUNNER_TEMP/published.apk" "https://github.com/$repo/releases/download/$TAG/$asset"
           echo "$DIGEST  $RUNNER_TEMP/published.apk" | sha256sum -c -
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors \
+            --output "$RUNNER_TEMP/published-$bridge" "https://github.com/$repo/releases/download/$TAG/$bridge"
+          echo "$BRIDGE_DIGEST  $RUNNER_TEMP/published-$bridge" | sha256sum -c -

@@ -1,3 +1,4 @@
 /gradlew text eol=lf
 /gradlew.bat text eol=crlf
 /gradle/patches/*.patch whitespace=-blank-at-eol
+/host/pi/kelpi-bridge.ts text eol=lf

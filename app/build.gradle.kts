@@ -1,4 +1,6 @@
 import com.android.build.api.variant.HostTestBuilder
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import java.security.MessageDigest
 import java.util.Properties
@@ -10,6 +12,39 @@ plugins {
 }
 
 val watchSdk = providers.gradleProperty("kelpiWatchSdkRepo").isPresent
+
+abstract class GeneratePiReleaseMetadata : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val bridge: RegularFileProperty
+
+    @get:Input
+    abstract val apkVersion: Property<String>
+
+    @get:OutputDirectory
+    abstract val assetsDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val tag = "v${apkVersion.get()}"
+        check(Regex("v(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}").matches(tag)) { "Invalid Pi release tag: $tag" }
+        val bytes = bridge.get().asFile.readBytes()
+        val capabilities =
+            checkNotNull(Regex("""(?ms)^const capabilities = (\{.*?^\});$""").find(bytes.decodeToString())) {
+                "Missing Pi bridge capabilities"
+            }.groupValues[1]
+        val metadata =
+            mapOf(
+                "url" to "https://github.com/yDog-1/kelpi/releases/download/$tag/kelpi-bridge-$tag.ts",
+                "sha256" to MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) },
+                "capabilities" to JsonSlurper().parseText(capabilities),
+            )
+        assetsDirectory.file("pi-release.json").get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(JsonOutput.toJson(metadata) + "\n")
+        }
+    }
+}
 
 android {
     namespace = "jp.ydog.kelpi"
@@ -133,6 +168,16 @@ val enabledTypes =
     }
 
 androidComponents {
+    // Debug and fixture APKs do not advertise unpublished release assets.
+    onVariants(selector().withBuildType("release")) { variant ->
+        val metadata =
+            tasks.register<GeneratePiReleaseMetadata>("generatePiReleaseMetadata") {
+                bridge.set(rootProject.layout.projectDirectory.file("host/pi/kelpi-bridge.ts"))
+                apkVersion.set(variant.outputs.single().versionName)
+                assetsDirectory.set(layout.buildDirectory.dir("generated/piRelease/assets"))
+            }
+        checkNotNull(variant.sources.assets).addGeneratedSourceDirectory(metadata, GeneratePiReleaseMetadata::assetsDirectory)
+    }
     beforeVariants { variant ->
         variant.enable = variant.buildType in enabledTypes
         if (variant.enable && variant.buildType in listOf("terminal", "jvm")) {
