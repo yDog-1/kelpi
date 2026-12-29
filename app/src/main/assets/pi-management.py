@@ -1,5 +1,6 @@
 """One-shot Linux helper. The fixed SSH command receives one JSON line on stdin."""
 
+import base64
 import errno
 import fcntl
 import hashlib
@@ -10,20 +11,148 @@ import secrets
 import select
 import stat
 import sys
+from typing import NamedTuple, Optional
 import urllib.parse
 import urllib.request
 
 BRIDGE = 'kelpi-bridge.ts'
 MARKER = 'user.kelpi.pi-release'
+LOADER_MARKER = 'user.kelpi.pi-loader-v1'
 LIMIT = 1024 * 1024
+LOADER_LIMIT = 2 * LIMIT
 UID = os.geteuid()
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 TAG = r'v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})'
 RELEASE = rf'https://github\.com/yDog-1/kelpi/releases/download/({TAG})/kelpi-bridge-\1\.ts'
 
+# This frozen reader is shared by the installer and the generated loader. A slot
+# is an atomic, immutable publication: its version, marker and bytes agree before
+# it is visible. Slots do not have a Pi-discoverable suffix.
+SLOT_READER = r'''
+import hashlib, os, re, stat, sys
+
+SLOT_PREFIX = '.kelpi-release-'
+SLOT_NAME = re.compile(r'\.kelpi-release-(v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2})\.slot')
+SLOT_LIMIT = 1024 * 1024
+
+
+def slot_order(tag):
+    return tuple(map(int, tag[1:].split('.')))
+
+
+def slot_revision(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+
+
+def slot_regular(info, limit=SLOT_LIMIT, links=1):
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == links
+            and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= limit)
+
+
+def slot_candidates(fd):
+    # Bound work even on a directory populated by another program.
+    scan = os.open('.', os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+    try:
+        with os.scandir(scan) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > 4096:
+                    raise ValueError('too many extension entries')
+                if entry.name.startswith(SLOT_PREFIX):
+                    yield entry.name
+    finally:
+        os.close(scan)
+
+
+def read_slot(fd, name, installation):
+    if not (match := SLOT_NAME.fullmatch(name)):
+        raise ValueError('unknown managed slot name')
+    tag = match[1]
+    listed = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if not slot_regular(listed):
+        raise ValueError('unsafe managed slot')
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd), 'rb') as file:
+        if slot_revision(os.fstat(file.fileno())) != slot_revision(listed):
+            raise ValueError('slot changed')
+        payload = file.read(SLOT_LIMIT + 1)
+        marker = installation + ':' + tag + ':' + hashlib.sha256(payload).hexdigest()
+        if (os.getxattr(file.fileno(), 'user.kelpi.pi-slot-v1') != marker.encode('ascii')
+                or slot_revision(os.stat(name, dir_fd=fd, follow_symlinks=False)) != slot_revision(listed)):
+            raise ValueError('unknown or changed slot')
+        return slot_order(tag), slot_revision(listed), payload
+'''
+exec(SLOT_READER)
+
+SLOT_LOAD = SLOT_READER + r'''
+fd = os.open(sys.argv[1], os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+try:
+    active = slot_order(sys.argv[2])
+    payload = b''
+    for name in slot_candidates(fd):
+        try:
+            version, _, data = read_slot(fd, name, sys.argv[3])
+        except (OSError, ValueError):
+            # Unmanaged entries are inert; do not interrupt a known-good bridge.
+            continue
+        if version > active:
+            active, payload = version, data
+    sys.stdout.buffer.write(payload)
+finally:
+    os.close(fd)
+'''
+
+LOADER_BODY = r'''
+import { execFileSync } from 'node:child_process';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as nodeModule from 'node:module';
+
+export default async function (pi) {
+    const directory = dirname(fileURLToPath(import.meta.url));
+    const update = execFileSync('python3', ['-I', '-c', slotReader, directory, seedTag, installation], {
+        timeout: 3000, maxBuffer: 1024 * 1024,
+    });
+    const bytes = update.length ? update : Buffer.from(seed, 'base64');
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // Load the verified bytes themselves, not a path that can change after the read.
+    const js = globalThis.Bun
+        ? new globalThis.Bun.Transpiler({ loader: 'ts' }).transformSync(source)
+        : nodeModule.stripTypeScriptTypes(source);
+    const entry = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+    await entry.default(pi);
+}
+'''
+
+
+def loader(tag, seed, installation):
+    return (f'// Kelpi managed loader v1\nconst installation = {json.dumps(installation)};\n'
+            f'const seedTag = {json.dumps(tag)};\n'
+            f'const seed = {json.dumps(base64.b64encode(seed).decode("ascii"))};\n'
+            f'const slotReader = {json.dumps(SLOT_LOAD)};\n' + LOADER_BODY).encode('ascii')
+
+
+def decode_loader(data):
+    prefix = re.match(rb'// Kelpi managed loader v1\nconst installation = "([a-f0-9]{32})";\n'
+                      rb'const seedTag = "([^"\n]+)";\nconst seed = "([A-Za-z0-9+/=]+)";\n', data)
+    if not prefix:
+        raise Refused('external')
+    installation = prefix[1].decode('ascii')
+    tag = prefix[2].decode('ascii')
+    seed = base64.b64decode(prefix[3], validate=True)
+    if not re.fullmatch(TAG, tag) or len(seed) > LIMIT or data != loader(tag, seed, installation):
+        raise Refused('external')
+    return tag, seed, installation
+
 
 class Refused(Exception):
     pass
+
+
+class Installed(NamedTuple):
+    entry_revision: tuple
+    version: tuple
+    schemas: dict
+    installation: Optional[str]
+    slot_revision: Optional[tuple]
 
 
 def release_version(tag):
@@ -57,15 +186,6 @@ def directory(path):
         raise
 
 
-def revision(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
-
-
-def regular(info):
-    return (stat.S_ISREG(info.st_mode) and info.st_uid == UID and info.st_nlink == 1
-            and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= LIMIT)
-
-
 def capabilities(payload):
     declaration = re.search(rb'^const capabilities = (\{.*?^\});$', payload, re.M | re.S)
     try:
@@ -82,30 +202,58 @@ def installed(fd):
         listed = os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
-    if not regular(listed):
+    if not slot_regular(listed, LOADER_LIMIT):
         raise Refused('external')
     with os.fdopen(os.open(BRIDGE, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd), 'rb') as source:
-        if revision(os.fstat(source.fileno())) != revision(listed):
+        rev = slot_revision(listed)
+        if slot_revision(os.fstat(source.fileno())) != rev:
             raise Refused('conflict')
-        try:
-            tag, digest = os.getxattr(source.fileno(), MARKER).decode('ascii').split(':')
-            if not re.fullmatch(TAG, tag) or not sha_ok(digest):
-                raise ValueError()
-        except OSError as exc:
-            if exc.errno == errno.ENODATA:
-                raise Refused('external') from None
-            raise
-        except ValueError:
-            raise Refused('external') from None
-        payload = source.read(LIMIT + 1)
-        if revision(os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)) != revision(listed):
+        payload = source.read(LOADER_LIMIT + 1)
+        if slot_revision(os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)) != rev:
             raise Refused('conflict')
+        marked_loader = marker(source.fileno(), LOADER_MARKER)
+        if marked_loader is None:
+            marked_release = marker(source.fileno(), MARKER)
+            if marked_release is None or len(payload) > LIMIT:
+                raise Refused('external')
+            tag, digest = marked_release
+        else:
+            tag, digest = marked_loader
         if hashlib.sha256(payload).hexdigest() != digest:
             raise Refused('external')
+    installation = None
+    if marked_loader:
+        seed_tag, payload, installation = decode_loader(payload)
+        if seed_tag != tag:
+            raise Refused('external')
+    current = release_version(tag)
+    latest = None
+    if installation is not None:
+        try:
+            for name in slot_candidates(fd):
+                version, slot_rev, data = read_slot(fd, name, installation)
+                if version > current:
+                    latest, current, payload = slot_rev, version, data
+        except (OSError, ValueError):
+            raise Refused('conflict') from None
     schemas = capabilities(payload)
     if schemas is None:
         raise Refused('unknown')
-    return (revision(listed), release_version(tag), schemas)
+    return Installed(rev, current, schemas, installation, latest)
+
+
+def marker(fd, attr):
+    try:
+        tag, digest = os.getxattr(fd, attr).decode('ascii').split(':')
+        if not re.fullmatch(TAG, tag) or not sha_ok(digest):
+            raise ValueError()
+        return tag, digest
+    except OSError as exc:
+        if exc.errno == errno.ENODATA:
+            return None
+        raise
+    except ValueError:
+        raise Refused('external') from None
 
 
 def fixed_https_url(url):
@@ -148,6 +296,17 @@ def supports(schemas, required):
     return all(schemas.get(key) == value for key, value in required.items())
 
 
+def publish(fd, staged_fd, destination):
+    # The staged inode has no pathname to swap or clean up. linkat follows
+    # our own procfs descriptor and publishes only if the destination is absent.
+    try:
+        os.link(f'/proc/self/fd/{staged_fd}', destination, dst_dir_fd=fd, follow_symlinks=True)
+    except FileExistsError:
+        raise Refused('conflict') from None
+    except OSError:
+        raise Refused('failed') from None
+
+
 def reconcile(request):
     path, url, digest, offered, required, write = (request[k] for k in (
         'directory', 'url', 'sha256', 'capabilities', 'required', 'write',
@@ -163,53 +322,73 @@ def reconcile(request):
         except BlockingIOError:
             raise Refused('conflict') from None
         old = installed(fd)
-        if old and supports(old[2], required):
+        if old and supports(old.schemas, required):
             return 'compatible'
         if not write:
             return 'insufficient' if old else 'missing'
         # Keep every existing operation and schema, not just the triggering operation.
-        if not supports(offered, required) or (old and not supports(offered, old[2])):
+        if not supports(offered, required) or (old and not supports(offered, old.schemas)):
             return 'insufficient'
         if old:
-            if old[1] >= release_version(tag):
+            if old.version >= release_version(tag):
                 return 'conflict'
-            # flock only excludes other Kelpi attempts. Linux rename cannot compare
-            # the destination inode/revision at commit; a manual writer need not lock.
-            # Do not even fetch where safe replacement cannot be guaranteed.
-            return 'update-unavailable'
+            if not old.installation:
+                # A flat legacy file cannot be migrated without replacing it.
+                return 'update-unavailable'
+        elif next(slot_candidates(fd), None) is not None:
+            # Without our stable loader, never adopt old or unrelated slots.
+            return 'conflict'
         connected()
-        temp = '.kelpi-bridge-' + secrets.token_hex(16) + '.tmp'
-        with os.fdopen(os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd), 'w+b') as target:
+        try:
+            staging = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=fd)
+        except OSError:
+            raise Refused('failed') from None
+        with os.fdopen(staging, 'w+b') as target:
             try:
-                try:
-                    download(url, target)
+                download(url, target)
+                target.seek(0)
+                payload = target.read(LIMIT + 1)
+                if hashlib.sha256(payload).hexdigest() != digest or capabilities(payload) != offered:
+                    raise Refused('failed')
+                if old is None:
+                    # The initial release is part of the single atomic publication.
+                    # No live loader can see an incomplete seed or orphaned slot.
+                    entry = loader(tag, payload, secrets.token_hex(16))
                     target.seek(0)
-                    payload = target.read(LIMIT + 1)
-                    if hashlib.sha256(payload).hexdigest() != digest or capabilities(payload) != offered:
-                        raise Refused('failed')
-                    os.setxattr(target.fileno(), MARKER, f'{tag}:{digest}'.encode('ascii'), os.XATTR_CREATE)
-                    os.fsync(target.fileno())
-                except OSError:
-                    raise Refused('failed') from None
-                staged = os.fstat(target.fileno())
-                current = directory(path)
-                try:
-                    if not os.path.samestat(os.fstat(fd), os.fstat(current)) or installed(fd) != old:
-                        raise Refused('conflict')
-                finally:
-                    os.close(current)
-                if not regular(staged) or revision(os.stat(temp, dir_fd=fd, follow_symlinks=False)) != revision(staged):
+                    target.write(entry)
+                    target.truncate()
+                    target.flush()
+                    loader_digest = hashlib.sha256(entry).hexdigest()
+                    os.setxattr(staging, LOADER_MARKER, f'{tag}:{loader_digest}'.encode('ascii'), os.XATTR_CREATE)
+                else:
+                    stamp = f'{old.installation}:{tag}:{digest}'.encode('ascii')
+                    os.setxattr(staging, 'user.kelpi.pi-slot-v1', stamp, os.XATTR_CREATE)
+                os.fsync(staging)
+            except OSError:
+                raise Refused('failed') from None
+            current = directory(path)
+            try:
+                if not os.path.samestat(os.fstat(fd), os.fstat(current)) or installed(fd) != old:
                     raise Refused('conflict')
-                connected()
-                # Atomic no-clobber publish. Even an installer that does not use
-                # our lock and creates the file on this exact boundary wins.
-                try:
-                    os.link(temp, BRIDGE, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
-                except FileExistsError:
-                    raise Refused('conflict') from None
-                return 'installed'
             finally:
-                os.unlink(temp, dir_fd=fd)
+                os.close(current)
+            if not slot_regular(os.fstat(staging), LOADER_LIMIT, links=0):
+                raise Refused('conflict')
+            if old is None and next(slot_candidates(fd), None) is not None:
+                raise Refused('conflict')
+            connected()
+            # Publication is never a replacement. New Pi sessions choose the
+            # highest verified version; the loader and earlier slots stay put.
+            destination = BRIDGE if old is None else f'{SLOT_PREFIX}{tag}.slot'
+            publish(fd, staging, destination)
+            if old is not None:
+                try:
+                    entry = os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)
+                    if slot_revision(entry) != old.entry_revision:
+                        return 'unconfirmed'
+                except OSError:
+                    return 'unconfirmed'
+            return 'installed'
     finally:
         os.close(fd)
 

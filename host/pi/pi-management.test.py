@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import re
+import select
 from pathlib import Path
 import shlex
 import shutil
@@ -14,10 +16,16 @@ HELPER = Path(__file__).resolve().parents[2] / 'app/src/main/assets/pi-managemen
 BASE = {'identity': 'kelpi-streamlocal-v1', 'prompt-v4': 'prompt-v4', 'status': 'settlement-v4'}
 FULL = {**BASE, 'history-v1': 'branch-page-v1'}
 MARKER = b'user.kelpi.pi-release'
+LOADER_MARKER = b'user.kelpi.pi-loader-v1'
 
 
 def payload(schemas):
-    return ('const capabilities = ' + json.dumps(schemas, indent=2) + ';\n').encode()
+    return ('const capabilities = ' + json.dumps(schemas, indent=2) + ';\n'
+            'import { appendFileSync } from "node:fs";\n'
+            'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\n'
+            'export default function (_pi: ExtensionAPI) {\n'
+            '    appendFileSync(process.env.KELPI_TEST_MARKER!, JSON.stringify(capabilities) + "\\n");\n'
+            '}\n').encode()
 
 
 class ManagementTest(unittest.TestCase):
@@ -42,10 +50,12 @@ class ManagementTest(unittest.TestCase):
 
     def endpoint(self, name):
         key = self.key('key-' + name)
-        home = self.root / name
+        agent = self.root / name
+        agent.mkdir(mode=0o700)
+        home = agent / 'extensions'
         home.mkdir(mode=0o700)
         os.mkfifo(home / 'continue', 0o600)
-        config = home / 'sshd.conf'
+        config = agent / 'sshd.conf'
         config.write_text(f'HostKey {key}\nAuthorizedKeysFile {self.client_key}.pub\n'
                           'PasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\n'
                           'AllowAgentForwarding no\nAllowTcpForwarding no\n')
@@ -63,9 +73,14 @@ class ManagementTest(unittest.TestCase):
             os.setxattr(bridge, MARKER, f'{tag}:{digest}'.encode())
         return bridge.stat().st_ino
 
+    def slot(self, host=0, tag='v2.0.0'):
+        return self.bridge(host).parent / f'.kelpi-release-{tag}.slot'
+
     def start(self, host=0, tag='v2.0.0', write=True, source=FULL, block=False,
-              wrong_pin=False, directory=None, offered=FULL, at_commit=False):
+              wrong_pin=False, directory=None, offered=FULL, at_commit=False, required=FULL, raw=None):
         name, home, config, _ = self.hosts[host]
+        content = raw if raw is not None else payload(source)
+        expected = raw if raw is not None else payload(offered)
         path = directory or home
         # Only the fixture replaces the downloader. The host runs the production transaction,
         # including capability, filesystem, hash, locking and disconnect checks.
@@ -89,17 +104,17 @@ def fixture_download(url, target):
         log.write(url + '\\n')
     if {block!r}:
         gate_at('fetching')
-    target.write({payload(source)!r})
+    target.write({content!r})
 
-real_link = os.link
+real_publish = publish
 
-def fixture_link(*args, **kwargs):
+def fixture_publish(*args):
     if {at_commit!r}:
         gate_at('committing')
-    return real_link(*args, **kwargs)
+    return real_publish(*args)
 
 download = fixture_download
-os.link = fixture_link
+publish = fixture_publish
 main()
 '''
         _, _, _, wrong = self.hosts[1 - host]
@@ -117,8 +132,8 @@ main()
         process = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.cleanup_process, process)
         request = dict(directory=str(path), url=f'https://github.com/yDog-1/kelpi/releases/download/{tag}/kelpi-bridge-{tag}.ts',
-                       sha256=hashlib.sha256(payload(FULL)).hexdigest(), capabilities=offered,
-                       required=FULL, write=write)
+                       sha256=hashlib.sha256(expected).hexdigest(), capabilities=offered,
+                       required=required, write=write)
         if not wrong_pin:
             process.stdin.write(json.dumps(request).encode() + b'\n')
             process.stdin.flush()
@@ -132,7 +147,6 @@ main()
 
     def line(self, process, expected):
         # Nondestructive read: keep stdin open as the SSH transaction lease.
-        import select
         self.assertTrue(select.select([process.stdout], [], [], 15)[0], 'SSH result timed out')
         actual = process.stdout.readline().decode().strip()
         if not actual:
@@ -179,7 +193,140 @@ main()
         self.line(self.start(), 'compatible')
         self.assertEqual(self.downloads(), 1)
         self.assertEqual(self.bridge(0).stat().st_ino, first)
-        self.assertEqual(self.bridge(0).read_bytes(), payload(FULL))
+        self.assertIn(LOADER_MARKER.decode(), os.listxattr(self.bridge(0)))
+        self.assertFalse(self.slot().exists())
+
+    def install_seed(self, host=0):
+        self.line(self.start(host=host, tag='v1.0.0', offered=BASE, required=BASE, source=BASE), 'installed')
+        return self.bridge(host).read_bytes()
+
+    def test_managed_update_is_append_only_and_idempotent(self):
+        seed = self.install_seed()
+        first = self.bridge(0).stat().st_ino
+        self.line(self.start(tag='v1.0.0', required=BASE), 'compatible')
+        self.line(self.start(required=BASE), 'compatible')
+        self.assertEqual(self.downloads(), 1)
+        proc = self.start(block=True)
+        self.line(proc, 'fetching')
+        self.line(self.start(), 'conflict')
+        self.resume_fetch()
+        self.line(proc, 'installed')
+        self.line(self.start(tag='v3.0.0'), 'compatible')
+        extra = {**FULL, 'new-operation': 'example-v1'}
+        self.line(self.start(tag='v1.0.0', required=extra, offered=extra, source=extra), 'conflict')
+        self.assertEqual(self.downloads(), 2)
+        self.assertEqual(self.bridge(0).stat().st_ino, first)
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+        self.assertEqual(self.slot().read_bytes(), payload(FULL))
+
+    def test_interruption_and_wrong_hash_preserve_managed_seed(self):
+        seed = self.install_seed()
+        proc = self.start(block=True)
+        self.line(proc, 'fetching')
+        proc.stdin.close()
+        self.line(proc, 'failed')
+        self.line(self.start(source=BASE), 'failed')
+        self.assertFalse(self.slot().exists())
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+        self.assertEqual(list(self.bridge(0).parent.glob('*.tmp')), [])
+
+    def test_manual_slot_at_update_commit_wins_and_is_never_adopted(self):
+        seed = self.install_seed()
+        proc = self.start(at_commit=True)
+        self.line(proc, 'committing')
+        self.slot().write_bytes(b'manual')
+        self.slot().chmod(0o600)
+        self.resume_fetch()
+        self.line(proc, 'conflict')
+        self.line(self.start(), 'conflict')
+        self.assertEqual(self.slot().read_bytes(), b'manual')
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+        self.assertEqual(self.downloads(), 2)
+
+    def test_removed_loader_at_update_commit_does_not_overwrite_manual_entry(self):
+        seed = self.install_seed()
+        proc = self.start(at_commit=True)
+        self.line(proc, 'committing')
+        archived = self.bridge(0).with_suffix('.backup')
+        self.bridge(0).rename(archived)
+        self.seed(managed=False)
+        self.resume_fetch()
+        self.line(proc, 'unconfirmed')
+        self.assertEqual(archived.read_bytes(), seed)
+        self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
+        self.line(self.start(), 'external')
+
+    def test_release_asset_loader_registers_real_bridge_factory(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js 22.18 or later required')
+        supports_strip = subprocess.run([node, '-e', 'process.exit(typeof require("node:module").stripTypeScriptTypes === "function" ? 0 : 1)'],
+                                        check=False).returncode == 0
+        if not supports_strip:
+            self.skipTest('Node.js type stripping not available')
+        self.install_seed()
+        raw = Path(__file__).with_name('kelpi-bridge.ts').read_bytes()
+        offered = json.loads(re.search(rb'^const capabilities = (\{.*?^\});$', raw, re.M | re.S)[1])
+        self.line(self.start(raw=raw, offered=offered), 'installed')
+        self.assertEqual(self.slot().read_bytes(), raw)
+        # Run the actual published asset factory without starting a bridge socket or contacting a model.
+        js = '''
+import { pathToFileURL } from 'node:url';
+const events = [];
+const { default: load } = await import(pathToFileURL(process.argv[1]).href);
+await load({on: name => events.push(name)});
+console.log(JSON.stringify(events));
+'''
+        result = subprocess.run([node, '--input-type=module', '-e', js, str(self.bridge(0))],
+                                env={'PATH': os.environ['PATH'], 'HOME': str(self.root)},
+                                capture_output=True, text=True, check=True, timeout=15)
+        self.assertEqual(json.loads(result.stdout).count('session_start'), 1)
+
+    def start_pi(self, executable, marker, host=0):
+        _, extensions, _, _ = self.hosts[host]
+        agent = extensions.parent
+        (agent / 'models.json').write_text(json.dumps({'providers': {'loopback': {
+            'baseUrl': 'http://127.0.0.1:9/v1', 'api': 'openai-completions', 'apiKey': 'fixture',
+            'models': [{'id': 'test'}],
+        }}}))
+        env = dict(PATH=os.environ['PATH'], HOME=str(self.root), PI_CODING_AGENT_DIR=str(agent),
+                   KELPI_TEST_MARKER=str(marker), PI_SKIP_VERSION_CHECK='1', PI_TELEMETRY='0')
+        proc = subprocess.Popen([executable, '--offline', '--mode', 'rpc', '--no-session',
+                                 '--provider', 'loopback', '--model', 'test'], cwd=self.root, env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_process, proc)
+        proc.stdin.write(b'{"type":"get_state"}\n')
+        proc.stdin.flush()
+        self.assertTrue(select.select([proc.stdout], [], [], 10)[0], 'Pi RPC did not respond')
+        response = json.loads(proc.stdout.readline())
+        self.assertTrue(response['success'])
+        return proc
+
+    def test_pinned_pi_autodiscovers_only_loader_and_keeps_running_release(self):
+        executable = os.environ.get('KELPI_TEST_PI')
+        if not executable:
+            self.skipTest('set KELPI_TEST_PI to the direct, unwrapped Pi 1.10.0 executable')
+        seed = self.install_seed()
+        other_seed = self.install_seed(host=1)
+        first_marker = self.root / 'first-pi'
+        first = self.start_pi(executable, first_marker)
+        self.assertEqual([json.loads(line) for line in first_marker.read_text().splitlines()], [BASE])
+        self.line(self.start(), 'installed')
+        second_marker = self.root / 'new-pi'
+        self.start_pi(executable, second_marker)
+        self.assertEqual([json.loads(line) for line in second_marker.read_text().splitlines()], [FULL])
+        self.assertEqual([json.loads(line) for line in first_marker.read_text().splitlines()], [BASE])
+        self.assertIsNone(first.poll())
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+        # Even identical bytes and a copied xattr cannot activate on another installation.
+        shutil.copy2(self.slot(), self.slot(host=1))
+        os.setxattr(self.slot(host=1), 'user.kelpi.pi-slot-v1', os.getxattr(self.slot(), 'user.kelpi.pi-slot-v1'))
+        self.line(self.start(host=1), 'conflict')
+        foreign_marker = self.root / 'foreign-pi'
+        self.start_pi(executable, foreign_marker, host=1)
+        self.assertEqual([json.loads(line) for line in foreign_marker.read_text().splitlines()], [BASE])
+        self.assertEqual(self.bridge(1).read_bytes(), other_seed)
+        self.assertEqual(self.downloads(host=1), 1)
 
     def test_existing_managed_file_cannot_be_conditionally_replaced(self):
         first = self.seed()
@@ -221,7 +368,7 @@ main()
         _, error = self.start(host=1, wrong_pin=True).communicate(timeout=15)
         self.assertIn(b'Host key verification failed', error)
         self.assertEqual(self.downloads(host=1), 0)
-        self.assertEqual(self.bridge(0).read_bytes(), payload(FULL))
+        self.assertIn(LOADER_MARKER.decode(), os.listxattr(self.bridge(0)))
         self.assertTrue(self.bridge(1).is_symlink())
 
 
