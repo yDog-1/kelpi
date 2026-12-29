@@ -4,8 +4,14 @@ import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.history.LiveHistoryWindow
+import jp.ydog.kelpi.pi.PiAttachment
+import jp.ydog.kelpi.pi.PiCompatibility
+import jp.ydog.kelpi.pi.PiOperation
+import jp.ydog.kelpi.pi.piCompatibility
 import jp.ydog.kelpi.pi.readPiHistory
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,7 +29,7 @@ class LivePiHistoryTest {
         sessionId: String = "p1",
     ): String {
         val entries = ids.joinToString(",") { """{"id":"$it","type":"message","message":{"role":"user","content":"日本語 $it"}}""" }
-        val identity = """{"pid":42,"startTicks":"100","sessionId":"$sessionId","leafId":"$leaf"}"""
+        val identity = """{"pid":42,"startTicks":"100","sessionId":"$sessionId","leafId":"$leaf","future":true}"""
         return """{"kind":"history","epoch":"$epoch","identity":$identity,"terminal":"t1","entries":[$entries],""" +
             """"older":$older,"newer":false}""" + "\n"
     }
@@ -60,17 +66,59 @@ class LivePiHistoryTest {
             assertTrue(newer.sent.toString(Charsets.UTF_8).contains("\"anchor\":\"c\""))
         }
 
+    private val legacyAttachment = PiAttachment(session, permit = null, production = true)
+    private val rejected = """{"kind":"error","error":"invalid input"}""" + "\n"
+    private val identity =
+        """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,"terminal":"t1","identity":""" +
+            """{"pid":42,"startTicks":"100","sessionId":"p1","leafId":"c"}}""" + "\n"
+
     @Test
-    fun `legacy bridge and mismatched or interrupted replies do not render history`() =
+    fun `v0_3_0 and v0_4_1 keep chat while history differs on the safe read`() =
         runBlocking {
-            val old = Reply("""{"kind":"error","error":"invalid input"}""" + "\n")
-            val replaced = Reply(records("b", sessionId = "other"))
-            val cut = Reply(records("b").dropLast(2))
-            assertEquals(LiveHistoryResult.Unsupported, readPiHistory(session, null, HistoryDirection.Newer) { old })
-            assertEquals(LiveHistoryResult.Unavailable, readPiHistory(session, null, HistoryDirection.Newer) { replaced })
-            assertEquals(LiveHistoryResult.Unavailable, readPiHistory(session, null, HistoryDirection.Newer) { cut })
-            assertTrue(old.closed && replaced.closed && cut.closed)
+            val legacy = listOf(Reply(rejected), Reply(identity)).iterator()
+            val unsupported = readPiHistory(session, null, HistoryDirection.Newer) { legacy.next() }
+            val page = readPiHistory(session, null, HistoryDirection.Newer) { Reply(records("b")) }
+            assertEquals(LiveHistoryResult.Unsupported, unsupported)
+            assertTrue(page is LiveHistoryResult.Page)
+            assertEquals(PiCompatibility.MissingOrIncompatible, piCompatibility(PiOperation.History, legacyAttachment, unsupported))
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.History, legacyAttachment, page))
+            for (evidence in listOf(unsupported, page)) {
+                assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Prompt, legacyAttachment, evidence))
+                assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Status, legacyAttachment, evidence))
+            }
         }
+
+    @Test
+    fun `unverified rejection and transient failures do not prove missing history`() =
+        runBlocking {
+            for (confirmation in listOf("", identity.replace("\"version\":4", "\"version\":5"), identity.replace("p1", "p2"))) {
+                val responses = listOf(Reply(rejected), Reply(confirmation)).iterator()
+                assertUnknownHistory { responses.next() }
+            }
+            assertUnknownHistory { Reply(records("b", sessionId = "other")) }
+            assertUnknownHistory { Reply(records("b").dropLast(2)) }
+            assertUnknownHistory { error("connection closed") }
+        }
+
+    @Test
+    fun `an advertised history mismatch skips only reads for the matching session`() =
+        runBlocking {
+            val incompatible = legacyAttachment.copy(capabilities = buildJsonObject { put("history-v1", "branch-page-v2") })
+            val reads = mutableListOf<Reply>()
+            val open = { Reply(records("b")).also(reads::add) }
+            assertEquals(LiveHistoryResult.Unsupported, readPiHistory(session, null, HistoryDirection.Newer, incompatible) { open() })
+            assertTrue(reads.isEmpty())
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Prompt, incompatible))
+            val stale = incompatible.copy(session = session.copy(process = PiProcess(42, "101")))
+            assertTrue(readPiHistory(session, null, HistoryDirection.Newer, stale) { open() } is LiveHistoryResult.Page)
+            assertTrue(reads.single().closed)
+        }
+
+    private suspend fun assertUnknownHistory(open: suspend () -> ByteStreamTransport) {
+        val result = readPiHistory(session, null, HistoryDirection.Newer, open = open)
+        assertEquals(LiveHistoryResult.Unavailable, result)
+        assertEquals(PiCompatibility.Unknown, piCompatibility(PiOperation.History, legacyAttachment, result))
+    }
 
     private class Reply(
         record: String,

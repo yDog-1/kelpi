@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -77,6 +79,43 @@ class PiSessionClientTest {
         assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$fields}""") }
         assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$production,$fields}""") }
         assertThrows(IllegalStateException::class.java) { discover("""{"kind":"identity",$production,"terminal":"t2",$fields}""") }
+    }
+
+    @Test
+    fun productionIdentityWithCapabilitiesKeepsTheExistingIdentityExchange() =
+        runBlocking {
+            val response =
+                """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,"terminal":"term",""" +
+                    """"identity":{"pid":42,"startTicks":"100","sessionId":"pi","leafId":"leaf","extra":0},""" +
+                    """"capabilities":{"history-v1":"branch-page-v1","future-action":{"schema":"new"}},"extra":true}"""
+            val sent = mutableListOf<String>()
+            val attachment =
+                discoverPiAttachment(session.terminal, requireProductionIdentity = true) {
+                    ScriptedTransport(sent, "$response\n")
+                }
+            assertEquals(listOf("""{"op":"identity","version":4}""" + "\n"), sent)
+            assertEquals(session, attachment.session)
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.Prompt, attachment))
+            assertEquals(PiCompatibility.Supported, piCompatibility(PiOperation.History, attachment))
+        }
+
+    @Test
+    fun capabilityDecisionsUseOperationSchemasNotVersionNumbers() {
+        val verified = PiAttachment(session, permit = null, production = true)
+
+        fun history(fields: String) =
+            piCompatibility(
+                PiOperation.History,
+                verified.copy(capabilities = Json.parseToJsonElement(fields).jsonObject.piCapabilities()),
+            )
+        assertEquals(PiCompatibility.Supported, history("""{"version":4,"capabilities":{"history-v1":"branch-page-v1"}}"""))
+        assertEquals(PiCompatibility.Supported, history("""{"version":9,"capabilities":{"history-v1":"branch-page-v1"}}"""))
+        assertEquals(PiCompatibility.MissingOrIncompatible, history("""{"version":4,"capabilities":{"history-v1":"branch-page-v2"}}"""))
+        assertEquals(PiCompatibility.MissingOrIncompatible, history("""{"capabilities":{"history-v1":false}}"""))
+        assertEquals(PiCompatibility.Unknown, history("""{"capabilities":{"future-op":"v1"}}"""))
+        assertEquals(PiCompatibility.Unknown, history("""{"capabilities":{"history-v1":{"future-field":1}}}"""))
+        assertEquals(PiCompatibility.Unknown, piCompatibility(PiOperation.Prompt, null))
+        assertEquals(PiCompatibility.Unknown, piCompatibility(PiOperation.Prompt, verified.copy(production = false)))
     }
 
     @Test

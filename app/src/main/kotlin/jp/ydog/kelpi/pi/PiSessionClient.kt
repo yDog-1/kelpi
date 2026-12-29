@@ -456,6 +456,7 @@ internal data class PiAttachment(
     val permit: String?,
     val production: Boolean = false,
     val activity: PiActivity? = null,
+    val capabilities: JsonObject? = null,
 )
 
 internal suspend fun discoverPiAttachment(
@@ -488,6 +489,7 @@ internal suspend fun discoverPiAttachment(
                 permit,
                 production,
                 if (production) record.piActivity() else null,
+                record.piCapabilities(),
             )
     }
     return checkNotNull(discovered)
@@ -513,11 +515,16 @@ internal suspend fun readPiHistory(
     session: LiveSession,
     cursor: HistoryCursor?,
     direction: HistoryDirection,
+    attachment: PiAttachment? = null,
     open: suspend () -> ByteStreamTransport,
 ): LiveHistoryResult {
+    val verified = attachment?.takeIf { it.session.key == session.key }
+    if (piCompatibility(PiOperation.History, verified) == PiCompatibility.MissingOrIncompatible) {
+        return LiveHistoryResult.Unsupported
+    }
     val request =
         buildJsonObject {
-            put("op", "history-v1")
+            put("op", PiOperation.History.wireName)
             put("version", PROTOCOL_VERSION)
             put("expected", identity(session))
             put("terminal", session.terminal.id.value)
@@ -536,6 +543,7 @@ internal suspend fun readPiHistory(
     return try {
         withTimeoutOrNull(12_000) {
             var result: LiveHistoryResult? = null
+            var legacyRejection = false
             exchange(open(), request) { response ->
                 check(result == null)
                 result =
@@ -545,11 +553,8 @@ internal suspend fun readPiHistory(
                         }
 
                         "error" -> {
-                            if (cursor == null && response["error"] == JsonPrimitive("invalid input")) {
-                                LiveHistoryResult.Unsupported
-                            } else {
-                                LiveHistoryResult.Unavailable
-                            }
+                            legacyRejection = cursor == null && response["error"] == JsonPrimitive("invalid input")
+                            LiveHistoryResult.Unavailable
                         }
 
                         "history" -> {
@@ -560,6 +565,15 @@ internal suspend fun readPiHistory(
                             LiveHistoryResult.Unavailable
                         }
                     }
+            }
+            if (legacyRejection) {
+                // Old bridges reject a well-formed unknown operation with this generic error.
+                // Confirm that the same session accepts identity at the request's wire version;
+                // a wrong-version rejection or an endpoint that stopped is not negative evidence.
+                val current = discoverPiAttachment(session.terminal, requireProductionIdentity = true, open = open)
+                if (current.session.key == session.key && current.capabilities?.containsKey(PiOperation.History.wireName) != true) {
+                    result = LiveHistoryResult.Unsupported
+                }
             }
             result
         } ?: LiveHistoryResult.Unavailable
@@ -577,7 +591,8 @@ private fun decodeHistoryPage(
 ): LiveHistoryResult.Page {
     val expected = identity(session)
     val actual = response["identity"] as JsonObject
-    check(actual - "leafId" == expected - "leafId" && response.string("terminal") == session.terminal.id.value)
+    check(expected.keys.filterNot { it == "leafId" }.all { actual[it] == expected[it] })
+    check(response.string("terminal") == session.terminal.id.value)
     val epoch = response.string("epoch")
     check(UUID.fromString(epoch).toString() == epoch && (cursor == null || cursor.epoch == epoch))
     val entries = (response["entries"] as JsonArray).map { historyEntry(it as JsonObject) }

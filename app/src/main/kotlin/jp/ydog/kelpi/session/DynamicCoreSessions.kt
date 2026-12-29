@@ -1046,7 +1046,8 @@ internal class DynamicCoreSessions private constructor(
         probeLimit.withPermit {
             fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
             if (!current()) return@withPermit LiveHistoryResult.Changed
-            val result = readPiHistory(session, cursor, direction) { openSocket(session.process.pid) }
+            val attachment = stateLock.withLock { bindings[session.terminal]?.attachment }
+            val result = readPiHistory(session, cursor, direction, attachment) { openSocket(session.process.pid) }
             // Refresh can rebuild the prompt client on every leaf advance. History is
             // bound to the process/session key and bridge cursor, not that write client.
             if (current()) result else LiveHistoryResult.Changed
