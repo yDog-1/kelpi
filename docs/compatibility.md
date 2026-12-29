@@ -1,10 +1,12 @@
 # Kelpi compatibility
 
-## Kelpi 0.4.0
+## Kelpi 0.4.1
+
+0.4.0 was tagged but its release build failed before signing and publication. 0.4.1 is the replacement candidate; the 0.4.0 tag is unchanged.
 
 ### Changes since 0.3.0
 
-- On one connected SSH host, Inbox opens existing Pi sessions and shows activity reported by the verified Pi, including work started outside Kelpi. The pane map is read-only and opens existing local Core terminals.
+- On one connected SSH host, Inbox opens existing Pi sessions and shows activity reported by the verified Pi, including work started outside Kelpi. Inbox also supports per-agent pinning and unread state on that host. The pane map is read-only and opens existing local Core terminals.
 - Live Pi chat can read retained messages on the current branch. **Open saved conversation** can read a retained conversation after Pi exits, without launching Pi or sending anything.
 - Ordinary APKs include the production terminal renderer. The terminal's **Paste text** dialog accepts multiline text, and chat and terminal content stay above the on-screen keyboard. This is not direct Japanese IME input into the terminal.
 - Kelpi keeps one SSH connection across ordinary backgrounding when Android and the network allow it, and can recover the original chat after a transport interruption without resending a prompt. Setup can suggest hosts from a user-selected SSH config; Kelpi does not apply the config as SSH policy.
@@ -17,9 +19,9 @@ Use the [host setup guide](../host/README.md). For structured chat, enable SSH U
 
 ### Verification scope
 
-Earlier ordinary debug APKs were exercised on Android 16 (API 36) x86_64 emulators with disposable Linux/OpenSSH hosts, Core 0.1.23, Pi 1.10.0, and a synthetic model. See the individual records for [Inbox and Pi activity](evidence/170/status.md), [history](evidence/pi-history/README.md), [pane map](evidence/174/ordinary-apk-api36.md), [terminal paste](evidence/terminal-paste.md), [keyboard](evidence/r01/keyboard-api36/README.md), [SSH continuity and recovery](evidence/b02/secure-lock-tcp.md), and [SSH config suggestions](evidence/ssh-config-suggestions/android-172.md). These results cover the APKs identified there, not a signed 0.4.0 APK.
+Earlier ordinary debug APKs were exercised on Android 16 (API 36) x86_64 emulators with disposable Linux/OpenSSH hosts, Core 0.1.23, Pi 1.10.0, and a synthetic model. See the individual records for [Inbox and Pi activity](evidence/170/status.md), [pinning and unread isolation](evidence/171/README.md), [history](evidence/pi-history/README.md), [pane map](evidence/174/ordinary-apk-api36.md), [terminal paste](evidence/terminal-paste.md), [keyboard](evidence/r01/keyboard-api36/README.md), [SSH continuity and recovery](evidence/b02/secure-lock-tcp.md), and [SSH config suggestions](evidence/ssh-config-suggestions/android-172.md). These results cover the APKs identified there, not a signed 0.4.1 APK.
 
-Signed 0.4.0 installation, in-place upgrade from signed 0.3.0, and physical-device behavior are not verified. Track supplemental checks in [#202](https://github.com/yDog-1/kelpi/issues/202) and [#189](https://github.com/yDog-1/kelpi/issues/189). Earlier API 26 tests do not establish 0.4.0 compatibility on API 26.
+Signed 0.4.1 installation, in-place upgrade from signed 0.3.0, and physical-device behavior are not verified. Track supplemental checks in [#202](https://github.com/yDog-1/kelpi/issues/202) and [#189](https://github.com/yDog-1/kelpi/issues/189). Earlier API 26 tests do not establish 0.4.1 compatibility on API 26.
 
 ## Kelpi 0.3.0
 
