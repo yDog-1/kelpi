@@ -73,8 +73,11 @@ class InboxFixtureActivity : ComponentActivity() {
                                 client.updateSessions(if (hasCedar) fixture.sessions - fixture.cedar else fixture.sessions)
                             }) { Text(if (hasCedar) "Omit Cedar from snapshot" else "Restore Cedar to snapshot") }
                             InboxScreen(
-                                rows = inboxRows(sessions, fixture.observations),
-                                agentName = fixture.names::getValue,
+                                entries =
+                                    inboxRows(
+                                        sessions,
+                                        fixture.observations,
+                                    ).map { InboxEntry(it.agent, it, fixture.names.getValue(it.agent)) },
                                 emptyState = InboxEmptyState.ConfirmedEmpty,
                                 onOpen = { target -> if (chat.selectAgent(target)) opened = target },
                                 modifier = Modifier.weight(1f),

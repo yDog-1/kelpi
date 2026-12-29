@@ -205,7 +205,7 @@ internal class ChatController(
     }
 
     fun selectAgent(agent: ChatSessionKey): Boolean {
-        val option = client.sessions.value.singleOrNull { it.chat?.key == agent } ?: return false
+        val option = availableInboxAgent(agent) ?: return false
         navigate(SpaceScope.Flat, option, exactAgent = agent)
         return true
     }
@@ -218,9 +218,16 @@ internal class ChatController(
         if (canEditInboxAgent(agent)) inbox?.markRead(agent)
     }
 
-    private fun canEditInboxAgent(agent: ChatSessionKey): Boolean =
-        scope.isActive && trust.value.trustFailure == null && client.inventoryFreshness.value == InventoryFreshness.CURRENT &&
-            client.sessions.value.singleOrNull { it.chat?.key == agent } != null
+    private fun canEditInboxAgent(agent: ChatSessionKey): Boolean = availableInboxAgent(agent) != null
+
+    private fun availableInboxAgent(agent: ChatSessionKey): SessionOption? {
+        if (!scope.isActive || trust.value.trustFailure != null ||
+            client.inventoryFreshness.value != InventoryFreshness.CURRENT
+        ) {
+            return null
+        }
+        return client.sessions.value.singleOrNull { it.chat?.key == agent }
+    }
 
     fun selectScope(
         previous: SpaceScope,

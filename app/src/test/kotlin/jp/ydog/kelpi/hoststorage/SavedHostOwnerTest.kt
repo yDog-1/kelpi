@@ -4,9 +4,13 @@ import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.herdr.kt.transport.ssh.SshTransportException
 import jp.ydog.herdr.kt.transport.ssh.UnknownHostKeyPolicy
+import jp.ydog.kelpi.LauncherViewModel
 import jp.ydog.kelpi.chat.DraftStatus
 import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.host.SetupInput
+import jp.ydog.kelpi.inbox.InboxHost
+import jp.ydog.kelpi.inbox.openInboxAgent
+import jp.ydog.kelpi.inbox.searchInbox
 import jp.ydog.kelpi.keys.SshKey
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.DraftPersistence
@@ -549,6 +553,88 @@ class SavedHostOwnerTest {
             assertEquals("draft a", draft(a.id).read(agentA.session))
             assertEquals(listOf("prompt for a"), a.prompts)
             assertEquals(listOf("prompt for b"), b.prompts)
+        }
+
+    @Test
+    fun `Inbox searches both hosts and never opens a stale row on its lookalike host`() =
+        ownerTest {
+            val a = savePeer("east.invalid", credential)
+            val b = savePeer("west.invalid", credential)
+            val peers = listOf(a, b).associateBy { it.id }
+
+            fun core(space: String) =
+                CoreReplies(
+                    document =
+                        """{"spaces":[{"id":"s1","name":"$space","tabs":[{"id":"t","name":"Chat","root":
+                        {"id":"p","type":"block","content":{"terminal":"term"}}}]}]}""",
+                )
+            val cores = mapOf(a.id to core("Research"), b.id to core("Operations"))
+            val openedCores = mutableSetOf<UUID>()
+            val owner =
+                owner { host, command ->
+                    when (command) {
+                        Command.CORE -> if (openedCores.add(host)) cores.getValue(host) else awaitCancellation()
+                        is Command.VerifyPiSocketPath -> socketPathReply()
+                        is Command.PiSocket -> peers.getValue(host).bridge { error("Opening an inbox row must not send a prompt") }
+                        is Command.SavedHistory -> error("Unexpected history access")
+                    }
+                }
+            val launcher = LauncherViewModel(owner, this)
+            launcher.state.first { it.inboxHosts.size == 2 }
+            assertTrue(openedCores.isEmpty())
+            owner.connect(a.id)
+            owner.connect(b.id)
+            val hosts = launcher.state.first { state -> state.inboxHosts.values.count { it.readyChat != null } == 2 }.inboxHosts
+
+            suspend fun entries(host: InboxHost) =
+                checkNotNull(host.readyChat).let { chat ->
+                    val view =
+                        chat.state.first { state ->
+                            state.groups.any { it.sessions.any { option -> option.chat != null } } &&
+                                state.groups.size > 1
+                        }
+                    val rows = checkNotNull(chat.inbox).rows.first { it.any { row -> !row.stale } }
+                    host.entries(view, rows)
+                }
+            val rows = hosts.values.flatMap { entries(it) }
+            val both = searchInbox(rows, " TERM ")
+            assertEquals(setOf(a.id, b.id), both.map { it.key.host }.toSet())
+            assertEquals(1, both.map { it.key.agent }.distinct().size)
+            val east = searchInbox(rows, "research").single().key
+            val west = searchInbox(rows, "operations").single().key
+            assertEquals(a.id, east.host)
+            assertEquals(b.id, west.host)
+            assertEquals(east, searchInbox(rows, "east.invalid").single().key)
+            assertEquals(west, searchInbox(rows, "west.invalid").single().key)
+            assertTrue(searchInbox(rows, "not present").isEmpty())
+            for (key in listOf(east, west)) {
+                val chat = checkNotNull(openInboxAgent(hosts, key))
+                assertSame(hosts.getValue(key.host).readyChat, chat)
+                assertEquals(
+                    key.agent,
+                    chat.state
+                        .first { it.option != null }
+                        .option
+                        ?.chat
+                        ?.key,
+                )
+            }
+
+            cores.getValue(a.id).endInput()
+            val afterLoss =
+                launcher.state
+                    .first {
+                        it.inboxHosts[a.id]
+                            ?.access
+                            ?.summary
+                            ?.status == Status.RECONNECTING
+                    }.inboxHosts
+            val healthyRows = afterLoss.values.filter { it.readyChat != null }.flatMap { entries(it) }
+            assertEquals(west, searchInbox(healthyRows, "term").single().key)
+            assertSame(hosts.getValue(b.id).readyChat, openInboxAgent(afterLoss, west))
+            assertNull(openInboxAgent(afterLoss, east))
+            assertNull(openInboxAgent(hosts, east)) // Even a click from before the access update fails closed.
+            assertTrue(peers.values.all { it.prompts.isEmpty() })
         }
 
     private suspend fun ForegroundConnection.Live.settledText(): String {

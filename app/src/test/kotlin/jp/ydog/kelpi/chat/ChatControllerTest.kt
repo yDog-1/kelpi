@@ -133,6 +133,7 @@ class ChatControllerTest {
     @Test
     fun openingAnAgentKeepsItsDraftOnBranchAdvanceButRequiresReselectionAfterProcessReplacement() =
         scenario {
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
             assertTrue(chat.selectAgent(first.key))
             chat.await { it.option?.chat == first && it.draft?.editable == true }
             assertTrue(chat.editDraft(first, "original draft"))
@@ -153,6 +154,7 @@ class ChatControllerTest {
     @Test
     fun missingExactAgentDoesNotRetargetOrReopenWhenItReturns() =
         scenario {
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
             assertTrue(chat.selectAgent(first.key))
             chat.await { it.option?.chat == first }
             client.sessions.value = listOf(SessionOption(other.terminal, other))
@@ -165,6 +167,16 @@ class ChatControllerTest {
             assertEquals(null, chat.state.value.option)
             assertTrue(chat.selectAgent(first.key))
             chat.await { it.option?.chat == first }
+        }
+
+    @Test
+    fun openingAnInboxAgentRejectsUnverifiedInventoryEvenWhenItsKeyIsStillListed() =
+        scenario {
+            assertFalse(chat.selectAgent(first.key))
+            client.inventoryFreshness.value = InventoryFreshness.CURRENT
+            assertTrue(chat.selectAgent(first.key))
+            client.inventoryFreshness.value = InventoryFreshness.STALE
+            assertFalse(chat.selectAgent(first.key))
         }
 
     private class ControlledStore : DraftPersistence {

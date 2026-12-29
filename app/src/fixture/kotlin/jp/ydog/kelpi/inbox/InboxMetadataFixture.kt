@@ -76,8 +76,7 @@ internal fun InboxMetadataFixture(metadata: InboxMetadata) {
                     )
                 if (step < next.size) TextButton(onClick = { step++ }) { Text(next[step]) }
                 InboxScreen(
-                    rows = rows,
-                    agentName = { key -> if (step >= 2 && key == firstIdentity.key) "Renamed" else "Agent" },
+                    entries = rows.map { InboxEntry(it.agent, it, if (step >= 2 && it.agent == firstIdentity.key) "Renamed" else "Agent") },
                     onOpen = {},
                     emptyState = InboxEmptyState.ConfirmedEmpty,
                     onTogglePin = tracker::togglePin,

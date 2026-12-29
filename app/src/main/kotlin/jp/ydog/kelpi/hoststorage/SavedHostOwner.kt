@@ -182,6 +182,10 @@ internal class SavedHostOwner(
 
     suspend fun profileSummary(id: UUID): ProfileSummary? = gate.withLock { admitted(id)?.profile }
 
+    /** Snapshot the admitted profiles and their independent read-only connection streams. */
+    suspend fun observeSavedHosts(): Map<ProfileSummary, Flow<ForegroundConnection.Access>> =
+        gate.withLock { savedHosts.values.associate { it.profile to it.foreground.access } }
+
     suspend fun summary(id: UUID): Flow<ForegroundConnection.Summary>? = gate.withLock { admitted(id)?.foreground?.summary }
 
     /** Observe an admitted host without opening a transport, even after Core EOF. */

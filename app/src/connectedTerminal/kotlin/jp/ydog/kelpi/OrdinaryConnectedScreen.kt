@@ -18,9 +18,10 @@ internal fun OrdinaryConnectedScreen(
     chat: ChatController,
     ownerScope: CoroutineScope,
     composerHost: TerminalComposerHost? = null,
+    onInbox: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val composer = composerHost ?: remember { TerminalComposerHost(scope) }
-    ConnectedChat(attach, chat, ownerScope, composer::open)
+    ConnectedChat(attach, chat, ownerScope, composer::open, onInbox)
     if (composerHost == null) TerminalComposerDialog(composer)
 }

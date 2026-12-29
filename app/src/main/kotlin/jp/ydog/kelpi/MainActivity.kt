@@ -37,10 +37,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import jp.ydog.kelpi.inbox.ConnectedInbox
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupScreen
 import jp.ydog.kelpi.setup.readSshConfigDocument
@@ -127,6 +129,8 @@ private fun LauncherScreen(
     val setupDraft = state.setupDraft
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
     var notificationSettingsOpen by remember { mutableStateOf(false) }
+    var inboxOpen by remember(savedHostId) { mutableStateOf(false) }
+    val openInbox = { inboxOpen = true }
     val terminalComposer = model.terminalComposer
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
@@ -166,6 +170,10 @@ private fun LauncherScreen(
                         onSubmit = { model.save(it, startConnection) },
                         onNotificationSettings = { notificationSettingsOpen = true },
                     )
+                }
+
+                inboxOpen && savedHostId != null -> {
+                    ConnectedInbox(state.inboxHosts, onBack = { inboxOpen = false })
                 }
 
                 savedHostId != null -> {
@@ -273,7 +281,9 @@ private fun LauncherScreen(
                                 }
                             }
                             if (live != null && terminal != null && controls.showConnected) {
-                                OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope, terminalComposer)
+                                OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope, terminalComposer, openInbox)
+                            } else {
+                                TextButton(onClick = openInbox) { Text(stringResource(R.string.inbox_title)) }
                             }
                         }
                     }

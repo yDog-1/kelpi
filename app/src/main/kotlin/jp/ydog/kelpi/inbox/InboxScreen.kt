@@ -13,6 +13,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,19 +29,20 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.R
-import jp.ydog.kelpi.session.ChatSessionKey
 
 @Composable
-internal fun InboxScreen(
-    rows: List<InboxRow>,
-    agentName: (ChatSessionKey) -> String,
-    onOpen: (ChatSessionKey) -> Unit,
+internal fun <K> InboxScreen(
+    entries: List<InboxEntry<K>>,
+    onOpen: (K) -> Unit,
     emptyState: InboxEmptyState,
     modifier: Modifier = Modifier,
-    onTogglePin: ((ChatSessionKey) -> Unit)? = null,
-    onMarkRead: ((ChatSessionKey) -> Unit)? = null,
+    onTogglePin: ((K) -> Unit)? = null,
+    onMarkRead: ((K) -> Unit)? = null,
+    query: String = "",
+    onSearch: ((String) -> Unit)? = null,
 ) {
-    val groups = rows.groupBy { if (it.pinned) R.string.inbox_pinned else it.status.label }
+    val matches = searchInbox(entries, query)
+    val groups = matches.groupBy { if (it.row.pinned) R.string.inbox_pinned else it.row.status.label }
     val headings = listOf(R.string.inbox_pinned) + InboxStatus.entries.map { it.label }
     LazyColumn(modifier.fillMaxSize()) {
         item {
@@ -50,14 +52,26 @@ internal fun InboxScreen(
                 style = MaterialTheme.typography.headlineMedium,
             )
         }
-        if (rows.isEmpty()) {
+        if (onSearch != null) {
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onSearch,
+                    label = { Text(stringResource(R.string.inbox_search)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+            }
+        }
+        if (matches.isEmpty()) {
             item {
                 Text(
                     stringResource(
-                        when (emptyState) {
-                            InboxEmptyState.ConfirmedEmpty -> R.string.inbox_empty
-                            InboxEmptyState.Checking -> R.string.inbox_empty_checking
-                            InboxEmptyState.Unavailable -> R.string.inbox_empty_unavailable
+                        when {
+                            entries.isNotEmpty() -> R.string.inbox_no_matches
+                            emptyState == InboxEmptyState.Unavailable -> R.string.inbox_empty_unavailable
+                            emptyState == InboxEmptyState.Checking -> R.string.inbox_empty_checking
+                            else -> R.string.inbox_empty
                         },
                     ),
                     Modifier.padding(16.dp),
@@ -74,8 +88,8 @@ internal fun InboxScreen(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            items(group) { row ->
-                InboxRowItem(row, agentName(row.agent), onOpen, onTogglePin, onMarkRead)
+            items(group) { entry ->
+                InboxRowItem(entry, onOpen, onTogglePin, onMarkRead)
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             }
         }
@@ -83,23 +97,25 @@ internal fun InboxScreen(
 }
 
 @Composable
-private fun InboxRowItem(
-    row: InboxRow,
-    name: String,
-    onOpen: (ChatSessionKey) -> Unit,
-    onTogglePin: ((ChatSessionKey) -> Unit)?,
-    onMarkRead: ((ChatSessionKey) -> Unit)?,
+private fun <K> InboxRowItem(
+    entry: InboxEntry<K>,
+    onOpen: (K) -> Unit,
+    onTogglePin: ((K) -> Unit)?,
+    onMarkRead: ((K) -> Unit)?,
 ) {
+    val row = entry.row
     Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(
             modifier =
                 Modifier
                     .weight(1f)
-                    .clickable(role = Role.Button) { onOpen(row.agent) }
+                    .clickable(role = Role.Button) { onOpen(entry.key) }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(name, style = MaterialTheme.typography.bodyLarge)
+            Text(entry.agentName, style = MaterialTheme.typography.bodyLarge)
+            val context = listOfNotNull(entry.hostName) + entry.spaces
+            if (context.isNotEmpty()) Text(context.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             Text(
                 if (row.stale) stringResource(R.string.inbox_stale) else stringResource(row.status.label),
                 style = MaterialTheme.typography.bodySmall,
@@ -109,7 +125,7 @@ private fun InboxRowItem(
             }
         }
         if (onTogglePin != null && onMarkRead != null && !row.stale) {
-            var expanded by remember(row.agent) { mutableStateOf(false) }
+            var expanded by remember(entry.key) { mutableStateOf(false) }
             Column {
                 TextButton(onClick = { expanded = true }) { Text(stringResource(R.string.inbox_actions)) }
                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -117,7 +133,7 @@ private fun InboxRowItem(
                         text = { Text(stringResource(if (row.pinned) R.string.inbox_unpin else R.string.inbox_pin)) },
                         onClick = {
                             expanded = false
-                            onTogglePin(row.agent)
+                            onTogglePin(entry.key)
                         },
                     )
                     DropdownMenuItem(
@@ -125,7 +141,7 @@ private fun InboxRowItem(
                         enabled = row.unread,
                         onClick = {
                             expanded = false
-                            onMarkRead(row.agent)
+                            onMarkRead(entry.key)
                         },
                     )
                 }

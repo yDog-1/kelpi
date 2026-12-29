@@ -68,6 +68,8 @@
     <string name="draft_saved">Draft saved</string>
     <string name="draft_saving">Saving draft…</string>
     <string name="inbox_title">Inbox</string>
+    <string name="inbox_search">Search agents, Spaces, or hosts</string>
+    <string name="inbox_no_matches">No matching agents</string>
     <string name="inbox_pinned">Pinned</string>
     <string name="inbox_unread">Unread</string>
     <string name="inbox_actions">Actions</string>
