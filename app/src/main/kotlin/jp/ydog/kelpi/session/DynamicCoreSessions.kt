@@ -13,9 +13,10 @@ import jp.ydog.kelpi.history.HistoryCursor
 import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
 import jp.ydog.kelpi.pi.PiAttachment
+import jp.ydog.kelpi.pi.PiBridgeHost
+import jp.ydog.kelpi.pi.PiHistoryEvidence
 import jp.ydog.kelpi.pi.PiSessionClient
 import jp.ydog.kelpi.pi.discoverPiAttachment
-import jp.ydog.kelpi.pi.readPiHistory
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +48,7 @@ internal class DynamicCoreSessions private constructor(
     private val turns: PiTurnCheckpoints?,
     private val watchesInventory: Boolean,
 ) : SessionClient {
+    private val bridgeHost = PiBridgeHost(openSocket)
     private val stateLock = Mutex()
     private val targetActions = mutableMapOf<TerminalTarget, TargetAction>()
     private val probeLimit = Semaphore(3) // Reserve one of the SDK's four SSH open slots for foreground actions.
@@ -335,12 +337,16 @@ internal class DynamicCoreSessions private constructor(
                                 try {
                                     val probe: suspend () -> Attempt = {
                                         startedAt = readOrder.incrementAndGet()
-                                        val socket = openSocket(pid).also { opened = true }
+                                        val socket = bridgeHost.openSocket(pid).also { opened = true }
                                         var reading = false
                                         val attachment =
                                             try {
                                                 withTimeoutOrNull(2_000) {
-                                                    discoverPiAttachment(candidate.target, requireProductionIdentity = true) {
+                                                    discoverPiAttachment(
+                                                        candidate.target,
+                                                        requireProductionIdentity = true,
+                                                        host = bridgeHost,
+                                                    ) {
                                                         reading = true
                                                         socket
                                                     }
@@ -1047,7 +1053,7 @@ internal class DynamicCoreSessions private constructor(
             fun current() = !core.isClosed && sessions.value.any { it.chat?.key == session.key }
             if (!current()) return@withPermit LiveHistoryResult.Changed
             val attachment = stateLock.withLock { bindings[session.terminal]?.attachment }
-            val result = readPiHistory(session, cursor, direction, attachment) { openSocket(session.process.pid) }
+            val result = PiHistoryEvidence.read(bridgeHost, session, cursor, direction, attachment).result
             // Refresh can rebuild the prompt client on every leaf advance. History is
             // bound to the process/session key and bridge cursor, not that write client.
             if (current()) result else LiveHistoryResult.Changed

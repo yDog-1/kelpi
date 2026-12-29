@@ -420,7 +420,7 @@ class PiSessionClient internal constructor(
 
     private suspend fun refreshAttachment(session: LiveSession): PiAttachment? =
         try {
-            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, requireProductionIdentity, open) }?.takeIf {
+            withTimeoutOrNull(5_000) { discoverPiAttachment(session.terminal, requireProductionIdentity, open = open) }?.takeIf {
                 it.permit != null && it.session.copy(leaf = session.leaf) == session
             }
         } catch (e: CancellationException) {
@@ -451,6 +451,11 @@ class PiSessionClient internal constructor(
     }
 }
 
+/** A connection-local namespace for identities read through the same verified SSH socket opener. */
+internal class PiBridgeHost(
+    val openSocket: suspend (Int) -> ByteStreamTransport,
+)
+
 internal data class PiAttachment(
     val session: LiveSession,
     val permit: String?,
@@ -458,6 +463,7 @@ internal data class PiAttachment(
     val capabilities: PiCapabilityMetadata = PiCapabilityMetadata.Absent,
     val reportedActivity: PiActivity? = null,
     val hasActivityField: Boolean = false,
+    val host: PiBridgeHost? = null,
 ) {
     val activity: PiActivity?
         get() =
@@ -471,6 +477,7 @@ internal data class PiAttachment(
 internal suspend fun discoverPiAttachment(
     terminal: TerminalTarget,
     requireProductionIdentity: Boolean = false,
+    host: PiBridgeHost? = null,
     open: suspend () -> ByteStreamTransport,
 ): PiAttachment {
     var discovered: PiAttachment? = null
@@ -500,6 +507,7 @@ internal suspend fun discoverPiAttachment(
                 record.piCapabilities(),
                 record.reportedPiActivity(),
                 hasActivityField = "activity" in record,
+                host = host,
             )
     }
     return checkNotNull(discovered)
@@ -515,78 +523,113 @@ private fun JsonObject.reportedPiActivity(): PiActivity? =
         else -> null
     }
 
-internal suspend fun readPiHistory(
-    session: LiveSession,
-    cursor: HistoryCursor?,
-    direction: HistoryDirection,
-    attachment: PiAttachment? = null,
-    open: suspend () -> ByteStreamTransport,
-): LiveHistoryResult {
-    val verified = attachment?.takeIf { it.session.key == session.key }
-    if (piCompatibility(PiOperation.History, verified) == PiCompatibility.MissingOrIncompatible) {
-        return LiveHistoryResult.Unsupported
+internal class PiHistoryRead(
+    val result: LiveHistoryResult,
+    val evidence: PiHistoryEvidence? = null,
+)
+
+internal class PiHistoryEvidence private constructor(
+    private val host: PiBridgeHost,
+    private val sessionKey: ChatSessionKey,
+    private val observed: PiCompatibility,
+) {
+    fun compatibilityFor(attachment: PiAttachment): PiCompatibility {
+        if (!attachment.production || attachment.host !== host || attachment.session.key != sessionKey) return PiCompatibility.Unknown
+        if (observed == PiCompatibility.MissingOrIncompatible && attachment.capabilities != PiCapabilityMetadata.Absent) {
+            return PiCompatibility.Unknown
+        }
+        return observed
     }
-    val request =
-        buildJsonObject {
-            put("op", PiOperation.History.wireName)
-            put("version", PROTOCOL_VERSION)
-            put("expected", identity(session))
-            put("terminal", session.terminal.id.value)
-            if (cursor != null) {
-                put("direction", if (direction == HistoryDirection.Older) "older" else "newer")
-                put(
-                    "cursor",
-                    buildJsonObject {
-                        put("epoch", cursor.epoch)
-                        put("anchor", cursor.anchor?.let(::JsonPrimitive) ?: JsonNull)
-                        put("tail", cursor.tail?.let(::JsonPrimitive) ?: JsonNull)
-                    },
-                )
+
+    companion object {
+        suspend fun read(
+            host: PiBridgeHost,
+            session: LiveSession,
+            cursor: HistoryCursor?,
+            direction: HistoryDirection,
+            attachment: PiAttachment? = null,
+        ): PiHistoryRead {
+            val verified = attachment?.takeIf { it.host === host && it.session.key == session.key }
+            if (piCompatibility(PiOperation.History, verified) == PiCompatibility.MissingOrIncompatible) {
+                return PiHistoryRead(LiveHistoryResult.Unsupported)
             }
-        }.toString().plus("\n").encodeToByteArray()
-    return try {
-        withTimeoutOrNull(12_000) {
-            var result: LiveHistoryResult? = null
-            var legacyRejection = false
-            exchange(open(), request) { response ->
-                check(result == null)
-                result =
-                    when (response.string("kind")) {
-                        "history-changed" -> {
-                            LiveHistoryResult.Changed
-                        }
+            val open: suspend () -> ByteStreamTransport = { host.openSocket(session.process.pid) }
+            val request =
+                buildJsonObject {
+                    put("op", PiOperation.History.wireName)
+                    put("version", PROTOCOL_VERSION)
+                    put("expected", identity(session))
+                    put("terminal", session.terminal.id.value)
+                    if (cursor != null) {
+                        put("direction", if (direction == HistoryDirection.Older) "older" else "newer")
+                        put(
+                            "cursor",
+                            buildJsonObject {
+                                put("epoch", cursor.epoch)
+                                put("anchor", cursor.anchor?.let(::JsonPrimitive) ?: JsonNull)
+                                put("tail", cursor.tail?.let(::JsonPrimitive) ?: JsonNull)
+                            },
+                        )
+                    }
+                }.toString().plus("\n").encodeToByteArray()
+            return try {
+                withTimeoutOrNull(12_000) {
+                    var result: LiveHistoryResult? = null
+                    var legacyRejection = false
+                    exchange(open(), request) { response ->
+                        check(result == null)
+                        result =
+                            when (response.string("kind")) {
+                                "history-changed" -> {
+                                    LiveHistoryResult.Changed
+                                }
 
-                        "error" -> {
-                            legacyRejection = cursor == null && response["error"] == JsonPrimitive("invalid input")
-                            LiveHistoryResult.Unavailable
-                        }
+                                "error" -> {
+                                    legacyRejection = cursor == null && response["error"] == JsonPrimitive("invalid input")
+                                    LiveHistoryResult.Unavailable
+                                }
 
-                        "history" -> {
-                            decodeHistoryPage(session, cursor, response)
-                        }
+                                "history" -> {
+                                    decodeHistoryPage(session, cursor, response)
+                                }
 
-                        else -> {
-                            LiveHistoryResult.Unavailable
+                                else -> {
+                                    LiveHistoryResult.Unavailable
+                                }
+                            }
+                    }
+                    if (legacyRejection) {
+                        // Only an unadvertised legacy endpoint is known to use this generic error
+                        // for an unknown operation. Verify the same session and wire version; a
+                        // malformed or partial advertisement cannot confirm that legacy behavior.
+                        val current = discoverPiAttachment(session.terminal, requireProductionIdentity = true, host = host, open = open)
+                        if (current.session.key == session.key) {
+                            if (current.capabilities == PiCapabilityMetadata.Absent &&
+                                (verified == null || verified.capabilities == PiCapabilityMetadata.Absent)
+                            ) {
+                                return@withTimeoutOrNull PiHistoryRead(
+                                    LiveHistoryResult.Unsupported,
+                                    PiHistoryEvidence(host, current.session.key, PiCompatibility.MissingOrIncompatible),
+                                )
+                            }
+                            if (piCompatibility(PiOperation.History, current) == PiCompatibility.MissingOrIncompatible) {
+                                result = LiveHistoryResult.Unsupported
+                            }
                         }
                     }
+                    val page = result
+                    if (page is LiveHistoryResult.Page) {
+                        PiHistoryRead(page, PiHistoryEvidence(host, session.key, PiCompatibility.Supported))
+                    } else {
+                        PiHistoryRead(page ?: LiveHistoryResult.Unavailable)
+                    }
+                } ?: PiHistoryRead(LiveHistoryResult.Unavailable)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                PiHistoryRead(LiveHistoryResult.Unavailable)
             }
-            if (legacyRejection) {
-                // Only an unadvertised legacy endpoint is known to use this generic error
-                // for an unknown operation. Verify the same session and wire version; a
-                // malformed or partial advertisement cannot confirm that legacy behavior.
-                val current = discoverPiAttachment(session.terminal, requireProductionIdentity = true, open = open)
-                if (current.session.key == session.key &&
-                    piCompatibility(PiOperation.History, current, LiveHistoryResult.Unsupported) == PiCompatibility.MissingOrIncompatible
-                ) {
-                    result = LiveHistoryResult.Unsupported
-                }
-            }
-            result
-        } ?: LiveHistoryResult.Unavailable
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        LiveHistoryResult.Unavailable
+        }
     }
 }
 

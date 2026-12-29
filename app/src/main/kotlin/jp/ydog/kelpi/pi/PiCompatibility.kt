@@ -1,6 +1,5 @@
 package jp.ydog.kelpi.pi
 
-import jp.ydog.kelpi.history.LiveHistoryResult
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -33,12 +32,12 @@ internal enum class PiCompatibility {
 
 /**
  * Evaluates one operation for one verified endpoint, independently of release and protocol numbers.
- * History evidence must come from a read bound to the same session, not an Inbox or history UI fallback.
+ * History evidence is separate from the UI result and only applies to the endpoint that produced it.
  */
 internal fun piCompatibility(
     operation: PiOperation,
     attachment: PiAttachment?,
-    history: LiveHistoryResult? = null,
+    history: PiHistoryEvidence? = null,
 ): PiCompatibility {
     // A failed discovery supplies no attachment. A helper identity outside the production
     // StreamLocal contract is not evidence of that contract's operations either.
@@ -54,21 +53,11 @@ internal fun piCompatibility(
     }
     // A verified legacy identity establishes the baseline chat contract even when busy.
     return when (operation) {
-        PiOperation.History -> legacyHistoryCompatibility(attachment.capabilities, history)
+        PiOperation.History -> history?.compatibilityFor(attachment) ?: PiCompatibility.Unknown
         PiOperation.Activity -> if (attachment.reportedActivity != null) PiCompatibility.Supported else PiCompatibility.Unknown
         PiOperation.Identity, PiOperation.Prompt, PiOperation.Status -> PiCompatibility.Supported
     }
 }
-
-private fun legacyHistoryCompatibility(
-    capabilities: PiCapabilityMetadata,
-    history: LiveHistoryResult?,
-): PiCompatibility =
-    when {
-        history is LiveHistoryResult.Page -> PiCompatibility.Supported
-        history == LiveHistoryResult.Unsupported && capabilities == PiCapabilityMetadata.Absent -> PiCompatibility.MissingOrIncompatible
-        else -> PiCompatibility.Unknown
-    }
 
 internal fun JsonObject.piCapabilities(): PiCapabilityMetadata =
     when (val field = this["capabilities"]) {
