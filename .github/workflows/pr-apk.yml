@@ -29,6 +29,22 @@ jobs:
           set -euo pipefail
           ./gradlew :app:testDebugUnitTest :app:assembleDebug
           python3 -B docs/evidence/r01/check-apk.py --aapt2 "$ANDROID_HOME/build-tools/36.0.0/aapt2" --product-renderer .terminal-renderer-release app/build/outputs/apk/debug/app-debug.apk
+      - name: Rehearse release asset staging without publication
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          version=$("$aapt2" dump badging "$apk" | awk -F"'" 'NR == 1 {print $6}')
+          tag="v$version"
+          stage="$RUNNER_TEMP/pi-release-stage"
+          python3 scripts/stage-pi-release.py "$tag" "$stage" --apk "$apk"
+          printf '\n// CI mismatch probe\n' >> "$stage/kelpi-bridge-$tag.ts"
+          if python3 scripts/stage-pi-release.py "$tag" "$stage" 2> "$RUNNER_TEMP/pi-mismatch.log"; then
+            echo 'Staging accepted mismatched extension bytes' >&2
+            exit 1
+          fi
+          grep -Fx 'Pi asset SHA-256 does not match APK metadata' "$RUNNER_TEMP/pi-mismatch.log"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: kelpi-pr-${{ github.event.pull_request.number }}-debug
