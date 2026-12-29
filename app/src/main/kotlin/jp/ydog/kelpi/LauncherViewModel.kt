@@ -53,7 +53,7 @@ internal class LauncherViewModel(
         try {
             val id = owner.load()
             val pending = owner.pendingRemovalId()
-            val profile = if (id != null) owner.profileSummary() else null
+            val profile = if (id != null) owner.profileSummary(id) else null
             val save = if (id == null && pending == null) owner.setup() else null
             val access = if (id != null) owner.observe(id) else null
             val initial = access?.first()

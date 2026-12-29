@@ -187,7 +187,13 @@ if (fixture || jvmOnly) {
         dependencies.add("${type}Implementation", "$herdrKtGroup:herdr-kt-android:$herdrKtVersion")
     }
     if (jvmOnly) {
+        // Keep the pinned monitoring proof on its existing SDK and test classpath.
+        if (!watchSdk) {
+            android.testOptions.unitTests.isIncludeAndroidResources = true
+            dependencies.add("testJvmImplementation", "org.robolectric:robolectric:4.16.1")
+        }
         android.sourceSets.getByName("testJvm") {
+            if (!watchSdk) kotlin.directories.add("src/serviceTest/kotlin")
             kotlin.directories.add("src/testDebug/kotlin")
             kotlin.directories.add("src/fixture/kotlin/jp/ydog/kelpi/session")
         }
