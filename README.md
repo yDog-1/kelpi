@@ -38,6 +38,19 @@ The one-host baseline connects to Core over SSH with `hc connect`. Structured Pi
 
 Kelpi can browse existing Herdr App Spaces and switch between live Pi chats while another agent is responding. Creating Spaces, starting agents in Spaces, and push notifications are not available. The [next milestone](docs/roadmap.md#4-parallel-implementation-in-herdr-app-spaces) aims to coordinate two agents in shared Spaces and return to the right agent from a push notification. See the [compatibility notes](docs/compatibility.md#kelpi-030) for tested configurations.
 
+## Terminal shortcuts
+
+In a terminal, tap **Edit keys** to show or hide shortcuts or use the arrows to reorder them. Kelpi saves the layout for all terminals on this installation. **Reset to defaults** restores all four keys in the order shown below. Editing the layout does not send terminal input.
+
+| Default key | Bytes sent per tap (hex) |
+| --- | --- |
+| Esc | `1B` |
+| Tab | `09` |
+| Ctrl+C | `03` |
+| Ctrl+D | `04` |
+
+Shortcut taps send these bytes directly to the selected terminal without submitting keyboard preedit or **Paste text**. What each byte does depends on the program running in the terminal.
+
 ## Technology Stack
 
 - Kotlin

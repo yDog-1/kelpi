@@ -52,7 +52,7 @@ internal fun TerminalPane(
     showKeyboard: Boolean = false,
     ownerScope: CoroutineScope? = null,
     openComposer: (TerminalComposerTarget) -> Unit = {},
-    toolbar: @Composable ((() -> Unit)?) -> Unit = {},
+    toolbar: @Composable ((() -> Unit)?, ((TerminalShortcut) -> Unit)?) -> Unit = { _, _ -> },
 ) {
     val textPixels = with(LocalDensity.current) { fontSize.toPx() }
     val paint =
@@ -78,7 +78,11 @@ internal fun TerminalPane(
     val initial = viewport()
     val pane = if (initial == null) null else remember(attach, target) { PaneAttachment(initial) }
     Column(modifier) {
-        toolbar(if (pane?.ready == true) ({ openComposer(TerminalComposerTarget({ pane.ready }, pane::paste)) }) else null)
+        if (pane?.ready == true) {
+            toolbar({ openComposer(TerminalComposerTarget({ pane.ready }, pane::paste)) }, pane::sendShortcut)
+        } else {
+            toolbar(null, null)
+        }
         Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { if (it.width > 0 && it.height > 0) pixels = it }) {
             if (pane != null) {
                 key(pane) {
@@ -188,6 +192,11 @@ internal class PaneAttachment(
             input.discard()
             owner.close()
         }
+    }
+
+    fun sendShortcut(shortcut: TerminalShortcut) {
+        checkMainThread()
+        if (ready) input.offer(PaneInput.Keyboard(shortcut.bytes()))
     }
 
     suspend fun paste(text: String): TerminalPasteResult = if (ready) input.paste(text) else TerminalPasteResult.NotSent
