@@ -75,15 +75,7 @@ internal class SavedHostOwner(
     private sealed interface Slot {
         data object Unloaded : Slot
 
-        class Empty : Slot
-
-        data class Saved(
-            val profile: ProfileSummary,
-            val foreground: ForegroundConnection,
-            val chat: Job,
-        ) : Slot {
-            val id get() = foreground.profileId
-        }
+        class Loaded : Slot
 
         data class Busy(
             val removing: Saved? = null,
@@ -94,8 +86,17 @@ internal class SavedHostOwner(
         ) : Slot
     }
 
+    private data class Saved(
+        val profile: ProfileSummary,
+        val foreground: ForegroundConnection,
+        val chat: Job,
+    )
+
     private val gate = Mutex()
     private var slot: Slot = Slot.Unloaded
+
+    // Other admitted hosts remain usable while one host's removal drains.
+    private val savedHosts = linkedMapOf<UUID, Saved>()
     private val removal =
         HostRemoval(
             profiles.removalRecords(),
@@ -107,13 +108,13 @@ internal class SavedHostOwner(
             dispatcher,
         )
 
-    /** Discover and finish pending removals before publishing the slot. Never opens a connection. */
+    /** Admit saved profiles after startup cleanup and return the default host for the single-host launcher. */
     suspend fun load(): UUID? {
         val loading = Slot.Busy()
         gate.withLock {
             when (val current = slot) {
-                is Slot.Saved -> return current.id
-                is Slot.Empty, is Slot.PendingRemoval -> return null
+                is Slot.Loaded -> return savedHosts.keys.firstOrNull()
+                is Slot.PendingRemoval -> return null
                 Slot.Unloaded -> slot = loading
                 else -> error("Saved host slot is unavailable")
             }
@@ -127,15 +128,14 @@ internal class SavedHostOwner(
                     throw failure
                 }
             }
-            val record =
+            val records =
                 withContext(dispatcher) {
-                    val ids = profiles.ids()
-                    check(ids.size <= 1) { "Expected at most one saved host" }
-                    ids.singleOrNull()?.let { id -> id to checkNotNull(profiles.load(id)) }
+                    profiles.ids().sorted().associateWith { id -> checkNotNull(profiles.load(id)) }
                 }
             return gate.withLock {
-                slot = if (record == null) Slot.Empty() else newSaved(record.first, record.second)
-                record?.first
+                records.forEach { (id, profile) -> savedHosts[id] = newSaved(id, profile) }
+                slot = Slot.Loaded()
+                savedHosts.keys.firstOrNull()
             }
         } finally {
             withContext(NonCancellable) {
@@ -147,13 +147,14 @@ internal class SavedHostOwner(
     /** One setup callback for the current vacancy. A failed save requires [load] and a new callback. */
     suspend fun setup(): (suspend (SetupInput) -> UUID?)? =
         gate.withLock {
-            val vacancy = slot as? Slot.Empty ?: return null
+            val vacancy = slot as? Slot.Loaded ?: return null
+            if (savedHosts.isNotEmpty()) return null
             val submit: suspend (SetupInput) -> UUID? = { save(vacancy, it) }
             submit
         }
 
     private suspend fun save(
-        vacancy: Slot.Empty,
+        vacancy: Slot.Loaded,
         input: SetupInput,
     ): UUID? =
         gate.withLock {
@@ -174,15 +175,16 @@ internal class SavedHostOwner(
                 }
             val id = UUID.randomUUID()
             withContext(dispatcher) { saveProfile(id, profile) }
-            slot = newSaved(id, profile)
+            savedHosts[id] = newSaved(id, profile)
+            slot = Slot.Loaded()
             id
         }
 
-    suspend fun profileSummary(): ProfileSummary? = gate.withLock { (slot as? Slot.Saved)?.profile }
+    suspend fun profileSummary(id: UUID): ProfileSummary? = gate.withLock { admitted(id)?.profile }
 
     suspend fun summary(id: UUID): Flow<ForegroundConnection.Summary>? = gate.withLock { admitted(id)?.foreground?.summary }
 
-    /** Observe the admitted slot without opening a transport, even after Core EOF. */
+    /** Observe an admitted host without opening a transport, even after Core EOF. */
     suspend fun observe(id: UUID): Flow<ForegroundConnection.Access>? = gate.withLock { admitted(id)?.foreground?.access }
 
     suspend fun connect(id: UUID): Flow<ForegroundConnection.Access>? =
@@ -235,10 +237,11 @@ internal class SavedHostOwner(
                 val current = slot
                 val claim =
                     when (current) {
-                        is Slot.Saved -> {
-                            if (pendingOnly || current.id != expectedId) return false
-                            current.foreground.revoke()
-                            current.id to current
+                        is Slot.Loaded -> {
+                            if (pendingOnly || expectedId == null) return false
+                            val saved = savedHosts.remove(expectedId) ?: return false
+                            saved.foreground.revoke()
+                            expectedId to saved
                         }
 
                         is Slot.PendingRemoval -> {
@@ -261,25 +264,25 @@ internal class SavedHostOwner(
                 gate.withLock { slot = Slot.PendingRemoval(id) }
                 throw failure
             }
-            gate.withLock { slot = if (draining == null) Slot.Unloaded else Slot.Empty() }
+            gate.withLock { slot = if (draining == null && savedHosts.isEmpty()) Slot.Unloaded else Slot.Loaded() }
         }
         return true
     }
 
     private suspend fun stopAndJoinConsumers(id: UUID) {
-        val saved = gate.withLock { (slot as? Slot.Busy)?.removing?.takeIf { it.id == id } } ?: return
+        val saved = gate.withLock { (slot as? Slot.Busy)?.removing?.takeIf { it.profile.id == id } } ?: return
         saved.chat.cancel()
         saved.foreground.close()
         saved.chat.join()
     }
 
-    private fun admitted(id: UUID): Slot.Saved? = (slot as? Slot.Saved)?.takeIf { it.id == id }
+    private fun admitted(id: UUID): Saved? = savedHosts[id]
 
     private fun newSaved(
         id: UUID,
         profile: HostProfile,
-    ): Slot.Saved =
-        Slot.Saved(
+    ): Saved =
+        Saved(
             ProfileSummary(id, profile.host, profile.port, profile.username, profile.pinFingerprint()),
             ForegroundConnection(
                 id,

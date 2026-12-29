@@ -1001,7 +1001,7 @@ private class HoldDispatches(
 
 private fun JsonObject.field(name: String) = getValue(name).jsonPrimitive.content
 
-private class BridgeReply(
+internal class BridgeReply(
     private val reply: suspend (JsonObject) -> String?,
 ) : ByteStreamTransport {
     private lateinit var request: JsonObject

@@ -121,7 +121,7 @@ private fun LauncherScreen(
     startConnection: (UUID) -> Boolean,
 ) {
     val state = model.state.collectAsState().value
-    val canStart = SshConnectionService.canStart.collectAsState(initial = false).value
+    val requestedHosts = SshConnectionService.requestedHostIds.collectAsState(initial = emptySet()).value
     val pendingRemoval = state.pendingRemoval
     val savedHostId = state.id
     val setupDraft = state.setupDraft
@@ -235,7 +235,7 @@ private fun LauncherScreen(
                                     ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED -> {
                                         Button(
                                             onClick = { model.connect(startConnection) },
-                                            enabled = controls.connect && canStart,
+                                            enabled = controls.connect && savedHostId !in requestedHosts,
                                             modifier = Modifier.testTag("connect"),
                                         ) { Text("Connect") }
                                     }

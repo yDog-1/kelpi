@@ -14,6 +14,7 @@ import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.session.ForegroundConnection.Status
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -26,8 +27,8 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 internal class SshConnectionService : Service() {
-    private var session: Session? = null
-    private var draining: Job? = null
+    private val sessions = linkedMapOf<UUID, Session>()
+    private val draining = mutableMapOf<UUID, Job>()
     private var latestStartId = 0
     private var stopped = false
     private var destroyed = false
@@ -46,16 +47,15 @@ internal class SshConnectionService : Service() {
             }
 
             ACTION_REFRESH_NOTIFICATION -> {
-                val active = session
-                if (active != null && active.request.token == intent.data) {
+                if (sessions.values.any { it.request.token == intent.data }) {
                     // Android can keep an already-running service's notification hidden after a grant.
-                    startForeground(NOTIFICATION_ID, notification(active.action))
+                    refreshForeground()
                 }
             }
 
             ACTION_DISCONNECT -> {
-                val active = session
-                if (active != null && active.request.token == intent.data) {
+                val active = sessions.values.firstOrNull { it.request.token == intent.data }
+                if (active != null) {
                     Log.i(TAG, "Disconnect requested from notification")
                     retire(active)
                 }
@@ -66,22 +66,23 @@ internal class SshConnectionService : Service() {
     }
 
     private fun acceptStart(intent: Intent) {
-        if (session != null) return
-        val request = requested?.takeIf { it.token == intent.data }
+        val request = requests.value.values.firstOrNull { it.token == intent.data && it.id !in sessions }
         var action: PendingIntent? = null
         try {
             action = request?.let(::disconnectAction)
             // Even an expired start intent must satisfy Android's foreground deadline.
-            startForeground(NOTIFICATION_ID, notification(action))
+            startForeground(NOTIFICATION_ID, notification(sessions.values.firstOrNull()?.action ?: action))
         } catch (_: RuntimeException) {
             action?.cancel()
-            if (request != null) requested = null
+            if (request != null) forget(request)
             Log.w(TAG, "Could not promote SSH connection service")
             return
         }
         if (request != null) {
             Log.i(TAG, "SSH connection service entered foreground")
-            session = Session(request, checkNotNull(action))
+            val active = Session(request, checkNotNull(action))
+            sessions[request.id] = active
+            active.work.start()
         }
     }
 
@@ -92,9 +93,9 @@ internal class SshConnectionService : Service() {
         var attempted = false
 
         val work =
-            scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    cleanup?.join()
+                    cleanup[request.id]?.join()
                     val owner = SavedHostOwner.get(applicationContext)
                     attempted = true
                     owner.connect(request.id)?.first { it.summary.status in terminalStatuses }
@@ -104,41 +105,54 @@ internal class SshConnectionService : Service() {
                 } catch (_: Exception) {
                     Log.w(TAG, "SSH connection service failed")
                 } finally {
-                    if (session === this@Session) retire(this@Session)
+                    if (sessions[request.id] === this@Session) retire(this@Session)
                 }
             }
     }
 
     private fun retire(active: Session) {
-        session = null
-        requested = null
+        val id = active.request.id
+        val showing = sessions.values.firstOrNull() === active
+        sessions.remove(id)
+        forget(active.request)
         active.action.cancel()
         active.work.cancel()
-        val previousCleanup = cleanup
+        val previousCleanup = cleanup[id]
         // The owner outlives this service, so teardown must survive onDestroy.
         val shutdown =
-            scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     previousCleanup?.join()
                     active.work.join()
-                    if (active.attempted) SavedHostOwner.get(applicationContext).disconnect(active.request.id)
+                    if (active.attempted) SavedHostOwner.get(applicationContext).disconnect(id)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     Log.w(TAG, "SSH connection service cleanup failed")
                 } finally {
                     val job = currentCoroutineContext()[Job]
-                    if (cleanup === job) cleanup = null
-                    if (draining === job) draining = null
+                    if (cleanup[id] === job) cleanup.remove(id)
+                    if (draining[id] === job) draining.remove(id)
                     stopIfIdle()
                 }
             }
-        cleanup = shutdown
-        draining = shutdown
+        cleanup[id] = shutdown
+        draining[id] = shutdown
+        shutdown.start()
+        if (showing && !destroyed && sessions.isNotEmpty()) refreshForeground()
+    }
+
+    // Keep the existing single notification. Its action always belongs to one live request.
+    private fun refreshForeground() {
+        try {
+            startForeground(NOTIFICATION_ID, notification(sessions.values.firstOrNull()?.action))
+        } catch (_: RuntimeException) {
+            Log.w(TAG, "Could not refresh the SSH connection notification")
+        }
     }
 
     private fun stopIfIdle() {
-        if (destroyed || stopped || requested != null || session != null || draining != null) return
+        if (destroyed || stopped || requests.value.isNotEmpty() || sessions.isNotEmpty() || draining.isNotEmpty()) return
         if (stopSelfResult(latestStartId)) {
             stopped = true
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -149,8 +163,8 @@ internal class SshConnectionService : Service() {
     override fun onDestroy() {
         destroyed = true
         if (!stopped) {
-            requested = null
-            session?.let(::retire)
+            requests.value = emptyMap()
+            sessions.values.toList().forEach(::retire)
             Log.i(TAG, "SSH connection service destroyed")
         }
         super.onDestroy()
@@ -198,20 +212,18 @@ internal class SshConnectionService : Service() {
         private val terminalStatuses = setOf(Status.DISCONNECTED, Status.FAILED, Status.CLOSED)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-        // In-memory, main-thread-only admission and teardown for the single saved host.
-        private val requests = MutableStateFlow<Request?>(null)
-        private var requested: Request?
-            get() = requests.value
-            set(value) {
-                requests.value = value
-            }
+        // Main-thread-only admission and teardown, keyed by saved host rather than by service.
+        private val requests = MutableStateFlow<Map<UUID, Request>>(emptyMap())
+        val requestedHostIds = requests.map { it.keys }.distinctUntilChanged()
+        private val cleanup = mutableMapOf<UUID, Job>()
 
-        val canStart = requests.map { it == null }.distinctUntilChanged()
-        private var cleanup: Job? = null
+        private fun forget(request: Request) {
+            if (requests.value[request.id] === request) requests.value = requests.value - request.id
+        }
 
         @MainThread
         fun refreshNotification(context: Context) {
-            val request = requested ?: return
+            val request = requests.value.values.firstOrNull() ?: return
             try {
                 context.startService(
                     Intent(context, SshConnectionService::class.java).setAction(ACTION_REFRESH_NOTIFICATION).setData(request.token),
@@ -226,9 +238,9 @@ internal class SshConnectionService : Service() {
             context: Context,
             id: UUID,
         ): Boolean {
-            if (requested != null) return false
+            if (id in requests.value) return false
             val request = Request(id)
-            requested = request
+            requests.value = requests.value + (id to request)
             try {
                 checkNotNull(
                     context.startForegroundService(
@@ -236,7 +248,7 @@ internal class SshConnectionService : Service() {
                     ),
                 )
             } catch (failure: RuntimeException) {
-                requested = null
+                forget(request)
                 throw failure
             }
             return true
