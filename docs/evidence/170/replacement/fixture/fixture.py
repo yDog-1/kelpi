@@ -339,6 +339,7 @@ if __name__ == '__main__':
         raise SystemExit(0)
     actions = {'start': start, 'snapshot': snapshot, 'stop': stop, 'exit-original': exit_original,
                'start-replacement': start_replacement, 'replacement': lambda: snapshot(replacement=True),
+               'metadata-start': lambda: start(activity=True),
                'removal-start': lambda: start(shared_space=True), 'remove-terminal': remove_terminal,
                'after-removal': lambda: snapshot(after_removal=True)}
     if len(sys.argv) != 2 or sys.argv[1] not in actions:

@@ -72,6 +72,7 @@ ssh-keygen -lf server.pub >/dev/null
 lease_verify_vm
 ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
 start=start
+if [[ $MODE == metadata ]]; then start=metadata-start; fi
 if [[ $MODE == removal ]]; then start=removal-start; fi
 if [[ $MODE == status && ! $GET_ONCE ]]; then start=status-start; fi
 if [[ $LIVE_ACTIVITY ]]; then start='status-start activity'; fi
@@ -101,7 +102,7 @@ if [[ $MODE == lease-only ]]; then
   echo 'LEASE PREFLIGHT PASS: no APK supplied or installed'
   exit 0
 fi
-[[ ( $MODE == product || $MODE == status || $MODE == removal ) && -f app-debug.apk ]]
+[[ ( $MODE == product || $MODE == metadata || $MODE == status || $MODE == removal ) && -f app-debug.apk ]]
 stage=candidate-install
 "${device[@]}" reverse --no-rebind tcp:22222 tcp:22222
 routed=1
@@ -282,12 +283,23 @@ CHECK
   product='PASS: actual Core terminal removal reflected in both scopes; surviving Pi and exact draft unchanged; zero prompt delivery'
   exit 0
 fi
+if [[ $MODE == metadata ]]; then
+  stage=original-agent-pin-and-live-unread
+  python3 -EBs drive.py metadata-pin
+  ssh_guest 'inbox-lease status-open-dialog'
+  python3 -EBs drive.py metadata-unread
+  ssh_guest 'inbox-lease status-dismiss-dialog'
+fi
 stage=original-inbox-and-unsent-draft
 python3 -EBs drive.py write
 snapshot before-exit
 stage=normal-pi-exit-same-terminal
 ssh_guest 'inbox-lease exit-original'
 python3 -EBs drive.py removed
+if [[ $MODE == metadata ]]; then
+  stage=original-row-omission
+  python3 -EBs drive.py metadata-omitted
+fi
 stage=normal-replacement-same-terminal
 ssh_guest 'inbox-lease start-replacement' > replacement-before.json
 printf 'Host sample replacement-before: %s\n' "$(<replacement-before.json)"
@@ -309,4 +321,8 @@ ssh_guest 'inbox-lease replacement' > replacement-after.json
 printf 'Host sample replacement-after: %s\n' "$(<replacement-after.json)"
 cmp replacement-before.json replacement-after.json
 stage=complete
-product='PASS: same-terminal Pi replacement; old route unavailable without composer or Send; refreshed Inbox required explicit tap; replacement composer empty; no session-history writes or model requests'
+if [[ $MODE == metadata ]]; then
+  product='PASS: original Pi pinned and unread; old route unavailable and row omitted; same-address replacement unpinned and read, opened only by explicit tap; empty composer; no history writes or model requests'
+else
+  product='PASS: same-terminal Pi replacement; old route unavailable without composer or Send; refreshed Inbox required explicit tap; replacement composer empty; no session-history writes or model requests'
+fi

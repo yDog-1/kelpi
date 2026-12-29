@@ -68,6 +68,12 @@
     <string name="draft_saved">Draft saved</string>
     <string name="draft_saving">Saving draft…</string>
     <string name="inbox_title">Inbox</string>
+    <string name="inbox_pinned">Pinned</string>
+    <string name="inbox_unread">Unread</string>
+    <string name="inbox_actions">Actions</string>
+    <string name="inbox_pin">Pin</string>
+    <string name="inbox_unpin">Unpin</string>
+    <string name="inbox_mark_read">Mark read</string>
     <string name="inbox_empty">No agents available</string>
     <string name="inbox_empty_checking">Checking terminals for agents…</string>
     <string name="inbox_empty_unavailable">Agent list unavailable. Refresh or reconnect to check for agents.</string>

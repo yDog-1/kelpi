@@ -4,6 +4,9 @@ import android.content.Context
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.host.HostRemoval
 import jp.ydog.kelpi.host.SetupInput
+import jp.ydog.kelpi.inbox.InboxMetadata
+import jp.ydog.kelpi.inbox.MemoryInboxMetadata
+import jp.ydog.kelpi.inbox.PreferenceInboxMetadata
 import jp.ydog.kelpi.persistence.AppDraftOwners
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftOwners
@@ -59,6 +62,7 @@ internal class SavedHostOwner(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val saveProfile: (UUID, HostProfile) -> Unit = profiles::save,
     private val chatDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val inboxMetadata: InboxMetadata = MemoryInboxMetadata(),
 ) {
     data class ProfileSummary(
         val id: UUID,
@@ -95,7 +99,10 @@ internal class SavedHostOwner(
     private val removal =
         HostRemoval(
             profiles.removalRecords(),
-            { id -> drafts.removeHost(HostProfileId(id.toString())) },
+            { id ->
+                drafts.removeHost(HostProfileId(id.toString()))
+                withContext(dispatcher) { inboxMetadata.removeHost(id) }
+            },
             ::stopAndJoinConsumers,
             dispatcher,
         )
@@ -279,6 +286,7 @@ internal class SavedHostOwner(
                 lifetime,
                 chatDispatcher,
                 { drafts.forHost(HostProfileId(id.toString())) },
+                inboxMetadata = inboxMetadata,
                 open = open,
             ),
             SupervisorJob(lifetime.coroutineContext[Job]),
@@ -294,6 +302,7 @@ internal class SavedHostOwner(
                 AppDraftOwners.get(context.applicationContext),
                 CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 savedHostOpener(SavedHostSsh(context.applicationContext)),
+                inboxMetadata = PreferenceInboxMetadata(context.applicationContext),
             ).also { owner = it }
     }
 }

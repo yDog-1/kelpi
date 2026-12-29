@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 ulimit -c 0
-usage() { echo 'Usage: bash run.sh [--terminal-removal | --history-activity | --activity | --status | --status-diagnostics {fault|no-fault} | --get-once {baseline|fixed}] CANDIDATE.apk EXPECTED_SHA256 SOURCE_COMMIT | --lease-only' >&2; exit 2; }
+usage() { echo 'Usage: bash run.sh [--metadata | --terminal-removal | --history-activity | --activity | --status | --status-diagnostics {fault|no-fault} | --get-once {baseline|fixed}] CANDIDATE.apk EXPECTED_SHA256 SOURCE_COMMIT | --lease-only' >&2; exit 2; }
 [[ $EUID != 0 ]] || usage
 src=$(dirname "$(readlink -f "$0")")
 repo=$(realpath "$src/../../../..")
@@ -13,6 +13,7 @@ get_once=
 activity=
 history_activity=
 case ${1-} in
+  --metadata) mode=metadata; shift ;;
   --terminal-removal) mode=removal; shift ;;
   --history-activity) mode=status; history_activity=1; witness=1; shift ;;
   --activity) mode=status; activity=1; witness=1; shift ;;

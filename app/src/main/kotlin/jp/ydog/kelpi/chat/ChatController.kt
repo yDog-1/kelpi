@@ -3,6 +3,7 @@ package jp.ydog.kelpi.chat
 import jp.ydog.kelpi.history.HistoryCursor
 import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
+import jp.ydog.kelpi.inbox.InboxTracker
 import jp.ydog.kelpi.persistence.DRAFT_MAX_LENGTH
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -60,6 +62,7 @@ internal class ChatController(
     private val trust: StateFlow<HostTrustState>,
     private val recovery: ChatRecovery? = null,
     val savedHistory: SavedPiHistory? = null,
+    val inbox: InboxTracker? = null,
 ) {
     private data class SelectedTerminal(
         val id: TerminalId,
@@ -143,6 +146,14 @@ internal class ChatController(
         ) { _, _, _, _, _ -> currentView() }.stateIn(scope, SharingStarted.Eagerly, currentView())
 
     init {
+        if (inbox != null) {
+            scope.launch {
+                state.collect { view ->
+                    val freshness = if (view.trustFailure == null) view.inventoryFreshness else InventoryFreshness.STALE
+                    inbox.update(view.sessions, freshness, view.phases)
+                }
+            }
+        }
         val pendingDrafts =
             local.value.attempts
                 .filter { (key, attempt) ->
@@ -198,6 +209,18 @@ internal class ChatController(
         navigate(SpaceScope.Flat, option, exactAgent = agent)
         return true
     }
+
+    fun toggleInboxPin(agent: ChatSessionKey) {
+        if (canEditInboxAgent(agent)) inbox?.togglePin(agent)
+    }
+
+    fun markInboxRead(agent: ChatSessionKey) {
+        if (canEditInboxAgent(agent)) inbox?.markRead(agent)
+    }
+
+    private fun canEditInboxAgent(agent: ChatSessionKey): Boolean =
+        scope.isActive && trust.value.trustFailure == null && client.inventoryFreshness.value == InventoryFreshness.CURRENT &&
+            client.sessions.value.singleOrNull { it.chat?.key == agent } != null
 
     fun selectScope(
         previous: SpaceScope,
