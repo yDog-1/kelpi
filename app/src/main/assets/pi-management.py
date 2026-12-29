@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 BRIDGE = 'kelpi-bridge.ts'
+BASELINE = frozenset(('identity', 'prompt-v4', 'status'))
 MARKER = 'user.kelpi.pi-release'
 LOADER_MARKER = 'user.kelpi.pi-loader-v1'
 LIMIT = 1024 * 1024
@@ -308,11 +309,12 @@ def publish(fd, staged_fd, destination):
 
 
 def reconcile(request):
-    path, url, digest, offered, required, write = (request[k] for k in (
-        'directory', 'url', 'sha256', 'capabilities', 'required', 'write',
+    path, url, digest, offered, operation, required, write = (request[k] for k in (
+        'directory', 'url', 'sha256', 'capabilities', 'operation', 'required', 'write',
     ))
     release = re.fullmatch(RELEASE, url)
-    if not release or not sha_ok(digest) or not required or type(write) is not bool:
+    if (not release or not sha_ok(digest) or not isinstance(required, dict) or not BASELINE <= required.keys()
+            or not isinstance(operation, str) or operation not in required or type(write) is not bool):
         raise Refused('unknown')
     tag = release[1]
     fd = directory(path)
@@ -326,10 +328,15 @@ def reconcile(request):
             return 'compatible'
         if not write:
             return 'insufficient' if old else 'missing'
-        # Keep every existing operation and schema, not just the triggering operation.
-        if not supports(offered, required) or (old and not supports(offered, old.schemas)):
+        if not supports(offered, required):
             return 'insufficient'
         if old:
+            # Only the freshly probed optional operation may change to its required
+            # schema. Other operations, including the baseline wire contract, stay exact.
+            preserved = {key: schema for key, schema in old.schemas.items()
+                         if key != operation or key in BASELINE}
+            if not supports(offered, preserved):
+                return 'insufficient'
             if old.version >= release_version(tag):
                 return 'conflict'
             if not old.installation:

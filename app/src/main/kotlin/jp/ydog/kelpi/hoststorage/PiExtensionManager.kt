@@ -206,6 +206,7 @@ private fun request(
                 put("url", url)
                 put("sha256", digest)
                 put("capabilities", schemas)
+                put("operation", operation.wireName)
                 put("required", buildJsonObject { required.forEach { put(it.wireName, it.schema) } })
                 put("write", write)
             }.toString() + "\n"

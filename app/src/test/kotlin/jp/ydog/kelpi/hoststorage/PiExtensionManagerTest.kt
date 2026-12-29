@@ -70,7 +70,7 @@ class PiExtensionManagerTest {
             assertEquals(Result.ReloadRequired, manager.reconcile(a.permission, PiOperation.History, b.session))
             assertRequest(a, false)
             assertEquals(Result.Compatible, manager.reconcile(a.permission, PiOperation.Activity, a.session))
-            assertRequest(a, false)
+            assertRequest(a, false, PiOperation.Activity)
             assertEquals(
                 Result.NotAuthorized,
                 manager.reconcile(a.permission.copy(profileId = b.permission.profileId), PiOperation.History, a.session),
@@ -78,6 +78,15 @@ class PiExtensionManagerTest {
             assertEquals(3, a.management.size)
             assertEquals(1, b.management.size)
             assertTrue((a.probes + b.probes).all { it.closed && it.input.toString("UTF-8") == "{\"op\":\"identity\",\"version\":4}\n" })
+        }
+
+    @Test
+    fun `a confirmed incompatible schema names only the selected operation for repair`() =
+        runBlocking {
+            a.probeResponse = a.identity("\"branch-page-old\"")
+            val manager = manager(ssh())
+            assertEquals(Result.ReloadRequired, manager.reconcile(a.permission, PiOperation.History, a.session))
+            assertRequest(a, true)
         }
 
     @Test
@@ -167,10 +176,13 @@ class PiExtensionManagerTest {
     private fun assertRequest(
         endpoint: Endpoint,
         write: Boolean,
+        operation: PiOperation = PiOperation.History,
     ) {
         val stream = endpoint.management.last()
         val request = Json.parseToJsonElement(stream.input.toString("UTF-8")).jsonObject
         assertEquals(JsonPrimitive(endpoint.permission.extensionDirectory), request["directory"])
+        assertEquals(JsonPrimitive(operation.wireName), request["operation"])
+        assertEquals(JsonPrimitive(operation.schema), request.getValue("required").jsonObject[operation.wireName])
         assertEquals(JsonPrimitive(write), request["write"])
         assertTrue(stream.closed)
     }

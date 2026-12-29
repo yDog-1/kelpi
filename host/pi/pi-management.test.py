@@ -77,7 +77,8 @@ class ManagementTest(unittest.TestCase):
         return self.bridge(host).parent / f'.kelpi-release-{tag}.slot'
 
     def start(self, host=0, tag='v2.0.0', write=True, source=FULL, block=False,
-              wrong_pin=False, directory=None, offered=FULL, at_commit=False, required=FULL, raw=None):
+              wrong_pin=False, directory=None, offered=FULL, at_commit=False, required=FULL,
+              operation='history-v1', raw=None):
         name, home, config, _ = self.hosts[host]
         content = raw if raw is not None else payload(source)
         expected = raw if raw is not None else payload(offered)
@@ -133,7 +134,7 @@ main()
         self.addCleanup(self.cleanup_process, process)
         request = dict(directory=str(path), url=f'https://github.com/yDog-1/kelpi/releases/download/{tag}/kelpi-bridge-{tag}.ts',
                        sha256=hashlib.sha256(expected).hexdigest(), capabilities=offered,
-                       required=required, write=write)
+                       operation=operation, required=required, write=write)
         if not wrong_pin:
             process.stdin.write(json.dumps(request).encode() + b'\n')
             process.stdin.flush()
@@ -196,15 +197,16 @@ main()
         self.assertIn(LOADER_MARKER.decode(), os.listxattr(self.bridge(0)))
         self.assertFalse(self.slot().exists())
 
-    def install_seed(self, host=0):
-        self.line(self.start(host=host, tag='v1.0.0', offered=BASE, required=BASE, source=BASE), 'installed')
+    def install_seed(self, host=0, schemas=BASE):
+        self.line(self.start(host=host, tag='v1.0.0', offered=schemas, required=BASE, source=schemas,
+                             operation='identity'), 'installed')
         return self.bridge(host).read_bytes()
 
     def test_managed_update_is_append_only_and_idempotent(self):
         seed = self.install_seed()
         first = self.bridge(0).stat().st_ino
-        self.line(self.start(tag='v1.0.0', required=BASE), 'compatible')
-        self.line(self.start(required=BASE), 'compatible')
+        self.line(self.start(tag='v1.0.0', required=BASE, operation='identity'), 'compatible')
+        self.line(self.start(required=BASE, operation='identity'), 'compatible')
         self.assertEqual(self.downloads(), 1)
         proc = self.start(block=True)
         self.line(proc, 'fetching')
@@ -218,6 +220,40 @@ main()
         self.assertEqual(self.bridge(0).stat().st_ino, first)
         self.assertEqual(self.bridge(0).read_bytes(), seed)
         self.assertEqual(self.slot().read_bytes(), payload(FULL))
+
+    def test_managed_upgrade_can_change_the_selected_optional_schema(self):
+        old = {**BASE, 'history-v1': 'branch-page-old', 'activity': 'pi-activity-v1'}
+        seed = self.install_seed(schemas=old)
+        offered = {**old, 'history-v1': FULL['history-v1']}
+        self.line(self.start(offered=offered, write=False), 'insufficient')
+        self.assertEqual(self.downloads(), 1)
+        self.line(self.start(offered=offered, source=offered), 'installed')
+        self.line(self.start(offered=offered, source=offered), 'compatible')
+        self.assertEqual(self.slot().read_bytes(), payload(offered))
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+        self.assertEqual(self.downloads(), 2)
+
+    def test_managed_upgrade_cannot_drop_or_change_an_unrelated_schema(self):
+        old = {**BASE, 'history-v1': 'branch-page-old', 'activity': 'pi-activity-v1'}
+        seed = self.install_seed(schemas=old)
+        for offered in (FULL, {**FULL, 'activity': 'pi-activity-other'}):
+            with self.subTest(offered=offered):
+                self.line(self.start(offered=offered, source=offered), 'insufficient')
+        # Even listing another capability as required does not authorize a
+        # second transition alongside the one selected by the live probe.
+        offered = {**FULL, 'activity': 'pi-activity-other'}
+        self.line(self.start(offered=offered, source=offered, required=offered), 'insufficient')
+        self.assertEqual(self.downloads(), 1)
+        self.assertFalse(self.slot().exists())
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+
+    def test_managed_upgrade_cannot_change_baseline_even_if_selected(self):
+        seed = self.install_seed()
+        offered = {**BASE, 'status': 'settlement-other'}
+        self.line(self.start(offered=offered, source=offered, required=offered, operation='status'), 'insufficient')
+        self.assertEqual(self.downloads(), 1)
+        self.assertFalse(self.slot().exists())
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
 
     def test_interruption_and_wrong_hash_preserve_managed_seed(self):
         seed = self.install_seed()
