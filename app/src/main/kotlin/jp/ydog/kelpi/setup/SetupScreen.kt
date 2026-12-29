@@ -2,6 +2,7 @@ package jp.ydog.kelpi.setup
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -48,7 +49,9 @@ internal fun SetupScreen(
     onChooseConfig: () -> Unit,
     onSubmit: (SetupInput) -> Unit,
     onNotificationSettings: () -> Unit,
+    onCancelAdd: (() -> Unit)? = null,
 ) {
+    if (onCancelAdd != null) BackHandler { if (!saving) onCancelAdd() }
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -106,7 +109,12 @@ internal fun SetupScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("SSH setup", style = MaterialTheme.typography.headlineMedium)
-        Text("Save this host and connect using the verified fingerprint.")
+        if (onCancelAdd == null) {
+            Text("Save this host and connect using the verified fingerprint.")
+        } else {
+            Text("Save another host using the verified fingerprint. Connect to it from Saved hosts when ready.")
+            TextButton(onClick = onCancelAdd, enabled = !saving) { Text("Cancel") }
+        }
         TextButton(
             onClick = onNotificationSettings,
             modifier = Modifier.testTag("notification-settings"),
@@ -219,6 +227,14 @@ internal fun SetupScreen(
             },
             enabled = !saving && operation == null && validation is SetupValidation.Valid,
             modifier = Modifier.testTag("save-connect"),
-        ) { Text(if (saving) "Saving…" else "Save & Connect") }
+        ) {
+            Text(
+                when {
+                    saving -> "Saving…"
+                    onCancelAdd != null -> "Save host"
+                    else -> "Save & Connect"
+                },
+            )
+        }
     }
 }

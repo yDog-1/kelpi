@@ -108,7 +108,7 @@ internal class SavedHostOwner(
             dispatcher,
         )
 
-    /** Admit saved profiles after startup cleanup and return the default host for the single-host launcher. */
+    /** Admit saved profiles after startup cleanup and return the default host. */
     suspend fun load(): UUID? {
         val loading = Slot.Busy()
         gate.withLock {
@@ -133,7 +133,8 @@ internal class SavedHostOwner(
                     profiles.ids().sorted().associateWith { id -> checkNotNull(profiles.load(id)) }
                 }
             return gate.withLock {
-                records.forEach { (id, profile) -> savedHosts[id] = newSaved(id, profile) }
+                // An unconfirmed add may have persisted its record. Reconcile it without replacing live hosts.
+                records.forEach { (id, profile) -> savedHosts.getOrPut(id) { newSaved(id, profile) } }
                 slot = Slot.Loaded()
                 savedHosts.keys.firstOrNull()
             }
@@ -144,21 +145,21 @@ internal class SavedHostOwner(
         }
     }
 
-    /** One setup callback for the current vacancy. A failed save requires [load] and a new callback. */
-    suspend fun setup(): (suspend (SetupInput) -> UUID?)? =
+    /** One setup callback for the current loaded slot. A failed save requires [load] and a new callback. */
+    suspend fun setup(addingHost: Boolean = false): (suspend (SetupInput) -> UUID?)? =
         gate.withLock {
-            val vacancy = slot as? Slot.Loaded ?: return null
-            if (savedHosts.isNotEmpty()) return null
-            val submit: suspend (SetupInput) -> UUID? = { save(vacancy, it) }
+            val loaded = slot as? Slot.Loaded ?: return null
+            if (savedHosts.isNotEmpty() != addingHost) return null
+            val submit: suspend (SetupInput) -> UUID? = { save(loaded, it) }
             submit
         }
 
     private suspend fun save(
-        vacancy: Slot.Loaded,
+        loaded: Slot.Loaded,
         input: SetupInput,
     ): UUID? =
         gate.withLock {
-            if (slot !== vacancy) return null
+            if (slot !== loaded) return null
             slot = Slot.Unloaded
             val pem = input.credential.privateKeyPem()
             val profile =

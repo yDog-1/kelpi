@@ -320,6 +320,43 @@ class SavedHostOwnerTest {
         }
 
     @Test
+    fun `reloading an unconfirmed add admits the saved record without replacing a live connection`() =
+        ownerTest {
+            var unconfirmed: UUID? = null
+            val transports = mutableListOf<CoreReplies>()
+            val owner =
+                owner(
+                    save = { id, profile ->
+                        val adding = profiles.ids().isNotEmpty()
+                        profiles.save(id, profile)
+                        if (adding) {
+                            unconfirmed = id
+                            throw IOException("lost result")
+                        }
+                    },
+                ) { _, command ->
+                    if (command != Command.CORE) throw IOException("The test terminal has no Pi socket")
+                    CoreReplies().also(transports::add)
+                }
+            val (first) = create(owner)
+            val original = checkNotNull(owner.connect(first)).first { it.live != null }.live
+            val add = checkNotNull(owner.setup(addingHost = true))
+            expectIOException { add(setupInput()) }
+            assertEquals(first, owner.load())
+            assertEquals(
+                setOf(first, unconfirmed),
+                owner
+                    .observeSavedHosts()
+                    .keys
+                    .map { it.id }
+                    .toSet(),
+            )
+            assertTrue(original === checkNotNull(owner.observe(first)).first().live)
+            assertFalse(transports.single().closed)
+            assertNull(add(setupInput()))
+        }
+
+    @Test
     fun `profile and drafts survive reload until confirmed removal`() =
         ownerTest {
             val (id) = create(owner())

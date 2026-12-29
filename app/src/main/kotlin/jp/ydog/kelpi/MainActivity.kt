@@ -32,6 +32,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +44,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.inbox.ConnectedInbox
+import jp.ydog.kelpi.inbox.InboxHost
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.SetupScreen
 import jp.ydog.kelpi.setup.readSshConfigDocument
@@ -130,6 +132,7 @@ private fun LauncherScreen(
     var removalSubject by remember { mutableStateOf<UUID?>(null) }
     var notificationSettingsOpen by remember { mutableStateOf(false) }
     var inboxOpen by remember(savedHostId) { mutableStateOf(false) }
+    var hostPickerOpen by remember { mutableStateOf(false) }
     val openInbox = { inboxOpen = true }
     val terminalComposer = model.terminalComposer
     Scaffold { padding ->
@@ -169,6 +172,7 @@ private fun LauncherScreen(
                         onChooseConfig = chooseConfig,
                         onSubmit = { model.save(it, startConnection) },
                         onNotificationSettings = { notificationSettingsOpen = true },
+                        onCancelAdd = if (savedHostId != null) model::cancelAddHost else null,
                     )
                 }
 
@@ -196,7 +200,7 @@ private fun LauncherScreen(
                             terminal != null,
                             trust,
                         )
-                    BoxWithConstraints(if (controls.showConnected) Modifier.fillMaxSize().imePadding() else Modifier) {
+                    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
                         val compact = controls.showConnected && maxHeight < 480.dp
                         val hostControls =
                             if (compact) {
@@ -204,7 +208,7 @@ private fun LauncherScreen(
                             } else {
                                 Modifier
                             }
-                        Column {
+                        Column(if (controls.showConnected) Modifier else Modifier.verticalScroll(rememberScrollState())) {
                             Column(
                                 hostControls.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -234,7 +238,7 @@ private fun LauncherScreen(
                                     )
                                     if (controls.refreshTrust) {
                                         Button(
-                                            onClick = model::retryTrust,
+                                            onClick = { model.retryTrust(savedHostId) },
                                             modifier = Modifier.testTag("refresh-trust"),
                                         ) { Text("Refresh same pin") }
                                     }
@@ -242,7 +246,7 @@ private fun LauncherScreen(
                                 when (status) {
                                     ForegroundConnection.Status.DISCONNECTED, ForegroundConnection.Status.FAILED -> {
                                         Button(
-                                            onClick = { model.connect(startConnection) },
+                                            onClick = { model.connect(savedHostId, startConnection) },
                                             enabled = controls.connect && savedHostId !in requestedHosts,
                                             modifier = Modifier.testTag("connect"),
                                         ) { Text("Connect") }
@@ -253,7 +257,7 @@ private fun LauncherScreen(
                                     ForegroundConnection.Status.READY,
                                     -> {
                                         Button(
-                                            onClick = model::disconnect,
+                                            onClick = { model.disconnect(savedHostId) },
                                             enabled = controls.disconnect,
                                             modifier = Modifier.testTag("disconnect"),
                                         ) { Text("Disconnect") }
@@ -264,6 +268,10 @@ private fun LauncherScreen(
                                     }
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = { hostPickerOpen = true },
+                                        enabled = !state.busy,
+                                    ) { Text("Saved hosts") }
                                     Button(
                                         onClick = { removalSubject = savedHostId },
                                         enabled = controls.remove,
@@ -281,7 +289,9 @@ private fun LauncherScreen(
                                 }
                             }
                             if (live != null && terminal != null && controls.showConnected) {
-                                OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope, terminalComposer, openInbox)
+                                key(savedHostId) {
+                                    OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope, terminalComposer, openInbox)
+                                }
                             } else {
                                 TextButton(onClick = openInbox) { Text(stringResource(R.string.inbox_title)) }
                             }
@@ -292,6 +302,21 @@ private fun LauncherScreen(
         }
     }
     TerminalComposerDialog(terminalComposer)
+    if (hostPickerOpen && savedHostId != null && pendingRemoval == null) {
+        SavedHostsDialog(
+            hosts = state.inboxHosts.values,
+            selected = savedHostId,
+            onSelect = { id ->
+                hostPickerOpen = false
+                model.selectHost(id)
+            },
+            onAdd = {
+                hostPickerOpen = false
+                model.addHost()
+            },
+            onDismiss = { hostPickerOpen = false },
+        )
+    }
     if (notificationSettingsOpen) {
         NotificationSettings(onDismiss = { notificationSettingsOpen = false })
     }
@@ -309,4 +334,42 @@ private fun LauncherScreen(
             dismissButton = { TextButton(onClick = { removalSubject = null }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun SavedHostsDialog(
+    hosts: Collection<InboxHost>,
+    selected: UUID,
+    onSelect: (UUID) -> Unit,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val duplicateNames =
+        hosts
+            .groupingBy { it.name }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Saved hosts") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                hosts.forEach { host ->
+                    val id = host.profile.id
+                    TextButton(onClick = { onSelect(id) }, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text(host.name)
+                            if (host.name in duplicateNames) {
+                                Text("Profile $id", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (id == selected) Text("Selected", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onAdd) { Text("Add host") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
