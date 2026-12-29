@@ -1706,11 +1706,13 @@ class DynamicCoreSessionsTest {
     fun failedPeerTerminalGetBlocksSendWithoutLosingExactAgentSelection() =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42), record("t2", 50)))
-            val catalog = MutableStateFlow(currentInventory("t1", "t2"))
+            val catalog = MutableStateFlow(CoreInventory(null, InventoryFreshness.UNKNOWN))
             val writes = mutableListOf<String>()
-            // Keep periodic refresh from consuming the one-shot peer error before send revalidates.
             val clock = ProbeClock()
             withSessions(core, setOf(42, 50), writes = writes, inventory = catalog, backgroundDispatcher = clock) { client ->
+                // Start with no current inventory so the startup refresh parks without sampling.
+                // Publishing now wakes it once; the frozen clock prevents a periodic second sample.
+                catalog.value = currentInventory("t1", "t2")
                 val (alpha, beta) = resolved(client).map { checkNotNull(it.chat) }
                 val controller = chatController(client)
                 val state = controller.state
