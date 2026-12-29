@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal class SetupConfigPick private constructor(
     val draft: SetupDraft,
+    val selectedHostId: UUID?,
     previous: ConfigPickState.Result?,
 ) {
     val id = UUID.randomUUID().toString()
@@ -62,8 +63,9 @@ internal class SetupConfigPick private constructor(
 
         fun start(
             draft: SetupDraft,
+            selectedHostId: UUID?,
             previous: ConfigPickState.Result?,
-        ): SetupConfigPick = SetupConfigPick(draft, previous).also { pending[it.id] = it }
+        ): SetupConfigPick = SetupConfigPick(draft, selectedHostId, previous).also { pending[it.id] = it }
 
         fun restore(id: String?): SetupConfigPick? = id?.let(pending::get)
     }

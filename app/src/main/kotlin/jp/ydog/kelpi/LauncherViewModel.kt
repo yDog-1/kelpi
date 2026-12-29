@@ -49,31 +49,31 @@ internal class LauncherViewModel(
         viewModelScope.launch { reload() }
     }
 
-    private suspend fun reload() {
+    private suspend fun reload(preferredId: UUID? = state.value.id) {
         currentCoroutineContext().ensureActive()
         observation?.cancel()
         submit = null
         try {
-            val id = owner.load()
+            val defaultId = owner.load()
             val pending = owner.pendingRemovalId()
-            val profile = if (id != null) owner.profileSummary(id) else null
-            val save = if (id == null && pending == null) owner.setup() else null
             val streams = owner.observeSavedHosts().map { (host, access) -> access.map { InboxHost(host, it) } }
             val hosts = if (streams.isEmpty()) null else combine(streams) { it.associateBy { host -> host.profile.id } }
             val initial = hosts?.first().orEmpty()
+            val pick = state.value.configPick
+            val id = (preferredId ?: pick?.selectedHostId)?.takeIf { pending == null && it in initial } ?: defaultId
+            val save = if (pending == null) owner.setup(addingHost = id != null) else null
             currentCoroutineContext().ensureActive()
             submit = save
-            val inSetup = id == null && pending == null
-            if (!inSetup) finishConfigPick()
-            val configPick = state.value.configPick
+            val configPick = pick?.takeIf { pending == null && it.selectedHostId == id }
+            if (configPick == null) finishConfigPick()
+            val inSetup = pending == null && (id == null || configPick != null)
             mutableState.value =
                 LauncherState(
                     loading = false,
                     id = id,
                     pendingRemoval = pending,
-                    profile = profile,
                     inboxHosts = initial,
-                    setupDraft = if (inSetup) state.value.setupDraft ?: configPick?.draft ?: SetupDraft() else null,
+                    setupDraft = if (inSetup) configPick?.draft ?: SetupDraft() else null,
                     configPick = configPick,
                     error = if (pending != null) REMOVAL_INCOMPLETE else null,
                 )
@@ -100,6 +100,26 @@ internal class LauncherViewModel(
         }
     }
 
+    fun selectHost(id: UUID) {
+        val current = state.value
+        if (current.loading || current.busy || current.pendingRemoval != null || current.setupDraft != null) return
+        if (id !in current.inboxHosts || id == current.id) return
+        mutableState.value = current.copy(id = id, error = null)
+    }
+
+    fun addHost() {
+        val current = state.value
+        if (current.loading || current.busy || current.id == null || current.setupDraft != null || submit == null) return
+        mutableState.value = current.copy(setupDraft = SetupDraft(), error = null)
+    }
+
+    fun cancelAddHost() {
+        val current = state.value
+        if (current.busy || current.id == null || current.setupDraft == null) return
+        finishConfigPick()
+        mutableState.value = state.value.copy(setupDraft = null)
+    }
+
     fun beginConfigPick(): Boolean {
         val current = state.value
         val draft = current.setupDraft ?: return false
@@ -107,7 +127,7 @@ internal class LauncherViewModel(
         val previous = pick?.state?.value
         if (current.busy || previous is ConfigPickState.Picking || previous == ConfigPickState.Reading) return false
         pick?.clear()
-        mutableState.value = current.copy(configPick = SetupConfigPick.start(draft, previous as? ConfigPickState.Result))
+        mutableState.value = current.copy(configPick = SetupConfigPick.start(draft, current.id, previous as? ConfigPickState.Result))
         return true
     }
 
@@ -143,7 +163,8 @@ internal class LauncherViewModel(
         start: suspend (UUID) -> Boolean,
     ) {
         val current = state.value
-        if (current.loading || current.busy) return
+        if (current.loading || current.busy || current.setupDraft == null) return
+        val connectAfterSave = current.id == null
         val save = submit ?: return
         submit = null
         finishConfigPick()
@@ -151,8 +172,8 @@ internal class LauncherViewModel(
         viewModelScope.launch {
             try {
                 val id = save(input)
-                reload()
-                if (id != null && state.value.id == id) connect(start)
+                reload(preferredId = id ?: current.id)
+                if (connectAfterSave && id != null) connect(id, start)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -166,10 +187,12 @@ internal class LauncherViewModel(
         }
     }
 
-    fun connect(start: suspend (UUID) -> Boolean) {
+    fun connect(
+        id: UUID,
+        start: suspend (UUID) -> Boolean,
+    ) {
         val current = state.value
-        val id = current.id ?: return
-        if (current.loading || current.busy || current.pendingRemoval != null) return
+        if (!current.canActOn(id)) return
         mutableState.value = current.copy(error = null)
         viewModelScope.launch {
             val started =
@@ -186,17 +209,18 @@ internal class LauncherViewModel(
         }
     }
 
-    fun retryTrust() {
-        val current = state.value
-        val id = current.id ?: return
-        if (current.loading || current.busy || current.pendingRemoval != null) return
+    fun retryTrust(id: UUID) {
+        if (!state.value.canActOn(id)) return
         viewModelScope.launch { owner.retryTrust(id) }
     }
 
-    fun disconnect() {
-        val id = state.value.id ?: return
+    fun disconnect(id: UUID) {
+        if (!state.value.canActOn(id)) return
         viewModelScope.launch { owner.disconnect(id) }
     }
+
+    private fun LauncherState.canActOn(id: UUID): Boolean =
+        this.id == id && !loading && !busy && pendingRemoval == null && setupDraft == null
 
     fun remove(expectedId: UUID) = removeHost(expectedId, owner::removeConfirmed)
 
@@ -229,11 +253,11 @@ internal data class LauncherState(
     val id: UUID? = null,
     val pendingRemoval: UUID? = null,
     val busy: Boolean = false,
-    val profile: SavedHostOwner.ProfileSummary? = null,
     val inboxHosts: Map<UUID, InboxHost> = emptyMap(),
     val setupDraft: SetupDraft? = null,
     val configPick: SetupConfigPick? = null,
     val error: String? = null,
 ) {
+    val profile: SavedHostOwner.ProfileSummary? get() = id?.let { inboxHosts[it]?.profile }
     val access: ForegroundConnection.Access? get() = id?.let { inboxHosts[it]?.access }
 }

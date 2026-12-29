@@ -8,6 +8,7 @@ import jp.ydog.kelpi.keys.SshKey
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
 import jp.ydog.kelpi.session.CoreReplies
+import jp.ydog.kelpi.session.ForegroundConnection.Command
 import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.setup.ConfigPickState
@@ -34,6 +35,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -230,11 +232,11 @@ class LauncherViewModelTest {
 
             launcher.retryLoad()
             assertTrue(launcher.state.value.loading)
-            launcher.connect { owner.connect(it) != null }
+            launcher.connect(replacement) { owner.connect(it) != null }
             launcher.settled()
             assertEquals(Status.DISCONNECTED, checkNotNull(owner.summary(replacement)).first().status)
             assertTrue(opens.isEmpty())
-            launcher.connect { owner.connect(it) != null }
+            launcher.connect(replacement) { owner.connect(it) != null }
             launcher.state.first { it.access?.summary?.status == Status.READY }
             assertEquals(listOf(replacement), opens)
         }
@@ -246,17 +248,86 @@ class LauncherViewModelTest {
             val launcher = launcher()
             assertEquals(id, launcher.settled().id)
 
-            launcher.connect { false }
+            launcher.connect(id) { false }
 
             val denied = launcher.state.first { it.error != null }
             assertEquals(Status.DISCONNECTED, denied.access?.summary?.status)
             assertTrue(opens.isEmpty())
 
-            launcher.connect { owner.connect(it) != null }
+            launcher.connect(id) { owner.connect(it) != null }
 
             val connected = launcher.state.first { it.access?.summary?.status == Status.READY }
             assertNull(connected.error)
             assertEquals(listOf(id), opens)
+        }
+
+    @Test
+    fun `adding and selecting a second host does not connect it or replace the first live host`() =
+        launcherTest {
+            val first = saveHost()
+            val launcher = launcher()
+            launcher.settled()
+            launcher.connect(first) { owner.connect(it) != null }
+            val firstLive =
+                launcher.state
+                    .first { it.access?.summary?.status == Status.READY }
+                    .access
+                    ?.live
+
+            launcher.addHost()
+            checkNotNull(launcher.state.value.setupDraft).host = "cancelled.example"
+            assertTrue(launcher.beginConfigPick())
+            val pickId = checkNotNull(launcher.configPickId)
+            val restored = launcher(pickId).settled()
+            assertEquals(first, restored.id)
+            assertEquals("cancelled.example", restored.setupDraft?.host)
+            launcher.cancelAddHost()
+            assertNull(launcher(pickId).settled().setupDraft)
+            assertEquals(first, launcher.state.value.id)
+            assertNull(launcher.state.value.setupDraft)
+            launcher.addHost()
+            val form = checkNotNull(launcher.state.value.setupDraft)
+            assertEquals("", form.host)
+            form.host = "second.example"
+            form.username = input.username
+            form.hostKey = input.credential.authorizedKey
+            form.credential = input.credential
+            form.confirmed = true
+            launcher.save(checkNotNull(form.consume())) { error("Saving a second host must not start SSH") }
+            val saved = launcher.settled()
+            val second = checkNotNull(saved.id)
+            assertEquals(setOf(first, second), saved.inboxHosts.keys)
+            assertEquals("second.example", saved.profile?.host)
+            assertEquals(Status.DISCONNECTED, saved.access?.summary?.status)
+            assertEquals(firstLive, saved.inboxHosts[first]?.access?.live)
+            assertEquals(listOf(first), opens)
+
+            launcher.connect(second) { owner.connect(it) != null }
+            val secondLive =
+                launcher.state
+                    .first { it.access?.summary?.status == Status.READY }
+                    .access
+                    ?.live
+            launcher.selectHost(first)
+            launcher.disconnect(second) // An old control must not disconnect either host after selection changes.
+            launcher.disconnect(first)
+            val disconnected = launcher.state.first { it.access?.summary?.status == Status.DISCONNECTED }
+            assertEquals(
+                Status.READY,
+                disconnected.inboxHosts[second]
+                    ?.access
+                    ?.summary
+                    ?.status,
+            )
+            assertEquals(secondLive, disconnected.inboxHosts[second]?.access?.live)
+            launcher.selectHost(second)
+            assertEquals(
+                Status.READY,
+                launcher.state.value.access
+                    ?.summary
+                    ?.status,
+            )
+            assertEquals(listOf(first, second), opens)
         }
 
     @Test
@@ -454,7 +525,10 @@ class LauncherViewModelTest {
                 profiles,
                 DraftOwners(scope, Dispatchers.Unconfined) { host -> draft(UUID.fromString(host.value)) },
                 scope,
-                { id, _ -> CoreReplies().also { opens += id } },
+                { id, command ->
+                    if (command != Command.CORE) throw IOException("The test terminal has no Pi socket")
+                    CoreReplies().also { opens += id }
+                },
                 dispatcher = Dispatchers.Unconfined,
                 chatDispatcher = Dispatchers.Unconfined,
             )
