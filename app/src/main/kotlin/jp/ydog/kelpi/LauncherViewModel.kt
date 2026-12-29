@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
+import jp.ydog.kelpi.inbox.InboxHost
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.ConfigPickState
 import jp.ydog.kelpi.setup.SetupConfigPick
@@ -20,7 +21,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -55,8 +58,9 @@ internal class LauncherViewModel(
             val pending = owner.pendingRemovalId()
             val profile = if (id != null) owner.profileSummary(id) else null
             val save = if (id == null && pending == null) owner.setup() else null
-            val access = if (id != null) owner.observe(id) else null
-            val initial = access?.first()
+            val streams = owner.observeSavedHosts().map { (host, access) -> access.map { InboxHost(host, it) } }
+            val hosts = if (streams.isEmpty()) null else combine(streams) { it.associateBy { host -> host.profile.id } }
+            val initial = hosts?.first().orEmpty()
             currentCoroutineContext().ensureActive()
             submit = save
             val inSetup = id == null && pending == null
@@ -68,15 +72,17 @@ internal class LauncherViewModel(
                     id = id,
                     pendingRemoval = pending,
                     profile = profile,
-                    access = initial,
+                    inboxHosts = initial,
                     setupDraft = if (inSetup) state.value.setupDraft ?: configPick?.draft ?: SetupDraft() else null,
                     configPick = configPick,
                     error = if (pending != null) REMOVAL_INCOMPLETE else null,
                 )
-            if (access != null) {
+            if (hosts != null) {
                 observation =
                     viewModelScope.launch {
-                        access.collect { current -> mutableState.value = state.value.copy(access = current) }
+                        hosts.collect { current ->
+                            mutableState.value = state.value.copy(inboxHosts = current)
+                        }
                     }
             }
         } catch (cancelled: CancellationException) {
@@ -224,8 +230,10 @@ internal data class LauncherState(
     val pendingRemoval: UUID? = null,
     val busy: Boolean = false,
     val profile: SavedHostOwner.ProfileSummary? = null,
-    val access: ForegroundConnection.Access? = null,
+    val inboxHosts: Map<UUID, InboxHost> = emptyMap(),
     val setupDraft: SetupDraft? = null,
     val configPick: SetupConfigPick? = null,
     val error: String? = null,
-)
+) {
+    val access: ForegroundConnection.Access? get() = id?.let { inboxHosts[it]?.access }
+}

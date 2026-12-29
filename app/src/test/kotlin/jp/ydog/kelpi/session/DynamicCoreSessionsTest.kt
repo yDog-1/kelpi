@@ -1646,8 +1646,22 @@ class DynamicCoreSessionsTest {
     fun delayedGetFailureCannotRevokeNewerVerificationOfTheSameLeaf() =
         runBlocking {
             val core = DiscoveryCore(listOf(record("t1", 42)))
-            withSessions(core, setOf(42), inventory = MutableStateFlow(currentInventory("t1"))) { client ->
+            val catalog = MutableStateFlow(CoreInventory(null, InventoryFreshness.UNKNOWN))
+            val clock = ProbeClock()
+            var probes = 0
+            withSessions(
+                core,
+                setOf(42),
+                beforeOpen = { probes += 1 },
+                // Activity-bearing identities are sampled afresh, not reused from the positive cache.
+                identityActivity = { JsonPrimitive("idle") },
+                inventory = catalog,
+                backgroundDispatcher = clock,
+            ) { client ->
+                // Wake the startup sampler once, then reserve the other refreshes for this test.
+                catalog.value = currentInventory("t1")
                 val verified = resolved(client).single()
+                assertEquals(1, probes)
                 val sessions = client as DynamicCoreSessions
                 core.failNextTerminalGetFor = "t1"
                 core.holdNextTerminalGetFailure = true
@@ -1655,6 +1669,7 @@ class DynamicCoreSessionsTest {
                 core.terminalGetFailureHeld.await()
 
                 sessions.refresh()
+                assertEquals("The newer refresh must verify Pi again", 2, probes)
                 core.releaseTerminalGetFailure()
                 older.await()
                 assertEquals(verified, sessions.sessions.value.single())

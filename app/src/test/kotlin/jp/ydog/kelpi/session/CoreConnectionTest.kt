@@ -176,6 +176,7 @@ class CoreConnectionTest {
 
 internal class CoreReplies(
     pid: Int = 42,
+    private val document: String = "null",
     private val beforeSubscribe: suspend (UInt) -> Unit = {},
 ) : ByteStreamTransport {
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
@@ -233,7 +234,7 @@ internal class CoreReplies(
                 }
 
                 "doc.get" -> {
-                    """{"value":null,"version":0}"""
+                    """{"value":$document,"version":0}"""
                 }
 
                 "events.subscribe" -> {
