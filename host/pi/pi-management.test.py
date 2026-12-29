@@ -76,7 +76,7 @@ class ManagementTest(unittest.TestCase):
     def slot(self, host=0, tag='v2.0.0'):
         return self.bridge(host).parent / f'.kelpi-release-{tag}.slot'
 
-    def start(self, host=0, tag='v2.0.0', write=True, source=FULL, block=False,
+    def start(self, host=0, tag='v2.0.0', action='update', source=FULL, block=False,
               wrong_pin=False, directory=None, offered=FULL, at_commit=False, required=FULL,
               operation='history-v1', raw=None):
         name, home, config, _ = self.hosts[host]
@@ -134,7 +134,7 @@ main()
         self.addCleanup(self.cleanup_process, process)
         request = dict(directory=str(path), url=f'https://github.com/yDog-1/kelpi/releases/download/{tag}/kelpi-bridge-{tag}.ts',
                        sha256=hashlib.sha256(expected).hexdigest(), capabilities=offered,
-                       operation=operation, required=required, write=write)
+                       operation=operation, required=required, action=action)
         if not wrong_pin:
             process.stdin.write(json.dumps(request).encode() + b'\n')
             process.stdin.flush()
@@ -154,8 +154,8 @@ main()
             self.fail(process.stderr.read().decode())
         self.assertEqual(actual, expected)
 
-    def resume_fetch(self, host=0):
-        fd = os.open(self.hosts[host][1] / 'continue', os.O_WRONLY | os.O_NONBLOCK)
+    def resume_fetch(self, host=0, directory=None):
+        fd = os.open((directory or self.hosts[host][1]) / 'continue', os.O_WRONLY | os.O_NONBLOCK)
         with os.fdopen(fd, 'wb') as gate:
             gate.write(b'x')
 
@@ -174,20 +174,20 @@ main()
 
     def test_interruption_and_hash_mismatch_never_publish_staged_file(self):
         old = self.seed(host=1)
-        proc = self.start(block=True)
+        proc = self.start(action='first-install', block=True)
         self.line(proc, 'fetching')
         proc.stdin.close()  # SSH sends EOF on the command channel.
         self.line(proc, 'failed')
-        self.line(self.start(source=BASE), 'failed')
+        self.line(self.start(action='first-install', source=BASE), 'failed')
         self.assertFalse(self.bridge(0).exists())
         self.assertEqual(self.bridge(1).stat().st_ino, old)
         self.assertEqual(self.bridge(1).read_bytes(), payload(BASE))
         self.assertEqual(list(self.bridge(0).parent.glob('*.tmp')), [])
 
     def test_duplicate_attempts_download_and_publish_once(self):
-        proc = self.start(block=True)
+        proc = self.start(action='first-install', block=True)
         self.line(proc, 'fetching')
-        self.line(self.start(), 'conflict')
+        self.line(self.start(action='first-install'), 'conflict')
         self.resume_fetch()
         self.line(proc, 'installed')
         first = self.bridge(0).stat().st_ino
@@ -198,8 +198,8 @@ main()
         self.assertFalse(self.slot().exists())
 
     def install_seed(self, host=0, schemas=BASE):
-        self.line(self.start(host=host, tag='v1.0.0', offered=schemas, required=BASE, source=schemas,
-                             operation='identity'), 'installed')
+        self.line(self.start(host=host, action='first-install', tag='v1.0.0', offered=schemas, required=BASE,
+                             source=schemas, operation='identity'), 'installed')
         return self.bridge(host).read_bytes()
 
     def test_managed_update_is_append_only_and_idempotent(self):
@@ -225,7 +225,7 @@ main()
         old = {**BASE, 'history-v1': 'branch-page-old', 'activity': 'pi-activity-v1'}
         seed = self.install_seed(schemas=old)
         offered = {**old, 'history-v1': FULL['history-v1']}
-        self.line(self.start(offered=offered, write=False), 'insufficient')
+        self.line(self.start(offered=offered, action='inspect'), 'insufficient')
         self.assertEqual(self.downloads(), 1)
         self.line(self.start(offered=offered, source=offered), 'installed')
         self.line(self.start(offered=offered, source=offered), 'compatible')
@@ -375,7 +375,7 @@ console.log(JSON.stringify(events));
 
     def test_unmanaged_install_at_commit_wins(self):
         other = self.seed(host=1)
-        proc = self.start(at_commit=True)
+        proc = self.start(action='first-install', at_commit=True)
         self.line(proc, 'committing')
         manual = self.seed(managed=False)
         self.resume_fetch()
@@ -386,9 +386,54 @@ console.log(JSON.stringify(events));
         self.assertEqual(self.bridge(1).stat().st_ino, other)
         self.assertEqual(list(self.bridge(0).parent.glob('*.tmp')), [])
 
+    def test_explicit_first_install_rechecks_for_orphaned_slots(self):
+        proc = self.start(action='first-install', block=True)
+        self.line(proc, 'fetching')
+        self.slot().write_bytes(b'orphaned')
+        self.resume_fetch()
+        self.line(proc, 'conflict')
+        self.line(self.start(action='first-install'), 'conflict')
+        self.assertEqual(self.downloads(), 1)
+        self.assertEqual(self.slot().read_bytes(), b'orphaned')
+        self.assertFalse(self.bridge(0).exists())
+
+    def test_first_install_does_not_acknowledge_publication_in_detached_directory(self):
+        proc = self.start(action='first-install', at_commit=True)
+        self.line(proc, 'committing')
+        approved, detached = self.replace_approved_directory()
+        self.resume_fetch(directory=detached)
+        self.line(proc, 'unconfirmed')
+        self.assertEqual(list(approved.iterdir()), [self.bridge(0)])
+        self.assertEqual(self.bridge(0).read_bytes(), b'manual replacement')
+        self.assertTrue((detached / self.bridge(0).name).is_file())
+
+    def test_update_does_not_acknowledge_publication_in_detached_directory(self):
+        seed = self.install_seed()
+        proc = self.start(at_commit=True)
+        self.line(proc, 'committing')
+        approved, detached = self.replace_approved_directory()
+        self.resume_fetch(directory=detached)
+        self.line(proc, 'unconfirmed')
+        self.assertEqual(list(approved.iterdir()), [self.bridge(0)])
+        self.assertEqual(self.bridge(0).read_bytes(), b'manual replacement')
+        self.assertEqual((detached / self.bridge(0).name).read_bytes(), seed)
+        self.assertEqual((detached / self.slot().name).read_bytes(), payload(FULL))
+
+    def replace_approved_directory(self):
+        approved = self.bridge(0).parent
+        detached = approved.with_name('detached')
+        approved.rename(detached)
+        approved.mkdir(mode=0o700)
+        self.bridge(0).write_bytes(b'manual replacement')
+        return approved, detached
+
     def test_new_install_refusals_and_wrong_pin(self):
-        self.line(self.start(write=False), 'missing')
-        self.line(self.start(), 'installed')
+        self.line(self.start(action='inspect'), 'missing')
+        self.line(self.start(), 'missing')
+        self.assertEqual(self.downloads(), 0)
+        self.line(self.start(action='first-install'), 'installed')
+        self.line(self.start(action='first-install'), 'conflict')
+        self.assertEqual(self.downloads(), 1)
         first = self.seed(host=1, tag='v3.0.0')
         self.line(self.start(host=1), 'conflict')
         self.assertEqual(self.bridge(1).stat().st_ino, first)

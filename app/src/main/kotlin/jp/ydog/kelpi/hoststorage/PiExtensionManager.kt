@@ -45,7 +45,15 @@ internal data class PiManagementPermission(
             }
 }
 
-/** One explicit attempt. Probes via a new read-only channel; never starts or reloads Pi. */
+private enum class PiManagementAction(
+    val wireName: String,
+) {
+    Inspect("inspect"),
+    FirstInstall("first-install"),
+    Update("update"),
+}
+
+/** One explicit attempt. Never starts or reloads Pi. */
 internal class PiExtensionManager(
     private val readAsset: (String) -> String?,
     private val open: suspend (PiManagementPermission, List<String>) -> ByteStreamTransport,
@@ -88,6 +96,19 @@ internal class PiExtensionManager(
         permission: PiManagementPermission?,
         operation: PiOperation,
         expected: LiveSession?,
+    ): Result = manage(permission, operation, expected, firstInstall = false)
+
+    /** Call only after explicit first-install confirmation for this approved account and directory. */
+    suspend fun installFirst(
+        permission: PiManagementPermission?,
+        operation: PiOperation,
+    ): Result = manage(permission, operation, expected = null, firstInstall = true)
+
+    private suspend fun manage(
+        permission: PiManagementPermission?,
+        operation: PiOperation,
+        expected: LiveSession?,
+        firstInstall: Boolean,
     ): Result =
         withContext(Dispatchers.IO) {
             if (permission == null) return@withContext Result.NotAuthorized
@@ -105,7 +126,13 @@ internal class PiExtensionManager(
                     val transport = open(permission, listOf("python3", "-I", "-c", script))
                     try {
                         val current = if (expires.hasPassedNow()) PiCompatibility.Unknown else live
-                        val message = request(current == PiCompatibility.MissingOrIncompatible) ?: return@withTimeoutOrNull Result.Unknown
+                        val action =
+                            when {
+                                firstInstall -> PiManagementAction.FirstInstall
+                                current == PiCompatibility.MissingOrIncompatible -> PiManagementAction.Update
+                                else -> PiManagementAction.Inspect
+                            }
+                        val message = request(action) ?: return@withTimeoutOrNull Result.Unknown
                         started = true
                         var offset = 0
                         while (offset < message.size) {
@@ -124,7 +151,7 @@ internal class PiExtensionManager(
                         check(exitOk(transport))
                         when (response.toString("UTF-8")) {
                             "compatible\n" -> if (current == PiCompatibility.Supported) Result.Compatible else Result.ReloadRequired
-                            "installed\n" -> Result.ReloadRequired
+                            "installed\n" -> if (action == PiManagementAction.Inspect) Result.Unconfirmed else Result.ReloadRequired
                             "missing\n" -> Result.Missing
                             "insufficient\n" -> Result.Insufficient
                             "update-unavailable\n" -> Result.UpdateUnavailable
@@ -187,7 +214,7 @@ private fun request(
     encoded: String,
     path: String,
     operation: PiOperation,
-): ((Boolean) -> ByteArray?)? {
+): ((PiManagementAction) -> ByteArray?)? {
     val asset = runCatching { Json.parseToJsonElement(encoded) as? JsonObject }.getOrNull() ?: return null
     if (asset.keys != setOf("url", "sha256", "capabilities")) return null
     val url = (asset["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
@@ -199,7 +226,7 @@ private fun request(
         return null
     }
     val required = setOf(PiOperation.Identity, PiOperation.Prompt, PiOperation.Status, operation)
-    return { write ->
+    return { action ->
         (
             buildJsonObject {
                 put("directory", path)
@@ -208,7 +235,7 @@ private fun request(
                 put("capabilities", schemas)
                 put("operation", operation.wireName)
                 put("required", buildJsonObject { required.forEach { put(it.wireName, it.schema) } })
-                put("write", write)
+                put("action", action.wireName)
             }.toString() + "\n"
         ).encodeToByteArray().takeIf { it.size <= 8192 }
     }

@@ -308,26 +308,82 @@ def publish(fd, staged_fd, destination):
         raise Refused('failed') from None
 
 
+def require_empty(fd):
+    try:
+        os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if next(slot_candidates(fd), None) is None:
+            return
+    raise Refused('conflict')
+
+
+def confirm_publication(path, fd, staged, tag, offered, installation, old):
+    # The original descriptor protects the destination from clobber, not from
+    # a directory move. Confirm the actual managed entry via the approved path.
+    try:
+        current = directory(path)
+        try:
+            if not os.path.samestat(os.fstat(fd), os.fstat(current)):
+                return False
+            active = installed(current)
+            if (active is None or active.installation != installation
+                    or active.version != release_version(tag) or active.schemas != offered):
+                return False
+            published = slot_revision(os.fstat(staged))
+            if old is None:
+                matches = active.entry_revision == published and active.slot_revision is None
+            else:
+                matches = active.entry_revision == old.entry_revision and active.slot_revision == published
+            if not matches:
+                return False
+            # If the directory moved during inspection, avoid acknowledging an
+            # observation from that detached descriptor as the approved path.
+            observed = directory(path)
+            try:
+                if not os.path.samestat(os.fstat(current), os.fstat(observed)):
+                    return False
+                if slot_revision(os.stat(BRIDGE, dir_fd=observed, follow_symlinks=False)) != active.entry_revision:
+                    return False
+                if old is not None:
+                    slot = f'{SLOT_PREFIX}{tag}.slot'
+                    return slot_revision(os.stat(slot, dir_fd=observed, follow_symlinks=False)) == published
+                return True
+            finally:
+                os.close(observed)
+        finally:
+            os.close(current)
+    except (OSError, Refused, ValueError):
+        return False
+
+
 def reconcile(request):
-    path, url, digest, offered, operation, required, write = (request[k] for k in (
-        'directory', 'url', 'sha256', 'capabilities', 'operation', 'required', 'write',
+    path, url, digest, offered, operation, required, action = (request[k] for k in (
+        'directory', 'url', 'sha256', 'capabilities', 'operation', 'required', 'action',
     ))
     release = re.fullmatch(RELEASE, url)
     if (not release or not sha_ok(digest) or not isinstance(required, dict) or not BASELINE <= required.keys()
-            or not isinstance(operation, str) or operation not in required or type(write) is not bool):
+            or not isinstance(operation, str) or operation not in required
+            or action not in ('inspect', 'first-install', 'update')):
         raise Refused('unknown')
     tag = release[1]
+    first_install = action == 'first-install'
     fd = directory(path)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refused('conflict') from None
-        old = installed(fd)
-        if old and supports(old.schemas, required):
-            return 'compatible'
-        if not write:
-            return 'insufficient' if old else 'missing'
+        if first_install:
+            require_empty(fd)
+            old = None
+        else:
+            old = installed(fd)
+            if old is None:
+                return 'missing'
+            if supports(old.schemas, required):
+                return 'compatible'
+            if action == 'inspect':
+                return 'insufficient'
         if not supports(offered, required):
             return 'insufficient'
         if old:
@@ -342,9 +398,7 @@ def reconcile(request):
             if not old.installation:
                 # A flat legacy file cannot be migrated without replacing it.
                 return 'update-unavailable'
-        elif next(slot_candidates(fd), None) is not None:
-            # Without our stable loader, never adopt old or unrelated slots.
-            return 'conflict'
+        installation = secrets.token_hex(16) if first_install else old.installation
         connected()
         try:
             staging = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=fd)
@@ -360,7 +414,7 @@ def reconcile(request):
                 if old is None:
                     # The initial release is part of the single atomic publication.
                     # No live loader can see an incomplete seed or orphaned slot.
-                    entry = loader(tag, payload, secrets.token_hex(16))
+                    entry = loader(tag, payload, installation)
                     target.seek(0)
                     target.write(entry)
                     target.truncate()
@@ -368,33 +422,30 @@ def reconcile(request):
                     loader_digest = hashlib.sha256(entry).hexdigest()
                     os.setxattr(staging, LOADER_MARKER, f'{tag}:{loader_digest}'.encode('ascii'), os.XATTR_CREATE)
                 else:
-                    stamp = f'{old.installation}:{tag}:{digest}'.encode('ascii')
+                    stamp = f'{installation}:{tag}:{digest}'.encode('ascii')
                     os.setxattr(staging, 'user.kelpi.pi-slot-v1', stamp, os.XATTR_CREATE)
                 os.fsync(staging)
             except OSError:
                 raise Refused('failed') from None
             current = directory(path)
             try:
-                if not os.path.samestat(os.fstat(fd), os.fstat(current)) or installed(fd) != old:
+                if not os.path.samestat(os.fstat(fd), os.fstat(current)):
+                    raise Refused('conflict')
+                if first_install:
+                    require_empty(current)
+                elif installed(current) != old:
                     raise Refused('conflict')
             finally:
                 os.close(current)
             if not slot_regular(os.fstat(staging), LOADER_LIMIT, links=0):
-                raise Refused('conflict')
-            if old is None and next(slot_candidates(fd), None) is not None:
                 raise Refused('conflict')
             connected()
             # Publication is never a replacement. New Pi sessions choose the
             # highest verified version; the loader and earlier slots stay put.
             destination = BRIDGE if old is None else f'{SLOT_PREFIX}{tag}.slot'
             publish(fd, staging, destination)
-            if old is not None:
-                try:
-                    entry = os.stat(BRIDGE, dir_fd=fd, follow_symlinks=False)
-                    if slot_revision(entry) != old.entry_revision:
-                        return 'unconfirmed'
-                except OSError:
-                    return 'unconfirmed'
+            if not confirm_publication(path, fd, staging, tag, offered, installation, old):
+                return 'unconfirmed'
             return 'installed'
     finally:
         os.close(fd)

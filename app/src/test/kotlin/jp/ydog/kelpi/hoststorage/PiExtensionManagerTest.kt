@@ -45,6 +45,7 @@ class PiExtensionManagerTest {
         runBlocking {
             val manager = PiExtensionManager({ null }, { _, _ -> error("unexpected SSH open") }, { _, _ -> error("unexpected probe") })
             assertEquals(Result.NotAuthorized, manager.reconcile(null, PiOperation.History, a.session))
+            assertEquals(Result.NotAuthorized, manager.installFirst(null, PiOperation.History))
             assertEquals(
                 Result.Unknown,
                 manager.reconcile(a.permission.copy(extensionDirectory = "/home/user/../other"), PiOperation.History, a.session),
@@ -55,6 +56,35 @@ class PiExtensionManagerTest {
                     asset.replace("download/v0.4.1", "download/v0.5.0")
                 }, { _, _ -> error("unfixed asset") }, { _, _ -> error("unexpected probe") })
             assertEquals(Result.Unknown, unpinned.reconcile(a.permission, PiOperation.History, a.session))
+        }
+
+    @Test
+    fun `only explicit first install can publish without a bridge probe`() =
+        runBlocking {
+            val manager = manager(ssh())
+            a.managementReply = "missing\n"
+            assertEquals(Result.Missing, manager.reconcile(a.permission, PiOperation.History, null))
+            assertRequest(a, false)
+            a.managementReply = "installed\n"
+            assertEquals(Result.ReloadRequired, manager.installFirst(a.permission, PiOperation.History))
+            assertRequest(a, false, action = "first-install")
+            assertTrue(a.probes.isEmpty())
+        }
+
+    @Test
+    fun `an unavailable bridge cannot turn inspection into first install or update`() =
+        runBlocking {
+            val manager = manager(ssh())
+            b.probeResponse = "" // No production identity was returned.
+            b.managementReply = "external\n"
+            assertEquals(Result.External, manager.reconcile(b.permission, PiOperation.History, b.session))
+            assertRequest(b, false)
+            b.managementReply = "insufficient\n"
+            assertEquals(Result.Insufficient, manager.reconcile(b.permission, PiOperation.History, b.session))
+            assertRequest(b, false)
+            b.managementReply = "conflict\n"
+            assertEquals(Result.Conflict, manager.installFirst(b.permission, PiOperation.History))
+            assertRequest(b, false, action = "first-install")
         }
 
     @Test
@@ -177,13 +207,14 @@ class PiExtensionManagerTest {
         endpoint: Endpoint,
         write: Boolean,
         operation: PiOperation = PiOperation.History,
+        action: String = if (write) "update" else "inspect",
     ) {
         val stream = endpoint.management.last()
         val request = Json.parseToJsonElement(stream.input.toString("UTF-8")).jsonObject
         assertEquals(JsonPrimitive(endpoint.permission.extensionDirectory), request["directory"])
         assertEquals(JsonPrimitive(operation.wireName), request["operation"])
         assertEquals(JsonPrimitive(operation.schema), request.getValue("required").jsonObject[operation.wireName])
-        assertEquals(JsonPrimitive(write), request["write"])
+        assertEquals(JsonPrimitive(action), request["action"])
         assertTrue(stream.closed)
     }
 
