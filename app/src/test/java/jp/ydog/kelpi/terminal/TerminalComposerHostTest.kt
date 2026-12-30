@@ -31,23 +31,60 @@ class TerminalComposerHostTest {
         }
 
     @Test
-    fun rejectedDraftKeepsOriginalTargetAndIsNotResentOnReopen() =
+    fun committedTextCanBeEditedOrCancelledBeforeExplicitPaste() =
         runBlocking {
-            var calls = 0
-            val original =
+            val delivered = mutableListOf<String>()
+            val target =
                 TerminalComposerTarget({ true }) {
-                    calls++
-                    TerminalPasteResult.InvalidText
+                    delivered += it
+                    TerminalPasteResult.Sent
+                }
+            val host = TerminalComposerHost(this)
+            host.open(target)
+            host.edit("こんにちは")
+            host.close()
+            yield()
+            assertEquals(emptyList<String>(), delivered)
+
+            host.open(target)
+            assertEquals("", host.draft)
+            host.edit("一行目\n二行")
+            host.edit("一行目\n二行目！")
+            yield()
+            assertEquals(emptyList<String>(), delivered)
+
+            host.send()
+            yield()
+            assertEquals(listOf("一行目\n二行目！"), delivered)
+            assertEquals(null, host.target)
+            assertEquals("", host.draft)
+        }
+
+    @Test
+    fun rejectedDraftStaysBoundToOriginalPaneAfterItDisconnects() =
+        runBlocking {
+            val delivered = mutableListOf<String>()
+            var available = true
+            val original =
+                TerminalComposerTarget({ available }) {
+                    delivered += it
+                    TerminalPasteResult.MultilineUnsupported
                 }
             val replacement = TerminalComposerTarget({ true }) { error("retargeted") }
             val host = TerminalComposerHost(this)
+            val draft = "一行目\n二行目"
             host.open(original)
-            host.edit("draft")
+            host.edit(draft)
             host.send()
             yield()
+            assertEquals(draft, host.draft)
+
+            available = false
             host.open(replacement)
+            host.send()
+            yield()
             assertSame(original, host.target)
-            assertEquals("draft", host.draft)
-            assertEquals(1, calls)
+            assertEquals(draft, host.draft)
+            assertEquals(listOf(draft), delivered)
         }
 }
