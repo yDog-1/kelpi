@@ -16,6 +16,9 @@ import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeout
 import jp.ydog.herdr.kt.transport.ssh.resolved.SshOpenTimeoutException
 import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshExec
 import jp.ydog.herdr.kt.transport.ssh.resolved.openResolvedSshStreamLocal
+import jp.ydog.kelpi.session.ForegroundConnection.Command
+import jp.ydog.kelpi.session.openVerifiedPiSocket
+import jp.ydog.kelpi.session.piSocketVerificationCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -73,6 +76,29 @@ internal class SavedHostSsh(
     suspend fun open(
         id: UUID,
         remoteCommand: List<String>,
+    ): ByteStreamTransport = openExec(id, remoteCommand)
+
+    internal suspend fun openForPiManagement(
+        permission: PiManagementPermission,
+        remoteCommand: List<String>,
+    ): ByteStreamTransport = openExec(permission.profileId, remoteCommand, permission)
+
+    internal suspend fun openPiManagementProbe(
+        permission: PiManagementPermission,
+        pid: Int,
+    ): ByteStreamTransport =
+        openVerifiedPiSocket(pid) { command ->
+            when (command) {
+                is Command.VerifyPiSocketPath -> openForPiManagement(permission, piSocketVerificationCommand(command.pid))
+                is Command.PiSocket -> openSocket(permission.profileId, command.path, permission)
+                else -> error("unexpected Pi probe command")
+            }
+        }
+
+    private suspend fun openExec(
+        id: UUID,
+        remoteCommand: List<String>,
+        permission: PiManagementPermission? = null,
     ): ByteStreamTransport {
         val command = remoteCommand.toList()
         require(command.isNotEmpty() && command.all { it.isNotEmpty() && '\u0000' !in it }) { "Invalid SSH command" }
@@ -86,12 +112,18 @@ internal class SavedHostSsh(
                 remoteCommand = command,
                 connectTimeoutMillis = timeoutMillis,
             )
-        }, connect)
+        }, connect, permission)
     }
 
     suspend fun openSocket(
         id: UUID,
         socketPath: String,
+    ): ByteStreamTransport = openSocket(id, socketPath, null)
+
+    private suspend fun openSocket(
+        id: UUID,
+        socketPath: String,
+        permission: PiManagementPermission?,
     ): ByteStreamTransport =
         openTarget(id, { target ->
             SshStreamLocalConfig(
@@ -103,18 +135,20 @@ internal class SavedHostSsh(
                 socketPath = socketPath,
                 connectTimeoutMillis = timeoutMillis,
             )
-        }, connectSocket)
+        }, connectSocket, permission)
 
     private suspend fun <C> openTarget(
         id: UUID,
         makeConfig: (SavedTarget) -> C,
         opener: suspend (C, List<InetAddress>, SshOpenTimeout, SshCredentialProvider) -> ByteStreamTransport,
+        permission: PiManagementPermission? = null,
     ): ByteStreamTransport {
         val snapshot = AtomicReference<HostProfile?>()
         return try {
             val (host, config) =
                 withContext(Dispatchers.IO) {
                     val profile = loadProfile(id)
+                    if (permission != null && !permission.matches(profile)) throw PiManagementNotAuthorized()
                     val target = profile.target()
                     snapshot.set(profile)
                     target.host to makeConfig(target)
