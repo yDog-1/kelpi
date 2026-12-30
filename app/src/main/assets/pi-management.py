@@ -423,16 +423,68 @@ def confirm_publication(path, fd, staged, tag, offered, installation, old):
         return False
 
 
+def remove_managed(path, fd):
+    if has_manual_release(fd):
+        return 'external'
+    entry = installed(fd)
+    names = sorted(slot_candidates(fd))
+    if entry is None:
+        return 'external' if names else 'missing'
+    if names and not entry.installation:
+        return 'external'
+    # Verify the entire set before touching it. Never scan outside this directory or
+    # follow symlinks. Keep the loader until last so an interruption can be retried.
+    try:
+        targets = [(name, read_slot(fd, name, entry.installation)[1]) for name in reversed(names)]
+        targets.append((BRIDGE, entry.entry_revision))
+        if installed(fd) != entry or sorted(slot_candidates(fd)) != names or has_manual_release(fd):
+            return 'conflict'
+        for name, revision in targets:
+            if slot_revision(os.stat(name, dir_fd=fd, follow_symlinks=False)) != revision:
+                return 'conflict'
+    except (OSError, ValueError):
+        return 'conflict'
+    removed = False
+    try:
+        for name, revision in targets:
+            current = directory(path)
+            try:
+                connected()
+                if (not os.path.samestat(os.fstat(fd), os.fstat(current))
+                        or slot_revision(os.stat(BRIDGE, dir_fd=current, follow_symlinks=False)) != entry.entry_revision
+                        or slot_revision(os.stat(name, dir_fd=current, follow_symlinks=False)) != revision):
+                    raise Refused('conflict')
+                os.unlink(name, dir_fd=current)
+                removed = True
+            finally:
+                os.close(current)
+        current = directory(path)
+        try:
+            if (not os.path.samestat(os.fstat(fd), os.fstat(current)) or installed(current) is not None
+                    or any(slot_candidates(current)) or has_manual_release(current)):
+                return 'unconfirmed'
+            return 'removed'
+        finally:
+            os.close(current)
+    except (OSError, Refused, ValueError):
+        return 'unconfirmed' if removed else 'conflict'
+
+
 def reconcile(request):
-    path, url, digest, offered, operation, required, action = (request[k] for k in (
-        'directory', 'url', 'sha256', 'capabilities', 'operation', 'required', 'action',
-    ))
-    release = re.fullmatch(RELEASE, url)
-    if (not release or not sha_ok(digest) or not isinstance(required, dict) or not BASELINE <= required.keys()
-            or not isinstance(operation, str) or operation not in required
-            or action not in ('inspect', 'first-install', 'update')):
+    path, action = request['directory'], request['action']
+    if action not in ('inspect', 'first-install', 'update', 'remove'):
         raise Refused('unknown')
-    tag = release[1]
+    if action != 'remove':
+        operation, required = request['operation'], request['required']
+        if (not isinstance(required, dict) or not BASELINE <= required.keys()
+                or not isinstance(operation, str) or operation not in required):
+            raise Refused('unknown')
+    if action in ('first-install', 'update'):
+        url, digest, offered = request['url'], request['sha256'], request['capabilities']
+        release = re.fullmatch(RELEASE, url)
+        if not release or not sha_ok(digest):
+            raise Refused('unknown')
+        tag = release[1]
     first_install = action == 'first-install'
     fd = directory(path)
     try:
@@ -440,6 +492,8 @@ def reconcile(request):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refused('conflict') from None
+        if action == 'remove':
+            return remove_managed(path, fd)
         if first_install:
             require_empty(fd)
             old = None

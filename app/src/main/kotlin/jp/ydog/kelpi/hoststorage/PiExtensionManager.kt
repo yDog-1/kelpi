@@ -38,11 +38,7 @@ internal data class PiManagementPermission(
     internal fun matches(profile: HostProfile): Boolean =
         host == profile.host && port == profile.port && username == profile.username && fingerprint == profile.pinFingerprint()
 
-    internal fun hasValidDirectory(): Boolean =
-        extensionDirectory.length in 2..1024 && extensionDirectory.startsWith('/') &&
-            extensionDirectory.drop(1).split('/').all { part ->
-                part.isNotEmpty() && part != "." && part != ".." && part.none(Char::isISOControl)
-            }
+    internal fun hasValidDirectory(): Boolean = validPiDirectory(extensionDirectory)
 }
 
 private enum class PiManagementAction(
@@ -51,6 +47,7 @@ private enum class PiManagementAction(
     Inspect("inspect"),
     FirstInstall("first-install"),
     Update("update"),
+    Remove("remove"),
 }
 
 /** One explicit attempt. Never starts or reloads Pi. */
@@ -89,6 +86,7 @@ internal class PiExtensionManager(
         Conflict,
         Failed,
         Unconfirmed,
+        Removed,
     }
 
     /** [expected] is only a session selector, not evidence. Never accept a caller's compatibility observation. */
@@ -96,27 +94,42 @@ internal class PiExtensionManager(
         permission: PiManagementPermission?,
         operation: PiOperation,
         expected: LiveSession?,
-    ): Result = manage(permission, operation, expected, firstInstall = false)
+    ): Result = manage(permission, operation, expected, requested = null)
+
+    suspend fun inspect(
+        permission: PiManagementPermission?,
+        operation: PiOperation,
+        expected: LiveSession?,
+    ): Result = manage(permission, operation, expected, PiManagementAction.Inspect)
+
+    /** Removal is separately confirmed and never downloads an asset. */
+    suspend fun remove(permission: PiManagementPermission?): Result =
+        manage(permission, PiOperation.History, expected = null, PiManagementAction.Remove)
 
     /** Call only after explicit first-install confirmation for this approved account and directory. */
     suspend fun installFirst(
         permission: PiManagementPermission?,
         operation: PiOperation,
-    ): Result = manage(permission, operation, expected = null, firstInstall = true)
+    ): Result = manage(permission, operation, expected = null, PiManagementAction.FirstInstall)
 
     private suspend fun manage(
         permission: PiManagementPermission?,
         operation: PiOperation,
         expected: LiveSession?,
-        firstInstall: Boolean,
+        requested: PiManagementAction?,
     ): Result =
         withContext(Dispatchers.IO) {
             if (permission == null) return@withContext Result.NotAuthorized
             if (!permission.hasValidDirectory()) return@withContext Result.Unknown
             var started = false
             try {
-                val metadata = readAsset("pi-release.json") ?: return@withContext Result.NoReleaseAsset
-                val request = request(metadata, permission.extensionDirectory, operation) ?: return@withContext Result.Unknown
+                val request =
+                    if (requested == PiManagementAction.Inspect || requested == PiManagementAction.Remove) {
+                        request(permission.extensionDirectory, operation)
+                    } else {
+                        val metadata = readAsset("pi-release.json") ?: return@withContext Result.NoReleaseAsset
+                        request(permission.extensionDirectory, operation, metadata) ?: return@withContext Result.Unknown
+                    }
                 val script = readAsset("pi-management.py") ?: return@withContext Result.Unknown
                 // No cached evidence: both channels recheck the exact approved account and pin.
                 val live = expected?.let { freshCompatibility(permission, operation, it) } ?: PiCompatibility.Unknown
@@ -127,10 +140,10 @@ internal class PiExtensionManager(
                     try {
                         val current = if (expires.hasPassedNow()) PiCompatibility.Unknown else live
                         val action =
-                            when {
-                                firstInstall -> PiManagementAction.FirstInstall
-                                current == PiCompatibility.MissingOrIncompatible -> PiManagementAction.Update
-                                else -> PiManagementAction.Inspect
+                            requested ?: if (current == PiCompatibility.MissingOrIncompatible) {
+                                PiManagementAction.Update
+                            } else {
+                                PiManagementAction.Inspect
                             }
                         val message = request(action) ?: return@withTimeoutOrNull Result.Unknown
                         started = true
@@ -150,16 +163,53 @@ internal class PiExtensionManager(
                         }
                         check(exitOk(transport))
                         when (response.toString("UTF-8")) {
-                            "compatible\n" -> if (current == PiCompatibility.Supported) Result.Compatible else Result.ReloadRequired
-                            "installed\n" -> if (action == PiManagementAction.Inspect) Result.Unconfirmed else Result.ReloadRequired
-                            "missing\n" -> Result.Missing
-                            "insufficient\n" -> Result.Insufficient
-                            "update-unavailable\n" -> Result.UpdateUnavailable
-                            "external\n" -> Result.External
-                            "unknown\n" -> Result.Unknown
-                            "conflict\n" -> Result.Conflict
-                            "failed\n" -> Result.Failed
-                            else -> Result.Unconfirmed
+                            "compatible\n" -> {
+                                if (current == PiCompatibility.Supported) Result.Compatible else Result.ReloadRequired
+                            }
+
+                            "installed\n" -> {
+                                if (action == PiManagementAction.FirstInstall || action == PiManagementAction.Update) {
+                                    Result.ReloadRequired
+                                } else {
+                                    Result.Unconfirmed
+                                }
+                            }
+
+                            "removed\n" -> {
+                                if (action == PiManagementAction.Remove) Result.Removed else Result.Unconfirmed
+                            }
+
+                            "missing\n" -> {
+                                Result.Missing
+                            }
+
+                            "insufficient\n" -> {
+                                Result.Insufficient
+                            }
+
+                            "update-unavailable\n" -> {
+                                Result.UpdateUnavailable
+                            }
+
+                            "external\n" -> {
+                                Result.External
+                            }
+
+                            "unknown\n" -> {
+                                Result.Unknown
+                            }
+
+                            "conflict\n" -> {
+                                Result.Conflict
+                            }
+
+                            "failed\n" -> {
+                                Result.Failed
+                            }
+
+                            else -> {
+                                Result.Unconfirmed
+                            }
                         }
                     } finally {
                         transport.close()
@@ -211,9 +261,14 @@ private val releaseUrl = Regex("https://github\\.com/yDog-1/kelpi/releases/downl
 private val releaseDigest = Regex("[a-f0-9]{64}")
 
 private fun request(
-    encoded: String,
     path: String,
     operation: PiOperation,
+): (PiManagementAction) -> ByteArray? = { action -> managementRequest(path, operation, action) }
+
+private fun request(
+    path: String,
+    operation: PiOperation,
+    encoded: String,
 ): ((PiManagementAction) -> ByteArray?)? {
     val asset = runCatching { Json.parseToJsonElement(encoded) as? JsonObject }.getOrNull() ?: return null
     if (asset.keys != setOf("url", "sha256", "capabilities")) return null
@@ -225,18 +280,23 @@ private fun request(
     ) {
         return null
     }
+    return { action -> managementRequest(path, operation, action, asset) }
+}
+
+private fun managementRequest(
+    path: String,
+    operation: PiOperation,
+    action: PiManagementAction,
+    asset: JsonObject = JsonObject(emptyMap()),
+): ByteArray? {
     val required = setOf(PiOperation.Identity, PiOperation.Prompt, PiOperation.Status, operation)
-    return { action ->
-        (
-            buildJsonObject {
-                put("directory", path)
-                put("url", url)
-                put("sha256", digest)
-                put("capabilities", schemas)
-                put("operation", operation.wireName)
-                put("required", buildJsonObject { required.forEach { put(it.wireName, it.schema) } })
-                put("action", action.wireName)
-            }.toString() + "\n"
-        ).encodeToByteArray().takeIf { it.size <= 8192 }
-    }
+    return (
+        buildJsonObject {
+            asset.forEach { (key, value) -> put(key, value) }
+            put("directory", path)
+            put("operation", operation.wireName)
+            put("required", buildJsonObject { required.forEach { put(it.wireName, it.schema) } })
+            put("action", action.wireName)
+        }.toString() + "\n"
+    ).encodeToByteArray().takeIf { it.size <= 8192 }
 }

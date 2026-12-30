@@ -59,6 +59,32 @@ class PiExtensionManagerTest {
         }
 
     @Test
+    fun `debug can inspect and explicitly delete but cannot install without release metadata`() =
+        runBlocking {
+            val ssh = ssh()
+            val manager =
+                PiExtensionManager(
+                    { if (it == "pi-management.py") "fixed script" else null },
+                    ssh::openForPiManagement,
+                    ssh::openPiManagementProbe,
+                    { true },
+                )
+            assertEquals(Result.NoReleaseAsset, manager.installFirst(a.permission, PiOperation.History))
+            assertEquals(Result.NotAuthorized, manager.remove(null))
+            assertTrue(a.management.isEmpty())
+            a.managementReply = "external\n"
+            assertEquals(Result.External, manager.inspect(a.permission, PiOperation.History, a.session))
+            assertRequest(a, false)
+            assertEquals(Result.External, manager.remove(a.permission))
+            assertRequest(a, false, action = "remove")
+            a.managementReply = "removed\n"
+            assertEquals(Result.Removed, manager.remove(a.permission))
+            assertTrue(a.management.all { "sha256" !in Json.parseToJsonElement(it.input.toString("UTF-8")).jsonObject })
+            assertEquals(1, a.probes.size)
+            assertTrue(b.management.isEmpty())
+        }
+
+    @Test
     fun `only explicit first install can publish without a bridge probe`() =
         runBlocking {
             val manager = manager(ssh())

@@ -4,8 +4,13 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.host.SetupInput
+import jp.ydog.kelpi.hoststorage.PiExtensionManager
+import jp.ydog.kelpi.hoststorage.PiManagementSetting
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
+import jp.ydog.kelpi.hoststorage.SavedHostOwner.PiAction
+import jp.ydog.kelpi.hoststorage.validPiDirectory
 import jp.ydog.kelpi.inbox.InboxHost
+import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.ConfigPickState
 import jp.ydog.kelpi.setup.SetupConfigPick
@@ -44,6 +49,9 @@ internal class LauncherViewModel(
     private var observation: Job? = null
     private var submit: (suspend (SetupInput) -> UUID?)? = null
     val configPickId get() = state.value.configPick?.id
+    private val piChecks = mutableMapOf<UUID, ChatSessionKey>()
+    private val mutablePiHosts = MutableStateFlow<Map<UUID, PiHostState>>(emptyMap())
+    val piHosts = mutablePiHosts.asStateFlow()
 
     init {
         viewModelScope.launch { reload() }
@@ -59,6 +67,8 @@ internal class LauncherViewModel(
             val streams = owner.observeSavedHosts().map { (host, access) -> access.map { InboxHost(host, it) } }
             val hosts = if (streams.isEmpty()) null else combine(streams) { it.associateBy { host -> host.profile.id } }
             val initial = hosts?.first().orEmpty()
+            mutablePiHosts.value = mutablePiHosts.value.filterKeys { it in initial }
+            piChecks.keys.retainAll(initial.keys)
             val pick = state.value.configPick
             val id = (preferredId ?: pick?.selectedHostId)?.takeIf { pending == null && it in initial } ?: defaultId
             val save = if (pending == null) owner.setup(addingHost = id != null) else null
@@ -222,7 +232,84 @@ internal class LauncherViewModel(
     private fun LauncherState.canActOn(id: UUID): Boolean =
         this.id == id && !loading && !busy && pendingRemoval == null && setupDraft == null
 
-    fun remove(expectedId: UUID) = removeHost(expectedId, owner::removeConfirmed)
+    fun loadPiSetting(id: UUID) {
+        val previous = piHosts.value[id]
+        if (!state.value.canActOn(id) || (previous != null && !previous.settingUnavailable)) return
+        putPiState(id, PiHostState(busy = true))
+        viewModelScope.launch {
+            try {
+                putPiState(id, PiHostState(setting = owner.piSetting(id)))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                putPiState(id, PiHostState(settingUnavailable = true))
+            }
+        }
+    }
+
+    fun setPiManagement(
+        id: UUID,
+        directory: String,
+        enabled: Boolean,
+    ) {
+        val previous = readyPiState(id) ?: return
+        if (!validPiDirectory(directory) || (!enabled && previous.setting?.directory != directory)) return
+        val setting = PiManagementSetting(directory, enabled)
+        runPiAction(id, previous) {
+            val saved = owner.setPiSetting(id, previous.setting, setting)
+            // Reload from storage even when the confirmation was stale.
+            piChecks.remove(id)
+            PiHostState(setting = owner.piSetting(id), error = if (saved) null else "Permission change was not saved.")
+        }
+    }
+
+    fun managePi(
+        id: UUID,
+        action: PiAction,
+        selected: ChatSessionKey?,
+        automatic: Boolean = false,
+    ) {
+        val previous = readyPiState(id) ?: return
+        val setting = previous.setting ?: return
+        if (automatic && (!setting.enabled || selected == null || piChecks[id] == selected)) return
+        if (action == PiAction.Reconcile && selected != null) piChecks[id] = selected
+        runPiAction(id, previous) {
+            previous.copy(result = owner.managePi(id, setting, action, selected), error = null)
+        }
+    }
+
+    private fun readyPiState(id: UUID): PiHostState? =
+        piHosts.value[id]?.takeIf { state.value.canActOn(id) && !it.busy && !it.settingUnavailable }
+
+    private fun runPiAction(
+        id: UUID,
+        previous: PiHostState,
+        action: suspend () -> PiHostState,
+    ) {
+        putPiState(id, previous.copy(busy = true, error = null))
+        viewModelScope.launch {
+            val next =
+                try {
+                    action()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    PiHostState(settingUnavailable = true, error = "Could not confirm Pi management. Reload the setting before retrying.")
+                }
+            putPiState(id, next)
+        }
+    }
+
+    private fun putPiState(
+        id: UUID,
+        next: PiHostState,
+    ) {
+        if (id in state.value.inboxHosts) mutablePiHosts.value = piHosts.value + (id to next)
+    }
+
+    fun remove(expectedId: UUID) {
+        if (piHosts.value[expectedId]?.busy != true) removeHost(expectedId, owner::removeConfirmed)
+    }
 
     fun retryRemoval(expectedId: UUID) = removeHost(expectedId, owner::retryPendingRemoval)
 
@@ -245,6 +332,14 @@ internal class LauncherViewModel(
         }
     }
 }
+
+internal data class PiHostState(
+    val setting: PiManagementSetting? = null,
+    val result: PiExtensionManager.Result? = null,
+    val busy: Boolean = false,
+    val settingUnavailable: Boolean = false,
+    val error: String? = null,
+)
 
 private const val REMOVAL_INCOMPLETE = "Removal incomplete. Retry removal of this host."
 

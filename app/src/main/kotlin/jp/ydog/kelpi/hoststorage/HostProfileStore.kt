@@ -30,13 +30,17 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** A profile is created only after the caller has explicitly trusted the host key. */
-class HostProfile(
+class HostProfile internal constructor(
     val host: String,
     val port: Int,
     val username: String,
     trustedHostKey: ByteArray,
     privateKey: ByteArray,
+    internal val piManagement: PiManagementSetting?,
 ) {
+    constructor(host: String, port: Int, username: String, trustedHostKey: ByteArray, privateKey: ByteArray) :
+        this(host, port, username, trustedHostKey, privateKey, null)
+
     private val pin = trustedHostKey.copyOf()
     private val credential = privateKey.copyOf()
 
@@ -51,6 +55,8 @@ class HostProfile(
     internal fun pinFingerprint(): String =
         "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(pin))
 
+    internal fun withPiManagement(setting: PiManagementSetting): HostProfile = HostProfile(host, port, username, pin, credential, setting)
+
     fun trustedHostKey(): ByteArray = pin.copyOf()
 
     fun privateKey(): ByteArray = credential.copyOf()
@@ -58,7 +64,24 @@ class HostProfile(
     fun acceptsHostKey(presented: ByteArray): Boolean = MessageDigest.isEqual(pin, presented)
 }
 
+/** Stored in the authenticated host profile; disabling retains the path for explicit cleanup. */
+internal data class PiManagementSetting(
+    val directory: String,
+    val enabled: Boolean,
+) {
+    init {
+        require(validPiDirectory(directory))
+    }
+}
+
+internal fun validPiDirectory(path: String): Boolean =
+    path.length in 2..1024 && path.startsWith('/') &&
+        path.drop(1).split('/').all { part ->
+            part.isNotEmpty() && part != "." && part != ".." && part.none(Char::isISOControl)
+        }
+
 private const val MAX_FIELD = 1024 * 1024
+private const val MAX_RECORD = 2 * MAX_FIELD + 12_288
 private const val ALIAS = "jp.ydog.kelpi.hoststorage.v1"
 
 /**
@@ -262,9 +285,9 @@ internal fun readProfile(
 ): HostProfile {
     val bytes =
         Files.newByteChannel(record, NOFOLLOW_LINKS).use { channel ->
-            require(channel.size() in 28L..(2L * MAX_FIELD + 8192))
+            require(channel.size() in 28L..MAX_RECORD.toLong())
             val data = Channels.newInputStream(channel).readBytes()
-            require(data.size in 28..(2 * MAX_FIELD + 8192))
+            require(data.size in 28..MAX_RECORD)
             data
         }
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -281,12 +304,17 @@ internal fun readProfile(
 internal fun encode(profile: HostProfile): ByteArray {
     val output = ByteArrayOutputStream()
     DataOutputStream(output).use {
-        it.writeInt(1)
+        val setting = profile.piManagement
+        it.writeInt(if (setting == null) 1 else 3)
         it.writeUTF(profile.host)
         it.writeInt(profile.port)
         it.writeUTF(profile.username)
         it.writeField(profile.trustedHostKey())
         it.writeField(profile.privateKey())
+        if (setting != null) {
+            it.writeUTF(setting.directory)
+            it.writeByte(if (setting.enabled) 1 else 0)
+        }
     }
     return output.toByteArray()
 }
@@ -303,7 +331,7 @@ private fun DataOutputStream.writeField(value: ByteArray) {
 internal fun decode(bytes: ByteArray): HostProfile =
     DataInputStream(ByteArrayInputStream(bytes)).use {
         val version = it.readInt()
-        require(version == 1 || version == 2)
+        require(version in 1..3)
         val host = it.readUTF()
         val port = it.readInt()
         val username = it.readUTF()
@@ -317,8 +345,17 @@ internal fun decode(bytes: ByteArray): HostProfile =
                     else -> throw IllegalArgumentException("Invalid terminal address marker")
                 }
             }
+            val setting =
+                if (version == 3) {
+                    val directory = it.readUTF()
+                    val enabled = it.readUnsignedByte()
+                    require(enabled in 0..1)
+                    PiManagementSetting(directory, enabled == 1)
+                } else {
+                    null
+                }
             require(it.available() == 0)
-            HostProfile(host, port, username, pin, privateKey)
+            HostProfile(host, port, username, pin, privateKey, setting)
         } finally {
             pin.fill(0)
             privateKey.fill(0)

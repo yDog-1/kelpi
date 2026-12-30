@@ -3,6 +3,8 @@ package jp.ydog.kelpi
 import androidx.lifecycle.viewModelScope
 import jp.ydog.kelpi.hoststorage.HostProfile
 import jp.ydog.kelpi.hoststorage.HostProfileStore
+import jp.ydog.kelpi.hoststorage.PiExtensionManager
+import jp.ydog.kelpi.hoststorage.PiManagementSetting
 import jp.ydog.kelpi.hoststorage.SavedHostOwner
 import jp.ydog.kelpi.keys.SshKey
 import jp.ydog.kelpi.persistence.DraftOwners
@@ -45,6 +47,47 @@ import javax.crypto.KeyGenerator
 class LauncherViewModelTest {
     @get:Rule
     val temp = TemporaryFolder()
+
+    @Test
+    fun `Pi permission is persisted for just the confirmed host and disable never opens SSH`() =
+        launcherTest {
+            val a = saveHost()
+            val b = checkNotNull(checkNotNull(owner.setup(addingHost = true))(input))
+            val launcher = launcher()
+            launcher.settled()
+            launcher.selectHost(a)
+            launcher.loadPiSetting(a)
+            assertNull(launcher.piSettled(a).setting)
+            val directory = "/home/user/.pi/agent/extensions"
+            val enabled = PiManagementSetting(directory, true)
+            launcher.setPiManagement(a, directory, enabled = true)
+            assertEquals(enabled, launcher.piSettled(a).setting)
+            assertEquals(enabled, profiles.load(a)?.piManagement)
+            assertNull(profiles.load(b)?.piManagement)
+            assertTrue(opens.isEmpty())
+
+            launcher.selectHost(b)
+            launcher.loadPiSetting(b)
+            assertNull(launcher.piSettled(b).setting)
+            // An action left over from A's dialog must not act on either host.
+            launcher.setPiManagement(a, directory, enabled = false)
+            assertEquals(enabled, profiles.load(a)?.piManagement)
+
+            val reopened = launcher()
+            reopened.settled()
+            reopened.selectHost(a)
+            reopened.loadPiSetting(a)
+            assertEquals(enabled, reopened.piSettled(a).setting)
+            reopened.setPiManagement(a, directory, enabled = false)
+            val disabled = enabled.copy(enabled = false)
+            assertEquals(disabled, reopened.piSettled(a).setting)
+            assertEquals(disabled, profiles.load(a)?.piManagement)
+            assertTrue(opens.isEmpty())
+            assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(a, enabled, SavedHostOwner.PiAction.Install))
+            assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(a, disabled, SavedHostOwner.PiAction.Reconcile))
+            assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(b, enabled, SavedHostOwner.PiAction.Delete))
+            assertTrue(piAssetReads.isEmpty())
+        }
 
     @Test
     fun `picker return restores the setup form but a later setup starts empty`() =
@@ -483,6 +526,8 @@ class LauncherViewModelTest {
             assertTrue(opens.isEmpty())
         }
 
+    private suspend fun LauncherViewModel.piSettled(id: UUID): PiHostState = checkNotNull(piHosts.first { it[id]?.busy == false }[id])
+
     private suspend fun LauncherViewModel.settled() = state.first { !it.loading && !it.busy }
 
     private fun assertPending(
@@ -520,6 +565,7 @@ class LauncherViewModelTest {
         val profiles = HostProfileStore(directory, { key }, { key })
         private val stores = mutableMapOf<UUID, InMemoryDraftPersistence>()
         val opens = mutableListOf<UUID>()
+        val piAssetReads = mutableListOf<String>()
         val owner =
             SavedHostOwner(
                 profiles,
@@ -531,6 +577,11 @@ class LauncherViewModelTest {
                 },
                 dispatcher = Dispatchers.Unconfined,
                 chatDispatcher = Dispatchers.Unconfined,
+                piManager =
+                    PiExtensionManager({ name ->
+                        piAssetReads += name
+                        error("Unexpected Pi management asset access")
+                    }, { _, _ -> error("Unexpected Pi management SSH open") }, { _, _ -> error("Unexpected Pi probe") }),
             )
 
         fun draft(id: UUID) = stores.getOrPut(id, ::InMemoryDraftPersistence)

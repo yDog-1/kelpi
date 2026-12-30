@@ -173,6 +173,38 @@ main()
         self.assertEqual((self.downloads(), self.downloads(host=1)), (0, 0))
         self.assertEqual((self.bridge(0).stat().st_ino, self.bridge(1).stat().st_ino), (first, second))
 
+    def test_delete_only_verified_loader_and_slots_on_the_selected_host(self):
+        second = self.seed(host=1, managed=False)
+        unrelated = self.bridge(0).parent / 'other.ts'
+        unrelated.write_text('unrelated extension')
+        self.line(self.start(tag='v1.0.0', action='first-install', source=BASE, offered=BASE, required=BASE,
+                             operation='status'), 'installed')
+        self.line(self.start(), 'installed')
+        self.line(self.start(action='inspect'), 'compatible')
+        self.line(self.start(host=1, action='remove'), 'external')
+        self.line(self.start(action='remove'), 'removed')
+        self.line(self.start(action='inspect'), 'missing')
+        self.assertFalse(self.bridge(0).exists())
+        self.assertFalse(self.slot().exists())
+        self.assertEqual(unrelated.read_text(), 'unrelated extension')
+        self.assertEqual(self.bridge(1).stat().st_ino, second)
+        self.assertEqual((self.downloads(), self.downloads(host=1)), (2, 0))
+
+    def test_delete_refuses_modified_bridge_or_slot_without_partial_removal(self):
+        self.line(self.start(tag='v1.0.0', action='first-install', source=BASE, offered=BASE, required=BASE,
+                             operation='status'), 'installed')
+        self.line(self.start(), 'installed')
+        original = self.bridge(0).read_bytes()
+        self.slot().write_bytes(b'manual modification')
+        self.line(self.start(action='remove'), 'conflict')
+        self.assertEqual(self.bridge(0).read_bytes(), original)
+        self.assertEqual(self.slot().read_bytes(), b'manual modification')
+        self.bridge(0).write_bytes(b'manually replaced loader')
+        self.line(self.start(action='remove'), 'external')
+        self.assertEqual(self.bridge(0).read_bytes(), b'manually replaced loader')
+        self.assertEqual(self.slot().read_bytes(), b'manual modification')
+        self.assertEqual(self.downloads(), 2)
+
     def test_interruption_and_hash_mismatch_never_publish_staged_file(self):
         old = self.seed(host=1)
         proc = self.start(action='first-install', block=True)
