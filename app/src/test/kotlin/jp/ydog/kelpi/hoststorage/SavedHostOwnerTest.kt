@@ -24,6 +24,7 @@ import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.TerminalId
+import jp.ydog.kelpi.setup.HostKeyCheck
 import jp.ydog.kelpi.setup.ObservedHostKey
 import jp.ydog.kelpi.setup.SetupDraft
 import jp.ydog.kelpi.setup.SshEndpoint
@@ -637,16 +638,21 @@ class SavedHostOwnerTest {
                 }
             val owner = owner(open = savedHostOpener(ssh))
             assertNull(owner.load())
-            val observation = ObservedHostKey(checkNotNull(draft.endpointToProbe()), initial)
-            // Dismissing an observation has no submission to persist or connect.
-            assertNull(draft.consume())
+            val dismissed = checkNotNull(draft.startHostKeyCheck())
+            draft.hostKeyCheck.cancel(dismissed)
+            assertNull(draft.approve(dismissed, initial))
+            val original = checkNotNull(draft.startHostKeyCheck())
+            draft.port = "22"
+            assertNull(draft.approve(original, initial))
+            draft.port = endpoint.port.toString()
+            assertNull(draft.approve(original, initial))
+            val fresh = checkNotNull(draft.startHostKeyCheck())
+            assertNull(draft.approve(original, initial)) // Delayed result while a new dialog is active.
             assertTrue(profiles.ids().isEmpty())
             assertEquals(0, successfulOpens)
-            draft.port = "22"
-            assertNull(draft.approve(observation))
-            draft.port = endpoint.port.toString()
             val add = checkNotNull(owner.setup())
-            val id = checkNotNull(add(checkNotNull(draft.approve(observation))))
+            val id = checkNotNull(add(checkNotNull(draft.approve(fresh, initial))))
+            assertNull(draft.approve(fresh, initial))
             val sibling = checkNotNull(checkNotNull(owner.setup(addingHost = true))(setupInput()))
 
             // Reload through a new owner, then connect twice with the stored pin and no approval callback.
@@ -671,12 +677,24 @@ class SavedHostOwnerTest {
             assertEquals(2, successfulOpens)
             assertArrayEquals(initial.blob(), profiles.load(id)?.trustedHostKey())
             assertFalse(restored.replaceRejectedKey(expected, approvedReplacement.copy(endpoint = endpoint.copy(port = 22))))
-            assertTrue(restored.replaceRejectedKey(expected, approvedReplacement))
+            val replacementCheck = HostKeyCheck()
+            val cancelledReplacement = replacementCheck.start(endpoint)
+            replacementCheck.cancel(cancelledReplacement)
+            val currentReplacement = replacementCheck.start(endpoint)
+            assertNull(replacementCheck.approve(cancelledReplacement, replacement))
+            val launcher = LauncherViewModel(restored, this)
+            launcher.state.first { !it.loading }
+            launcher.selectHost(id)
+            launcher.loadPiSetting(id)
+            launcher.piHosts.first { it[id]?.setting?.enabled == true }
+            launcher.replaceRejectedKey(expected, checkNotNull(replacementCheck.approve(currentReplacement, replacement)))
+            launcher.state.first { !it.busy && it.profile?.fingerprint == replacement.fingerprint }
+            assertNull(launcher.piHosts.first { it[id]?.busy == false }[id]?.setting)
             assertEquals(2, successfulOpens)
             assertArrayEquals(replacement.blob(), profiles.load(id)?.trustedHostKey())
             assertNull(restored.piSetting(id))
             assertArrayEquals(initial.blob(), profiles.load(sibling)?.trustedHostKey())
-            assertFalse(restored.replaceRejectedKey(expected, observation))
+            assertFalse(restored.replaceRejectedKey(expected, ObservedHostKey(endpoint, initial)))
             val afterReset = owner(open = savedHostOpener(ssh))
             afterReset.load()
             checkNotNull(afterReset.connect(id)).first { it.summary.status == Status.READY }

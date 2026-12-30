@@ -57,17 +57,7 @@ internal fun SetupScreen(
     val scope = rememberCoroutineScope()
     var operation by remember { mutableStateOf<KeyOperation?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
-    var probeEndpoint by remember(draft) { mutableStateOf<SshEndpoint?>(null) }
-    probeEndpoint?.let { endpoint ->
-        HostKeyVerificationDialog(
-            endpoint,
-            dismiss = { probeEndpoint = null },
-            approve = { observation ->
-                probeEndpoint = null
-                draft.approve(observation)?.let(onSubmit)
-            },
-        )
-    }
+    HostKeyVerificationDialog(draft.hostKeyCheck, approve = { attempt, key -> draft.approve(attempt, key)?.let(onSubmit) })
     val configBusy = configPick is ConfigPickState.Picking || configPick == ConfigPickState.Reading
     val configResult = (configPick as? ConfigPickState.Result) ?: (configPick as? ConfigPickState.Picking)?.previous
 
@@ -217,7 +207,7 @@ internal fun SetupScreen(
         Button(
             onClick = {
                 if (operation == null) {
-                    if (draft.manualPin) draft.consume()?.let(onSubmit) else probeEndpoint = endpoint
+                    if (draft.manualPin) draft.consume()?.let(onSubmit) else draft.startHostKeyCheck()
                 }
             },
             enabled = !saving && !configBusy && operation == null && (endpoint != null || validation is SetupValidation.Valid),

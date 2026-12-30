@@ -5,9 +5,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import kotlinx.coroutines.CancellationException
 
@@ -23,17 +30,66 @@ internal data class ObservedHostKey(
     val key: SshHostKey,
 )
 
+internal class HostKeyAttempt(
+    val endpoint: SshEndpoint,
+)
+
+/** An observation can be approved only while its particular check is still active. */
+internal class HostKeyCheck {
+    var active by mutableStateOf<HostKeyAttempt?>(null)
+        private set
+
+    fun start(endpoint: SshEndpoint): HostKeyAttempt = HostKeyAttempt(endpoint).also { active = it }
+
+    fun cancel(attempt: HostKeyAttempt? = active) {
+        if (active === attempt) active = null
+    }
+
+    fun approve(
+        attempt: HostKeyAttempt,
+        key: SshHostKey,
+    ): ObservedHostKey? {
+        if (active !== attempt) return null
+        active = null
+        return ObservedHostKey(attempt.endpoint, key)
+    }
+}
+
 @Composable
 internal fun HostKeyVerificationDialog(
-    endpoint: SshEndpoint,
-    dismiss: () -> Unit,
-    approve: (ObservedHostKey) -> Unit,
+    check: HostKeyCheck,
+    approve: (HostKeyAttempt, SshHostKey) -> Unit,
     previousFingerprint: String? = null,
 ) {
-    val result by produceState<Result<ObservedHostKey>?>(null, endpoint, previousFingerprint) {
+    val attempt = check.active ?: return
+    key(attempt) {
+        val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+        DisposableEffect(check, lifecycle) {
+            val observer =
+                LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) check.cancel(attempt)
+                }
+            lifecycle?.addObserver(observer)
+            onDispose {
+                lifecycle?.removeObserver(observer)
+                check.cancel(attempt)
+            }
+        }
+        HostKeyPrompt(attempt.endpoint, { check.cancel(attempt) }, { approve(attempt, it) }, previousFingerprint)
+    }
+}
+
+@Composable
+private fun HostKeyPrompt(
+    endpoint: SshEndpoint,
+    dismiss: () -> Unit,
+    approve: (SshHostKey) -> Unit,
+    previousFingerprint: String?,
+) {
+    val result by produceState<Result<SshHostKey>?>(null, endpoint) {
         value =
             try {
-                Result.success(ObservedHostKey(endpoint, probeHostKey(endpoint)))
+                Result.success(probeHostKey(endpoint))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -41,7 +97,7 @@ internal fun HostKeyVerificationDialog(
             }
     }
     val observation = result?.getOrNull()
-    val unchanged = observation != null && observation.key.fingerprint == previousFingerprint
+    val unchanged = observation != null && observation.fingerprint == previousFingerprint
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(if (previousFingerprint == null) "Verify SSH host key" else "Replace saved SSH host key?") },
@@ -63,7 +119,7 @@ internal fun HostKeyVerificationDialog(
 
                         else -> {
                             buildString {
-                                append("$endpoint\n${observation.key.algorithm}\n${observation.key.fingerprint}\n\n")
+                                append("$endpoint\n${observation.algorithm}\n${observation.fingerprint}\n\n")
                                 append(
                                     "Verify this fingerprint through a trusted channel, such as the server console or your administrator. ",
                                 )

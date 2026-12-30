@@ -243,6 +243,7 @@ internal class LauncherViewModel(
             mutablePiHosts.value = piHosts.value - id
             reload(preferredId = id)
             if (state.value.id == id && error != null) mutableState.value = state.value.copy(error = error)
+            loadPiSetting(id)
         }
     }
 

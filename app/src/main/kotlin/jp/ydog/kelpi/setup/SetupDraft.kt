@@ -3,6 +3,7 @@ package jp.ydog.kelpi.setup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import jp.ydog.herdr.kt.transport.ssh.SshHostKey
 import jp.ydog.kelpi.host.SetupInput
 import jp.ydog.kelpi.keys.SshKey
 
@@ -17,16 +18,19 @@ internal class SetupDraft {
     private var portText by mutableStateOf("22")
     private var pin by mutableStateOf<Pair<String, SetupHostKey?>>("" to null)
     private var verifiedHost by mutableStateOf<HostIdentity?>(null)
+    val hostKeyCheck = HostKeyCheck()
 
     var host: String
         get() = addressText
         set(value) {
+            if (addressText != value) hostKeyCheck.cancel()
             addressText = value
             retainCurrentVerification()
         }
     var port: String
         get() = portText
         set(value) {
+            if (portText != value) hostKeyCheck.cancel()
             portText = value
             retainCurrentVerification()
         }
@@ -36,7 +40,13 @@ internal class SetupDraft {
             pin = value to parseSetupHostKey(value)
             retainCurrentVerification()
         }
-    var manualPin by mutableStateOf(false)
+    private var useManualPin by mutableStateOf(false)
+    var manualPin: Boolean
+        get() = useManualPin
+        set(value) {
+            if (useManualPin != value) hostKeyCheck.cancel()
+            useManualPin = value
+        }
     var username by mutableStateOf("")
     var credential by mutableStateOf<SshKey?>(null)
     var confirmed: Boolean
@@ -60,9 +70,15 @@ internal class SetupDraft {
         return SshEndpoint(checkNotNull(parseHost()), checkNotNull(parsePort()))
     }
 
+    fun startHostKeyCheck(): HostKeyAttempt? = endpointToProbe()?.let(hostKeyCheck::start)
+
     /** Only called by the approval action; observing or dismissing the dialog never creates setup input. */
-    fun approve(observation: ObservedHostKey): SetupInput? {
-        if (observation.endpoint != endpointToProbe()) return null
+    fun approve(
+        attempt: HostKeyAttempt,
+        key: SshHostKey,
+    ): SetupInput? {
+        if (attempt.endpoint != endpointToProbe()) return null
+        val observation = hostKeyCheck.approve(attempt, key) ?: return null
         val input =
             SetupInput(
                 observation.endpoint.host,

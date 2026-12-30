@@ -49,6 +49,7 @@ import jp.ydog.kelpi.hoststorage.piManagementTarget
 import jp.ydog.kelpi.inbox.ConnectedInbox
 import jp.ydog.kelpi.inbox.InboxHost
 import jp.ydog.kelpi.session.ForegroundConnection
+import jp.ydog.kelpi.setup.HostKeyCheck
 import jp.ydog.kelpi.setup.HostKeyVerificationDialog
 import jp.ydog.kelpi.setup.SetupScreen
 import jp.ydog.kelpi.setup.SshEndpoint
@@ -221,14 +222,12 @@ private fun LauncherScreen(
                     val canReplaceKey =
                         trust != null && status == ForegroundConnection.Status.DISCONNECTED &&
                             !state.busy && piState?.busy != true && savedHostId !in requestedHosts
-                    var replacingKey by remember(profile, canReplaceKey) { mutableStateOf(false) }
-                    if (replacingKey && canReplaceKey && profile != null) {
+                    val replacementCheck = remember(profile, canReplaceKey) { HostKeyCheck() }
+                    if (canReplaceKey && profile != null) {
                         HostKeyVerificationDialog(
-                            SshEndpoint(profile.host, profile.port),
-                            dismiss = { replacingKey = false },
-                            approve = {
-                                replacingKey = false
-                                model.replaceRejectedKey(profile, it)
+                            replacementCheck,
+                            approve = { attempt, key ->
+                                replacementCheck.approve(attempt, key)?.let { model.replaceRejectedKey(profile, it) }
                             },
                             previousFingerprint = profile.fingerprint,
                         )
@@ -277,9 +276,9 @@ private fun LauncherScreen(
                                         Modifier.testTag("trust-warning"),
                                         color = MaterialTheme.colorScheme.error,
                                     )
-                                    if (canReplaceKey) {
+                                    if (canReplaceKey && profile != null) {
                                         TextButton(
-                                            onClick = { replacingKey = true },
+                                            onClick = { replacementCheck.start(SshEndpoint(profile.host, profile.port)) },
                                             modifier = Modifier.testTag("review-replacement-key"),
                                         ) { Text("Review replacement key") }
                                     } else if (status == ForegroundConnection.Status.READY) {
