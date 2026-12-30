@@ -13,6 +13,7 @@ import jp.ydog.kelpi.hoststorage.validPiDirectory
 import jp.ydog.kelpi.inbox.InboxHost
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.setup.ConfigPickState
+import jp.ydog.kelpi.setup.ObservedHostKey
 import jp.ydog.kelpi.setup.SetupConfigPick
 import jp.ydog.kelpi.setup.SetupDraft
 import jp.ydog.kelpi.setup.SshConfigSuggestion
@@ -220,6 +221,29 @@ internal class LauncherViewModel(
     fun retryTrust(id: UUID) {
         if (!state.value.canActOn(id)) return
         viewModelScope.launch { owner.retryTrust(id) }
+    }
+
+    fun replaceRejectedKey(
+        expected: SavedHostOwner.ProfileSummary,
+        approved: ObservedHostKey,
+    ) {
+        val id = expected.id
+        val current = state.value
+        if (!current.canActOn(id) || current.profile != expected || piHosts.value[id]?.busy == true) return
+        mutableState.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            val error =
+                try {
+                    if (owner.replaceRejectedKey(expected, approved)) null else "The saved key was not replaced. Review the host and retry."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    "Could not confirm the replacement. Review the saved fingerprint before connecting."
+                }
+            mutablePiHosts.value = piHosts.value - id
+            reload(preferredId = id)
+            if (state.value.id == id && error != null) mutableState.value = state.value.copy(error = error)
+        }
     }
 
     fun disconnect(id: UUID) {

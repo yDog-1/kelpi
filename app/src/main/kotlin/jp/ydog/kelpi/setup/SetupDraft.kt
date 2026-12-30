@@ -36,6 +36,7 @@ internal class SetupDraft {
             pin = value to parseSetupHostKey(value)
             retainCurrentVerification()
         }
+    var manualPin by mutableStateOf(false)
     var username by mutableStateOf("")
     var credential by mutableStateOf<SshKey?>(null)
     var confirmed: Boolean
@@ -53,6 +54,35 @@ internal class SetupDraft {
         credential = null
         return input
     }
+
+    fun endpointToProbe(): SshEndpoint? {
+        if (manualPin || connectionErrors().isNotEmpty()) return null
+        return SshEndpoint(checkNotNull(parseHost()), checkNotNull(parsePort()))
+    }
+
+    /** Only called by the approval action; observing or dismissing the dialog never creates setup input. */
+    fun approve(observation: ObservedHostKey): SetupInput? {
+        if (observation.endpoint != endpointToProbe()) return null
+        val input =
+            SetupInput(
+                observation.endpoint.host,
+                observation.endpoint.port,
+                username.trim(),
+                observation.key.blob(),
+                checkNotNull(credential),
+            )
+        credential = null
+        return input
+    }
+
+    fun connectionErrors(): Set<SetupField> =
+        buildSet {
+            if (parseHost() == null) add(SetupField.Host)
+            if (parsePort() == null) add(SetupField.Port)
+            val user = username.trim()
+            if (user.length !in 1..1024 || user.any { it.isWhitespace() || it.isISOControl() || it in "@:" }) add(SetupField.Username)
+            if (credential == null) add(SetupField.Credential)
+        }
 
     private fun currentHost(): HostIdentity? {
         val address = parseHost() ?: return null
@@ -83,19 +113,13 @@ internal sealed interface SetupValidation {
 }
 
 private fun validateSetup(draft: SetupDraft): SetupValidation {
-    val errors = mutableSetOf<SetupField>()
+    val errors = draft.connectionErrors().toMutableSet()
     val host = draft.parseHost()
     val username = draft.username.trim()
     val port = draft.parsePort()
     val pin = draft.hostKeyPreview()
     val credential = draft.credential
-    if (host == null) errors += SetupField.Host
-    if (port == null) errors += SetupField.Port
-    if (username.length !in 1..1024 || username.any { it.isWhitespace() || it.isISOControl() || it in "@:" }) {
-        errors += SetupField.Username
-    }
     if (pin == null) errors += SetupField.HostKey
-    if (credential == null) errors += SetupField.Credential
     if (!draft.confirmed) errors += SetupField.Confirmation
     if (errors.isNotEmpty()) return SetupValidation.Invalid(errors)
     return SetupValidation.Valid(

@@ -88,6 +88,10 @@ ktlint {
     version.set("1.7.1")
 }
 
+android.sourceSets.getByName("main") {
+    kotlin.directories.add(if (watchSdk) "src/watchSdk/kotlin" else "src/publishedSdk/kotlin")
+}
+
 val ktlintCli by configurations.creating
 
 val herdrKtGroup = "jp.ydog.herdr-kt"
