@@ -1,5 +1,18 @@
 # Kelpi compatibility
 
+## Kelpi 0.5.0 prerelease candidate
+
+### Changes since 0.4.1
+
+- Connect multiple saved SSH hosts and search a combined Inbox across connected hosts ([#223](https://github.com/yDog-1/kelpi/pull/223), [#226](https://github.com/yDog-1/kelpi/pull/226)). Terminal shortcut keys are configurable ([#225](https://github.com/yDog-1/kelpi/pull/225)).
+- Kelpi checks compatibility per operation for the selected Pi on the current host connection. Older compatible bridges can still serve chat; unsupported history does not disable chat or Core terminal access. An inconclusive check is not evidence that an operation is unsupported ([#232](https://github.com/yDog-1/kelpi/pull/232)).
+- Release APKs pin the URL, SHA-256, and wire capabilities of the separate `kelpi-bridge-v0.5.0.ts` release asset. The bridge itself is not bundled, and debug APKs can inspect but cannot download it ([#233](https://github.com/yDog-1/kelpi/pull/233)).
+- Bridge management is off until approved for an exact directory on a saved, pinned SSH host. First install requires separate confirmation. An authorized update does not restart the running Pi; start a new Pi or reload it to use the updated bridge. Disabling management leaves files in place, and cleanup review is read-only. Manual and Nix installations remain externally managed ([#234](https://github.com/yDog-1/kelpi/pull/234), [#236](https://github.com/yDog-1/kelpi/pull/236)).
+
+### Compatibility and verification scope
+
+See the [host setup guide](../host/README.md) for Linux/OpenSSH, Unix socket forwarding, and managed-directory requirements. The managed-host replay in [#236](https://github.com/yDog-1/kelpi/pull/236#issuecomment-8218477063) used an isolated Android 16 (API 36) emulator, Core 0.1.23, Pi 1.10.0, and pinned local bridge bytes. It does not establish public HTTPS delivery, signed in-place upgrades from 0.4.1, API 26 behavior, or physical-device compatibility. Physical-device verification is tracked in [#237](https://github.com/yDog-1/kelpi/issues/237).
+
 ## Kelpi 0.4.1
 
 0.4.0 was tagged but its release build failed before signing and publication. 0.4.1 is the replacement candidate; the 0.4.0 tag is unchanged.
