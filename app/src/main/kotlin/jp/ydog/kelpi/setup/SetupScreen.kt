@@ -57,6 +57,7 @@ internal fun SetupScreen(
     val scope = rememberCoroutineScope()
     var operation by remember { mutableStateOf<KeyOperation?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
+    HostKeyVerificationDialog(draft.hostKeyCheck, approve = { attempt, key -> draft.approve(attempt, key)?.let(onSubmit) })
     val configBusy = configPick is ConfigPickState.Picking || configPick == ConfigPickState.Reading
     val configResult = (configPick as? ConfigPickState.Result) ?: (configPick as? ConfigPickState.Picking)?.previous
 
@@ -95,9 +96,9 @@ internal fun SetupScreen(
             )
         }
 
-    val fingerprint = draft.hostKeyPreview()?.fingerprint
-    val validation = draft.validate()
-    val errors = (validation as? SetupValidation.Invalid)?.errors.orEmpty()
+    val validation = if (draft.manualPin) draft.validate() else null
+    val errors = (validation as? SetupValidation.Invalid)?.errors ?: draft.connectionErrors()
+    val endpoint = draft.endpointToProbe()
 
     Column(
         modifier =
@@ -110,9 +111,9 @@ internal fun SetupScreen(
     ) {
         Text("SSH setup", style = MaterialTheme.typography.headlineMedium)
         if (onCancelAdd == null) {
-            Text("Save this host and connect using the verified fingerprint.")
+            Text("Verify this host’s SSH fingerprint before saving and connecting.")
         } else {
-            Text("Save another host using the verified fingerprint. Connect to it from Saved hosts when ready.")
+            Text("Verify this host’s SSH fingerprint before saving. Connect to it from Saved hosts when ready.")
             TextButton(onClick = onCancelAdd, enabled = !saving) { Text("Cancel") }
         }
         TextButton(
@@ -162,31 +163,13 @@ internal fun SetupScreen(
         if (draft.username.isNotEmpty() && SetupField.Username in errors) {
             Text("Enter a username without whitespace, @, or a colon.", color = MaterialTheme.colorScheme.error)
         }
-        OutlinedTextField(
-            value = draft.hostKey,
-            onValueChange = { draft.hostKey = it },
-            label = { Text("SSH host public key") },
-            enabled = !saving,
-            modifier = Modifier.fillMaxWidth().testTag("setup-host-key"),
-        )
-        if (draft.hostKey.isNotBlank() && SetupField.HostKey in errors) {
-            Text("Paste one OpenSSH RSA host public key line (ssh-rsa, 2048–8192 bits).", color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = {
+            draft.manualPin = !draft.manualPin
+            draft.confirmed = false
+        }, enabled = !saving) {
+            Text(if (draft.manualPin) "Check the host key instead" else "Advanced: paste a host key")
         }
-        Text(
-            "Obtain the server RSA public key through a trusted administrator channel. On the server, run ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub and compare the fingerprint. Do not use ssh-keyscan as proof. This server key is not Kelpi’s client key for authorized_keys.",
-        )
-        fingerprint?.let {
-            Text("Host fingerprint: $it")
-            Row {
-                Checkbox(
-                    checked = draft.confirmed,
-                    enabled = !saving && SetupField.Host !in errors && SetupField.Port !in errors,
-                    modifier = Modifier.testTag("setup-confirm-fingerprint"),
-                    onCheckedChange = { draft.confirmed = it },
-                )
-                Text("I verified this fingerprint for this host and port")
-            }
-        }
+        if (draft.manualPin) ManualHostPin(draft, saving, errors)
         Button(
             onClick = {
                 if (operation == null) loadKey("Could not generate a private key.") { SshKey.generate() }
@@ -223,18 +206,54 @@ internal fun SetupScreen(
         }
         Button(
             onClick = {
-                if (operation == null) draft.consume()?.let(onSubmit)
+                if (operation == null) {
+                    if (draft.manualPin) draft.consume()?.let(onSubmit) else draft.startHostKeyCheck()
+                }
             },
-            enabled = !saving && operation == null && validation is SetupValidation.Valid,
+            enabled = !saving && !configBusy && operation == null && (endpoint != null || validation is SetupValidation.Valid),
             modifier = Modifier.testTag("save-connect"),
         ) {
             Text(
                 when {
                     saving -> "Saving…"
+                    !draft.manualPin -> "Check host key"
                     onCancelAdd != null -> "Save host"
                     else -> "Save & Connect"
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun ManualHostPin(
+    draft: SetupDraft,
+    saving: Boolean,
+    errors: Set<SetupField>,
+) {
+    OutlinedTextField(
+        value = draft.hostKey,
+        onValueChange = { draft.hostKey = it },
+        label = { Text("SSH host public key") },
+        enabled = !saving,
+        modifier = Modifier.fillMaxWidth().testTag("setup-host-key"),
+    )
+    if (draft.hostKey.isNotBlank() && SetupField.HostKey in errors) {
+        Text("Paste one OpenSSH RSA host public key line (ssh-rsa, 2048–8192 bits).", color = MaterialTheme.colorScheme.error)
+    }
+    Text(
+        "Obtain the server RSA public key through a trusted administrator channel. On the server, run ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub and compare the fingerprint. Do not use ssh-keyscan as proof. This server key is not Kelpi’s client key for authorized_keys.",
+    )
+    draft.hostKeyPreview()?.let {
+        Text("Host fingerprint: ${it.fingerprint}")
+        Row {
+            Checkbox(
+                checked = draft.confirmed,
+                enabled = !saving && SetupField.Host !in errors && SetupField.Port !in errors,
+                modifier = Modifier.testTag("setup-confirm-fingerprint"),
+                onCheckedChange = { draft.confirmed = it },
+            )
+            Text("I verified this fingerprint for this host and port")
         }
     }
 }

@@ -15,6 +15,8 @@ import jp.ydog.kelpi.pi.PiOperation
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.piSocketVerificationCommand
 import jp.ydog.kelpi.session.savedPiHistoryCommand
+import jp.ydog.kelpi.setup.ObservedHostKey
+import jp.ydog.kelpi.setup.SshEndpoint
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -207,6 +209,35 @@ internal class SavedHostOwner(
     suspend fun disconnect(id: UUID) {
         gate.withLock { admitted(id)?.foreground }?.disconnect()
     }
+
+    /** Replace a rejected pin only after explicit approval for this exact saved profile and endpoint. */
+    suspend fun replaceRejectedKey(
+        expected: ProfileSummary,
+        approved: ObservedHostKey,
+    ): Boolean =
+        withPiProfile(expected.id) { saved, profile ->
+            gate.withLock {
+                val connection = saved.foreground.state.value
+                if (slot !is Slot.Loaded || admitted(expected.id) !== saved || saved.profile != expected ||
+                    approved.endpoint != SshEndpoint(profile.host, profile.port) || connection.trustFailure == null ||
+                    connection.phase != ForegroundConnection.Phase.Disconnected
+                ) {
+                    return@withLock false
+                }
+                val key = approved.key.blob()
+                if (profile.acceptsHostKey(key)) return@withLock false
+                val replacement = profile.withReplacementKey(key)
+                // Fails closed if persistence cannot be confirmed. load() reconciles the on-disk record.
+                saved.foreground.revoke()
+                saved.chat.cancel()
+                savedHosts.remove(expected.id)
+                slot = Slot.Unloaded
+                withContext(dispatcher) { saveProfile(expected.id, replacement) }
+                savedHosts[expected.id] = newSaved(expected.id, replacement)
+                slot = Slot.Loaded()
+                true
+            }
+        } ?: false
 
     suspend fun launchChat(
         id: UUID,

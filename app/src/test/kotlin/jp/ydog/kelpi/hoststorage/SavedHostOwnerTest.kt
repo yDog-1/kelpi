@@ -24,7 +24,10 @@ import jp.ydog.kelpi.session.ForegroundConnection.Status
 import jp.ydog.kelpi.session.LiveSession
 import jp.ydog.kelpi.session.PiSessionId
 import jp.ydog.kelpi.session.TerminalId
+import jp.ydog.kelpi.setup.HostKeyCheck
+import jp.ydog.kelpi.setup.ObservedHostKey
 import jp.ydog.kelpi.setup.SetupDraft
+import jp.ydog.kelpi.setup.SshEndpoint
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -590,6 +593,112 @@ class SavedHostOwnerTest {
             assertEquals("draft a", draft(a.id).read(agentA.session))
             assertEquals(listOf("prompt for a"), a.prompts)
             assertEquals(listOf("prompt for b"), b.prompts)
+        }
+
+    @Test
+    fun `observed keys require approval and replacement is explicit and scoped to the saved endpoint`() =
+        ownerTest {
+            val endpoint = SshEndpoint("example.org", 2222)
+            val initial = SshHostKey.fromBlob(setupInput().hostKeyBlob())
+            val replacement = SshHostKey.fromBlob(Base64.getDecoder().decode(SshKey.generate().authorizedKey.split(' ')[1]))
+            var presented = initial
+            var successfulOpens = 0
+            val ssh =
+                SavedHostSsh(
+                    temp.root.toPath().resolve("keys"),
+                    profiles::load,
+                    HostResolver { listOf(InetAddress.getLoopbackAddress()) },
+                    connect = { config, _, _, _ ->
+                        assertEquals(endpoint, SshEndpoint(config.host, config.port))
+                        assertEquals(UnknownHostKeyPolicy.REJECT, config.hostKeys.unknownKeyPolicy)
+                        assertTrue(
+                            config.hostKeys.store
+                                .keys(config.host, 22)
+                                .isEmpty(),
+                        )
+                        if (config.hostKeys.store.keys(config.host, config.port) != listOf(presented)) {
+                            throw SshTransportException.HostKeyRejected(
+                                config.host,
+                                config.port,
+                                presented.fingerprint,
+                                SshTransportException.HostKeyRejected.Reason.CHANGED,
+                                IOException("test key change"),
+                            )
+                        }
+                        successfulOpens++
+                        CoreReplies()
+                    },
+                )
+            val draft =
+                SetupDraft().apply {
+                    host = endpoint.host
+                    port = endpoint.port.toString()
+                    username = "user"
+                    credential = Companion.credential
+                }
+            val owner = owner(open = savedHostOpener(ssh))
+            assertNull(owner.load())
+            val dismissed = checkNotNull(draft.startHostKeyCheck())
+            draft.hostKeyCheck.cancel(dismissed)
+            assertNull(draft.approve(dismissed, initial))
+            val original = checkNotNull(draft.startHostKeyCheck())
+            draft.port = "22"
+            assertNull(draft.approve(original, initial))
+            draft.port = endpoint.port.toString()
+            assertNull(draft.approve(original, initial))
+            val fresh = checkNotNull(draft.startHostKeyCheck())
+            assertNull(draft.approve(original, initial)) // Delayed result while a new dialog is active.
+            assertTrue(profiles.ids().isEmpty())
+            assertEquals(0, successfulOpens)
+            val add = checkNotNull(owner.setup())
+            val id = checkNotNull(add(checkNotNull(draft.approve(fresh, initial))))
+            assertNull(draft.approve(fresh, initial))
+            val sibling = checkNotNull(checkNotNull(owner.setup(addingHost = true))(setupInput()))
+
+            // Reload through a new owner, then connect twice with the stored pin and no approval callback.
+            val restored = owner(open = savedHostOpener(ssh))
+            restored.load()
+            val summary = checkNotNull(restored.summary(id))
+            repeat(2) {
+                restored.connect(id)
+                summary.first { it.status == Status.READY }
+                restored.disconnect(id)
+            }
+            assertEquals(2, successfulOpens)
+            assertTrue(restored.setPiSetting(id, null, PiManagementSetting("/home/user/.pi/extensions", enabled = true)))
+            val expected = checkNotNull(restored.profileSummary(id))
+            val approvedReplacement = ObservedHostKey(endpoint, replacement)
+            assertFalse(restored.replaceRejectedKey(expected, approvedReplacement))
+
+            presented = replacement
+            restored.connect(id)
+            summary.first { it.status == Status.DISCONNECTED && it.trustFailure == HostTrustFailure.Reason.CHANGED }
+            // A rejected connection and an unapproved replacement leave the original pin in place.
+            assertEquals(2, successfulOpens)
+            assertArrayEquals(initial.blob(), profiles.load(id)?.trustedHostKey())
+            assertFalse(restored.replaceRejectedKey(expected, approvedReplacement.copy(endpoint = endpoint.copy(port = 22))))
+            val replacementCheck = HostKeyCheck()
+            val cancelledReplacement = replacementCheck.start(endpoint)
+            replacementCheck.cancel(cancelledReplacement)
+            val currentReplacement = replacementCheck.start(endpoint)
+            assertNull(replacementCheck.approve(cancelledReplacement, replacement))
+            val launcher = LauncherViewModel(restored, this)
+            launcher.state.first { !it.loading }
+            launcher.selectHost(id)
+            launcher.loadPiSetting(id)
+            launcher.piHosts.first { it[id]?.setting?.enabled == true }
+            launcher.replaceRejectedKey(expected, checkNotNull(replacementCheck.approve(currentReplacement, replacement)))
+            launcher.state.first { !it.busy && it.profile?.fingerprint == replacement.fingerprint }
+            assertNull(launcher.piHosts.first { it[id]?.busy == false }[id]?.setting)
+            assertEquals(2, successfulOpens)
+            assertArrayEquals(replacement.blob(), profiles.load(id)?.trustedHostKey())
+            assertNull(restored.piSetting(id))
+            assertArrayEquals(initial.blob(), profiles.load(sibling)?.trustedHostKey())
+            assertFalse(restored.replaceRejectedKey(expected, ObservedHostKey(endpoint, initial)))
+            val afterReset = owner(open = savedHostOpener(ssh))
+            afterReset.load()
+            checkNotNull(afterReset.connect(id)).first { it.summary.status == Status.READY }
+            assertEquals(3, successfulOpens)
         }
 
     @Test

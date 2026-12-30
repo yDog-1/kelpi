@@ -57,6 +57,9 @@ class HostProfile internal constructor(
 
     internal fun withPiManagement(setting: PiManagementSetting): HostProfile = HostProfile(host, port, username, pin, credential, setting)
 
+    // Permission to manage Pi on the previous server identity does not transfer to a replacement key.
+    internal fun withReplacementKey(key: ByteArray): HostProfile = HostProfile(host, port, username, key, credential)
+
     fun trustedHostKey(): ByteArray = pin.copyOf()
 
     fun privateKey(): ByteArray = credential.copyOf()
