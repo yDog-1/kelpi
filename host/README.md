@@ -15,9 +15,12 @@ Do not remove restrictions from an existing key or change an existing forced-com
 
 ## Set up structured Pi chat
 
-1. Copy the [Kelpi Pi extension](pi/kelpi-bridge.ts) from the same revision as your app into the `extensions/` directory under your Pi agent directory. Restart Pi to load it.
-2. Start Pi under the SSH account in a Core terminal on the same Linux machine as Core. Pi can be the terminal's process or its foreground process-group leader. Keep Pi running in the foreground when Kelpi connects.
-3. Connect Kelpi to the host and select the live Pi terminal. If structured chat is unavailable, use the terminal instead.
+Choose one bridge setup path before starting Pi:
+
+- **App-managed setup:** Use a Kelpi release APK with pinned bridge metadata and an existing, empty Pi `extensions/` directory for the saved SSH account. Do not copy the bridge there yourself. In **Pi extension**, approve that exact directory for the pinned host, enable management, and separately confirm **Install bridge…**. See [Managed bridge transaction](#managed-bridge-transaction) for host requirements.
+- **Externally managed setup:** For a manual install, copy the [Kelpi Pi extension](pi/kelpi-bridge.ts) from the same revision as your app into the `extensions/` directory under your Pi agent directory. For a Nix-managed install, configure the extension through Nix instead. Leave Kelpi management off; Kelpi does not adopt either install. To switch to app management, the operator must first remove the external bridge from Pi's discovery paths through the original installation method during maintenance, then use the app-managed setup above.
+
+Start a new Pi under the SSH account in a Core terminal on the same Linux machine as Core to load the bridge. Pi can be the terminal's process or its foreground process-group leader. Keep Pi running in the foreground when Kelpi connects. In Kelpi, connect to the host and select the live Pi terminal. If structured chat is unavailable, use the terminal instead.
 
 The extension creates `.kelpi-pi/<pid>.sock` under the home directory in the SSH account's system user record. The full socket path must fit within 107 bytes, including the PID and directory separators. It does not use `$HOME` or `XDG_RUNTIME_DIR`. Kelpi verifies the path through pinned SSH before opening the socket. The home directory must belong to the account. Each parent directory must belong to the account or root and must not be writable by other users. Symlinks are not supported. The account must own the `.kelpi-pi` directory and socket, with modes `0700` and `0600` respectively. If verification fails, Core stays available without chat.
 
