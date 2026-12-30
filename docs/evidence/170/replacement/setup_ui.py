@@ -108,6 +108,9 @@ def setup():
     fill('Host', '127.0.0.1')
     fill_port()
     fill('Username', 'w01')
+    advanced = find(nodes(), 'text', 'Advanced: paste a host key', enabled=True)
+    if advanced:
+        tap(advanced)
     pin = Path('server.pub').read_text().strip()
     fill('SSH host public key', pin)
     shell('input swipe 450 1540 450 930 450')

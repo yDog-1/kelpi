@@ -35,8 +35,11 @@ def tap(n):
 
 def fill(label, text, delete=False):
     tap(lookup('text', label))
-    clear = 'input keycombination 113 29; ' if delete else ''
-    shell(f"{clear}input text {shlex.quote(text.replace(' ', '%s'))}")
+    # Long RSA pins can be truncated by a single Android input text call.
+    commands = ['input keycombination 113 29'] if delete else []
+    commands.extend(f"input text {shlex.quote(text[offset:offset + 32].replace(' ', '%s'))}"
+                    for offset in range(0, len(text), 32))
+    shell('; '.join(commands))
     shell('input keyevent KEYCODE_BACK')
     time.sleep(.4)
 
@@ -49,6 +52,10 @@ if __name__ == '__main__':
         fill('Port', '22222', delete=True)
         lookup('text', '22222')
         fill('Username', 'w01')
+        advanced = next((n for n in nodes() if n.get('text') == 'Advanced: paste a host key'
+                         and n.get('bounds') != '[0,0][0,0]' and n.get('enabled') == 'true'), None)
+        if advanced:
+            tap(advanced)
         pin = Path('server.pub').read_text().strip()
         fill('SSH host public key', pin)
         shell('input swipe 450 1540 450 930 450')
