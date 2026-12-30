@@ -177,6 +177,7 @@ class CoreConnectionTest {
 internal class CoreReplies(
     pid: Int = 42,
     private val document: String = "null",
+    private val records: (() -> List<String>)? = null,
     private val beforeSubscribe: suspend (UInt) -> Unit = {},
 ) : ByteStreamTransport {
     private val replies = Channel<ByteArray>(Channel.UNLIMITED)
@@ -225,12 +226,25 @@ internal class CoreReplies(
                 }
 
                 "terminal.list" -> {
-                    val listed = if (terminalOmitted.isCompleted) "" else terminal
+                    val listed = if (terminalOmitted.isCompleted) "" else records?.invoke()?.joinToString(",") ?: terminal
                     """{"terminals":[$listed],"hidden_finished":0,"machines":[]}"""
                 }
 
                 "terminal.get" -> {
-                    terminal
+                    val address =
+                        request["params"]
+                            ?.jsonObject
+                            ?.get("terminal")
+                            ?.jsonPrimitive
+                            ?.content
+                    records?.invoke()?.single {
+                        Json
+                            .parseToJsonElement(it)
+                            .jsonObject["address"]
+                            ?.jsonPrimitive
+                            ?.content == address
+                    }
+                        ?: terminal
                 }
 
                 "doc.get" -> {

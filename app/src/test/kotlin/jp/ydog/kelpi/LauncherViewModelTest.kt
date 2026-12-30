@@ -85,7 +85,7 @@ class LauncherViewModelTest {
             assertTrue(opens.isEmpty())
             assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(a, enabled, SavedHostOwner.PiAction.Install))
             assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(a, disabled, SavedHostOwner.PiAction.Reconcile))
-            assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(b, enabled, SavedHostOwner.PiAction.Delete))
+            assertEquals(PiExtensionManager.Result.NotAuthorized, owner.managePi(b, enabled, SavedHostOwner.PiAction.ReviewCleanup))
             assertTrue(piAssetReads.isEmpty())
         }
 

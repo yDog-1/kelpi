@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import jp.ydog.kelpi.hoststorage.PiExtensionManager.Result
+import jp.ydog.kelpi.hoststorage.PiManagementTarget
 import jp.ydog.kelpi.hoststorage.SavedHostOwner.PiAction
 import jp.ydog.kelpi.hoststorage.SavedHostOwner.ProfileSummary
 import jp.ydog.kelpi.hoststorage.validPiDirectory
@@ -26,7 +27,7 @@ import jp.ydog.kelpi.hoststorage.validPiDirectory
 internal fun PiManagementDialog(
     profile: ProfileSummary,
     state: PiHostState?,
-    selectedPi: Boolean,
+    selectedPi: PiManagementTarget?,
     setManagement: (String, Boolean) -> Unit,
     run: (PiAction) -> Unit,
     reload: () -> Unit,
@@ -68,8 +69,12 @@ internal fun PiManagementDialog(
                             "It does not reload or stop Pi, type into the terminal, or disconnect chat. " +
                             "Disabling management leaves files in place.",
                     )
-                    if (state.busy) Text("Pi management in progress…")
-                    state.result?.let { Text(it.description(), Modifier.testTag("pi-management-result")) }
+                    val result = state.resultFor(selectedPi)
+                    when {
+                        state.busy -> Text("Pi management in progress…")
+                        result != null -> Text(result.description(), Modifier.testTag("pi-management-result"))
+                        setting != null -> Text("Pi bridge status has not been verified for this selection.")
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (enabled) {
                             TextButton(onClick = { setManagement(setting.directory, false) }, enabled = ready) {
@@ -83,12 +88,15 @@ internal fun PiManagementDialog(
                         if (setting != null) {
                             TextButton(onClick = { run(PiAction.Check) }, enabled = ready) { Text("Check status") }
                             if (enabled) {
-                                TextButton(onClick = { run(PiAction.Reconcile) }, enabled = ready && selectedPi) {
+                                TextButton(onClick = { run(PiAction.Reconcile) }, enabled = ready && selectedPi != null) {
                                     Text("Check for update")
                                 }
                                 TextButton(onClick = { confirmation = PiAction.Install }, enabled = ready) { Text("Install bridge…") }
                             }
-                            TextButton(onClick = { confirmation = PiAction.Delete }, enabled = ready) { Text("Delete managed files…") }
+                            TextButton(
+                                onClick = { confirmation = PiAction.ReviewCleanup },
+                                enabled = ready,
+                            ) { Text("Review manual cleanup…") }
                         }
                     }
                 }
@@ -98,16 +106,16 @@ internal fun PiManagementDialog(
     )
     val action = confirmation
     if (action != null && setting != null) {
-        val deleting = action == PiAction.Delete
+        val cleanup = action == PiAction.ReviewCleanup
         AlertDialog(
             onDismissRequest = { confirmation = null },
-            title = { Text(if (deleting) "Delete managed Pi files?" else "Install the Pi bridge?") },
+            title = { Text(if (cleanup) "Check files for manual cleanup?" else "Install the Pi bridge?") },
             text = {
                 Text(
                     "${profile.username}@${profile.host}:${profile.port}\n${setting.directory}\n\n" +
-                        if (deleting) {
-                            "Only verified, unmodified Kelpi bridge files can be deleted. Existing Pi processes are left running. " +
-                                "New Pi sessions will no longer load the deleted bridge. Avoid starting Pi or editing these files during deletion."
+                        if (cleanup) {
+                            "Kelpi checks the managed bridge files but does not delete anything. " +
+                                "To remove them, disable management first and have the host operator verify and remove them during maintenance."
                         } else {
                             "Download the pinned Kelpi bridge for new Pi sessions. This will not replace an existing installation."
                         },
@@ -117,7 +125,7 @@ internal fun PiManagementDialog(
                 TextButton(onClick = {
                     confirmation = null
                     run(action)
-                }, enabled = ready) { Text(if (deleting) "Delete files" else "Install") }
+                }, enabled = ready) { Text(if (cleanup) "Check files" else "Install") }
             },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
         )
@@ -174,7 +182,7 @@ private fun Result.description(): String =
             "The result could not be confirmed. Check the status before retrying."
         }
 
-        Result.Removed -> {
-            "Verified managed Pi bridge files were deleted. Running Pi sessions were not stopped."
+        Result.ManualCleanup -> {
+            "Managed bridge files matched at the time of the check. No files were deleted. Reverify them on the host before manual removal."
         }
     }

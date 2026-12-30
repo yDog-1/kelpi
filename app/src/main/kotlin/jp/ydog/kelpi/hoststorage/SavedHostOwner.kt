@@ -12,7 +12,6 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.pi.PiOperation
-import jp.ydog.kelpi.session.ChatSessionKey
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.piSocketVerificationCommand
 import jp.ydog.kelpi.session.savedPiHistoryCommand
@@ -229,7 +228,7 @@ internal class SavedHostOwner(
         return job
     }
 
-    enum class PiAction { Check, Reconcile, Install, Delete }
+    enum class PiAction { Check, Reconcile, Install, ReviewCleanup }
 
     suspend fun piSetting(id: UUID): PiManagementSetting? = withPiProfile(id) { _, profile -> profile.piManagement }
 
@@ -248,7 +247,7 @@ internal class SavedHostOwner(
         id: UUID,
         confirmed: PiManagementSetting,
         action: PiAction,
-        trigger: ChatSessionKey? = null,
+        trigger: PiManagementTarget? = null,
     ): PiExtensionManager.Result =
         withPiProfile(id) { saved, profile ->
             val manager = piManager ?: return@withPiProfile PiExtensionManager.Result.Unknown
@@ -259,22 +258,17 @@ internal class SavedHostOwner(
             }
             val permission = with(saved.profile) { PiManagementPermission(id, host, port, username, fingerprint, confirmed.directory) }
             val live = (saved.foreground.state.value.phase as? ForegroundConnection.Phase.Ready)?.live
+            val view = live?.chat?.state?.value
             val selected =
-                live
-                    ?.takeIf { it.terminal != null }
-                    ?.chat
-                    ?.state
-                    ?.value
-                    ?.option
-                    ?.chat
+                if (trigger != null && view != null && live.piManagementTarget(view) == trigger) view.option?.chat else null
             when (action) {
                 PiAction.Check -> {
                     manager.inspect(permission, PiOperation.History, selected)
                 }
 
                 PiAction.Reconcile -> {
-                    if (selected == null || selected.key != trigger) return@withPiProfile PiExtensionManager.Result.Unknown
-                    val result = manager.reconcile(permission, PiOperation.History, selected)
+                    if (selected == null || trigger == null) return@withPiProfile PiExtensionManager.Result.Unknown
+                    val result = manager.reconcile(permission, PiOperation.History, selected, trigger::isCurrent)
                     if (result == PiExtensionManager.Result.NoReleaseAsset) {
                         manager.inspect(permission, PiOperation.History, selected)
                     } else {
@@ -286,8 +280,8 @@ internal class SavedHostOwner(
                     manager.installFirst(permission, PiOperation.History)
                 }
 
-                PiAction.Delete -> {
-                    manager.remove(permission)
+                PiAction.ReviewCleanup -> {
+                    manager.reviewCleanup(permission)
                 }
             }
         } ?: PiExtensionManager.Result.NotAuthorized

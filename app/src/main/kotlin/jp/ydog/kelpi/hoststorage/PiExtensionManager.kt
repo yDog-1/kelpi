@@ -47,7 +47,7 @@ private enum class PiManagementAction(
     Inspect("inspect"),
     FirstInstall("first-install"),
     Update("update"),
-    Remove("remove"),
+    ReviewCleanup("review-cleanup"),
 }
 
 /** One explicit attempt. Never starts or reloads Pi. */
@@ -86,7 +86,7 @@ internal class PiExtensionManager(
         Conflict,
         Failed,
         Unconfirmed,
-        Removed,
+        ManualCleanup,
     }
 
     /** [expected] is only a session selector, not evidence. Never accept a caller's compatibility observation. */
@@ -94,7 +94,8 @@ internal class PiExtensionManager(
         permission: PiManagementPermission?,
         operation: PiOperation,
         expected: LiveSession?,
-    ): Result = manage(permission, operation, expected, requested = null)
+        stillSelected: () -> Boolean = { true },
+    ): Result = manage(permission, operation, expected, requested = null, stillSelected = stillSelected)
 
     suspend fun inspect(
         permission: PiManagementPermission?,
@@ -102,9 +103,9 @@ internal class PiExtensionManager(
         expected: LiveSession?,
     ): Result = manage(permission, operation, expected, PiManagementAction.Inspect)
 
-    /** Removal is separately confirmed and never downloads an asset. */
-    suspend fun remove(permission: PiManagementPermission?): Result =
-        manage(permission, PiOperation.History, expected = null, PiManagementAction.Remove)
+    /** Read-only review; it cannot delete files or authorize a later pathname-based deletion. */
+    suspend fun reviewCleanup(permission: PiManagementPermission?): Result =
+        manage(permission, PiOperation.History, expected = null, PiManagementAction.ReviewCleanup)
 
     /** Call only after explicit first-install confirmation for this approved account and directory. */
     suspend fun installFirst(
@@ -117,6 +118,7 @@ internal class PiExtensionManager(
         operation: PiOperation,
         expected: LiveSession?,
         requested: PiManagementAction?,
+        stillSelected: () -> Boolean = { true },
     ): Result =
         withContext(Dispatchers.IO) {
             if (permission == null) return@withContext Result.NotAuthorized
@@ -124,7 +126,7 @@ internal class PiExtensionManager(
             var started = false
             try {
                 val request =
-                    if (requested == PiManagementAction.Inspect || requested == PiManagementAction.Remove) {
+                    if (requested == PiManagementAction.Inspect || requested == PiManagementAction.ReviewCleanup) {
                         request(permission.extensionDirectory, operation)
                     } else {
                         val metadata = readAsset("pi-release.json") ?: return@withContext Result.NoReleaseAsset
@@ -138,7 +140,7 @@ internal class PiExtensionManager(
                     // The command contains only bundled code; all per-call values travel on stdin.
                     val transport = open(permission, listOf("python3", "-I", "-c", script))
                     try {
-                        val current = if (expires.hasPassedNow()) PiCompatibility.Unknown else live
+                        val current = if (expires.hasPassedNow() || !stillSelected()) PiCompatibility.Unknown else live
                         val action =
                             requested ?: if (current == PiCompatibility.MissingOrIncompatible) {
                                 PiManagementAction.Update
@@ -175,8 +177,8 @@ internal class PiExtensionManager(
                                 }
                             }
 
-                            "removed\n" -> {
-                                if (action == PiManagementAction.Remove) Result.Removed else Result.Unconfirmed
+                            "manual-cleanup\n" -> {
+                                if (action == PiManagementAction.ReviewCleanup) Result.ManualCleanup else Result.Unconfirmed
                             }
 
                             "missing\n" -> {

@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import jp.ydog.kelpi.hoststorage.SavedHostOwner.PiAction
+import jp.ydog.kelpi.hoststorage.piManagementTarget
 import jp.ydog.kelpi.inbox.ConnectedInbox
 import jp.ydog.kelpi.inbox.InboxHost
 import jp.ydog.kelpi.session.ForegroundConnection
@@ -194,11 +195,11 @@ private fun LauncherScreen(
                             ?.collectAsState()
                             ?.value
                     val piState = model.piHosts.collectAsState().value[savedHostId]
-                    val selectedPi = chatState?.option?.chat?.key
                     val trust = access?.summary?.trustFailure ?: chatState?.trustFailure
+                    val selectedPi = if (trust == null && chatState != null) live.piManagementTarget(chatState) else null
                     LaunchedEffect(savedHostId) { model.loadPiSetting(savedHostId) }
-                    LaunchedEffect(savedHostId, selectedPi, piState?.setting, piState?.busy, trust) {
-                        if (trust == null && piState?.setting?.enabled == true && selectedPi != null) {
+                    LaunchedEffect(savedHostId, selectedPi, piState?.setting, piState?.busy) {
+                        if (piState?.setting?.enabled == true && selectedPi != null) {
                             model.managePi(savedHostId, PiAction.Reconcile, selectedPi, automatic = true)
                         }
                     }
@@ -207,7 +208,7 @@ private fun LauncherScreen(
                         PiManagementDialog(
                             profile = profile,
                             state = piState,
-                            selectedPi = selectedPi != null && trust == null,
+                            selectedPi = selectedPi,
                             setManagement = { directory, enabled -> model.setPiManagement(savedHostId, directory, enabled) },
                             run = { action -> model.managePi(savedHostId, action, selectedPi) },
                             reload = { model.loadPiSetting(savedHostId) },
