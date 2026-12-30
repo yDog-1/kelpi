@@ -25,6 +25,7 @@ def payload(schemas):
             'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\n'
             'export default function (_pi: ExtensionAPI) {\n'
             '    appendFileSync(process.env.KELPI_TEST_MARKER!, JSON.stringify(capabilities) + "\\n");\n'
+
             '}\n').encode()
 
 
@@ -292,7 +293,7 @@ main()
         self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
         self.line(self.start(), 'external')
 
-    def test_release_asset_loader_registers_real_bridge_factory(self):
+    def node_with_type_stripping(self):
         node = shutil.which('node')
         if not node:
             self.skipTest('Node.js 22.18 or later required')
@@ -300,6 +301,10 @@ main()
                                         check=False).returncode == 0
         if not supports_strip:
             self.skipTest('Node.js type stripping not available')
+        return node
+
+    def test_release_asset_loader_registers_real_bridge_factory(self):
+        node = self.node_with_type_stripping()
         self.install_seed()
         raw = Path(__file__).with_name('kelpi-bridge.ts').read_bytes()
         offered = json.loads(re.search(rb'^const capabilities = (\{.*?^\});$', raw, re.M | re.S)[1])
@@ -428,6 +433,59 @@ console.log(JSON.stringify(events));
         self.assertEqual(self.downloads(), 1)
         self.assertEqual(self.bridge(0).read_bytes(), seed)
         self.assertEqual(manual.read_bytes(), payload(FULL))
+
+        # Pi also auto-discovers links to a valid release outside this directory.
+        target = self.root / 'manual-target.ts'
+        manual.rename(target)
+        manual.symlink_to(target)
+        marker = self.root / 'linked-manual-pi'
+        self.start_pi(executable, marker)
+        self.assertEqual([json.loads(line) for line in marker.read_text().splitlines()], [FULL])
+        self.assertEqual(manual.readlink(), target)
+        self.assertEqual(target.read_bytes(), payload(FULL))
+
+    def test_pinned_pi_uses_managed_bridge_beside_a_dangling_manual_release(self):
+        executable = os.environ.get('KELPI_TEST_PI')
+        if not executable:
+            self.skipTest('set KELPI_TEST_PI to the direct, unwrapped Pi 1.10.0 executable')
+        seed = self.install_seed()
+        manual = self.bridge(0).with_name('kelpi-bridge-v0.4.1.ts')
+        manual.symlink_to('absent-release.ts')
+        inode = manual.lstat().st_ino
+        marker = self.root / 'dangling-manual'
+        self.start_pi(executable, marker)
+        self.assertEqual([json.loads(line) for line in marker.read_text().splitlines()], [BASE])
+        self.assertEqual(manual.lstat().st_ino, inode)
+        self.assertEqual(os.readlink(manual), 'absent-release.ts')
+        self.line(self.start(), 'external')  # Name-only refusal still protects the manual entry.
+        self.assertEqual(self.downloads(), 1)
+        self.assertEqual(self.bridge(0).read_bytes(), seed)
+
+    def test_loader_uses_managed_bridge_beside_empty_or_truncated_release(self):
+        node = self.node_with_type_stripping()
+        seed = self.install_seed()
+        manual = self.bridge(0).with_name('kelpi-bridge-v0.4.1.ts')
+        for kind, data in (('empty', b''), ('truncated', b'export default function (pi) {')):
+            with self.subTest(kind=kind):
+                manual.write_bytes(data)
+                inode = manual.stat().st_ino
+                marker = self.root / f'manual-{kind}'
+                # Pi itself refuses to start when an auto-discovered regular file
+                # is malformed. Exercise the managed factory without that fatal discovery step.
+                js = '''
+import { pathToFileURL } from 'node:url';
+const { default: load } = await import(pathToFileURL(process.argv[1]).href);
+await load({});
+'''
+                subprocess.run([node, '--input-type=module', '-e', js, str(self.bridge(0))],
+                               env={'PATH': os.environ['PATH'], 'HOME': str(self.root), 'KELPI_TEST_MARKER': str(marker)},
+                               capture_output=True, check=True, timeout=15)
+                self.assertEqual([json.loads(line) for line in marker.read_text().splitlines()], [BASE])
+                self.assertEqual(manual.stat().st_ino, inode)
+                self.assertEqual(manual.read_bytes(), data)
+                self.line(self.start(), 'external')
+                self.assertEqual(self.downloads(), 1)
+                self.assertEqual(self.bridge(0).read_bytes(), seed)
 
     def test_explicit_first_install_rechecks_for_orphaned_slots(self):
         proc = self.start(action='first-install', block=True)

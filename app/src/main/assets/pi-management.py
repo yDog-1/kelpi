@@ -94,10 +94,6 @@ exec(SLOT_READER)
 SLOT_LOAD = SLOT_READER + r'''
 fd = os.open(sys.argv[1], os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
 try:
-    if has_manual_release(fd):
-        # A manual copy may arrive after publication. Do not register a second bridge.
-        sys.stdout.buffer.write(b'\0')
-        sys.exit(0)
     active = slot_order(sys.argv[2])
     payload = b''
     for name in slot_candidates(fd):
@@ -115,22 +111,72 @@ finally:
 
 LOADER_BODY = r'''
 import { execFileSync } from 'node:child_process';
-import { dirname } from 'node:path';
+import { closeSync, constants, fstatSync, openSync, opendirSync, readSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nodeModule from 'node:module';
 
-export default async function (pi) {
-    const directory = dirname(fileURLToPath(import.meta.url));
-    const update = execFileSync('python3', ['-I', '-c', slotReader, directory, seedTag, installation], {
-        timeout: 3000, maxBuffer: 1024 * 1024,
-    });
-    if (update.length === 1 && update[0] === 0) return;
-    const bytes = update.length ? update : Buffer.from(seed, 'base64');
-    const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    // Load the verified bytes themselves, not a path that can change after the read.
-    const js = globalThis.Bun
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const assetLimit = 1024 * 1024;
+
+function transpile(source) {
+    return globalThis.Bun
         ? new globalThis.Bun.Transpiler({ loader: 'ts' }).transformSync(source)
         : nodeModule.stripTypeScriptTypes(source);
+}
+
+function hasManualReleaseCandidate(directory, loaderPath) {
+    // Writes refuse names alone. Startup must not suppress the verified bridge
+    // for an interrupted copy. Parse candidate bytes, but leave execution to Pi.
+    const loader = statSync(loaderPath);
+    const entries = opendirSync(directory);
+    let budget = 4 * assetLimit;
+    try {
+        for (let count = 0; count < 4096 && budget > 0; count++) {
+            const entry = entries.readSync();
+            if (!entry) break;
+            if (!manualReleaseName.test(entry.name) || !(entry.isFile() || entry.isSymbolicLink())) continue;
+            try {
+                // Pi discovers symlinks to regular TS files as well as direct copies.
+                const path = realpathSync(join(directory, entry.name));
+                if (!statSync(path).isFile()) continue;
+                const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+                try {
+                    const info = fstatSync(fd);
+                    if (!info.isFile() || (info.dev === loader.dev && info.ino === loader.ino)) continue;
+                    if (info.size <= 0 || info.size > assetLimit || info.size > budget) continue;
+                    budget -= info.size;
+                    const bytes = Buffer.alloc(info.size);
+                    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) continue;
+                    const current = fstatSync(fd);
+                    if (current.size !== info.size || current.ctimeMs !== info.ctimeMs) continue;
+                    const source = decoder.decode(bytes);
+                    if (!/^export\s+default\s+(?:async\s+)?function\b/m.test(source)) continue;
+                    transpile(source);
+                    return true;
+                } finally {
+                    closeSync(fd);
+                }
+            } catch {
+                // Missing, unreadable, malformed or changed entries cannot win selection.
+            }
+        }
+        return false;
+    } finally {
+        entries.closeSync();
+    }
+}
+
+export default async function (pi) {
+    const loaderPath = fileURLToPath(import.meta.url);
+    const directory = dirname(loaderPath);
+    if (hasManualReleaseCandidate(directory, loaderPath)) return;
+    const update = execFileSync('python3', ['-I', '-c', slotReader, directory, seedTag, installation], {
+        timeout: 3000, maxBuffer: assetLimit,
+    });
+    const bytes = update.length ? update : Buffer.from(seed, 'base64');
+    // Load the verified bytes themselves, not a path that can change after the read.
+    const js = transpile(decoder.decode(bytes));
     const entry = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
     await entry.default(pi);
 }
@@ -141,7 +187,9 @@ def loader(tag, seed, installation):
     return (f'// Kelpi managed loader v1\nconst installation = {json.dumps(installation)};\n'
             f'const seedTag = {json.dumps(tag)};\n'
             f'const seed = {json.dumps(base64.b64encode(seed).decode("ascii"))};\n'
-            f'const slotReader = {json.dumps(SLOT_LOAD)};\n' + LOADER_BODY).encode('ascii')
+            f'const slotReader = {json.dumps(SLOT_LOAD)};\n'
+            f'const manualReleaseName = new RegExp({json.dumps("^" + MANUAL_RELEASE_NAME.pattern + "$")});\n'
+            + LOADER_BODY).encode('ascii')
 
 
 def decode_loader(data):
