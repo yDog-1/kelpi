@@ -35,6 +35,30 @@ The test used a fresh Android 16 Google APIs x86_64 emulator (API 36, `BE2A.2505
 
 These results cover the paste editor on an emulator, not direct IME input or physical devices.
 
+## Android keyboard dictation (#180)
+
+**Paste text** opens a standard multiline Compose text field. Tap the field to open the active Android keyboard and use its microphone button if the keyboard offers one. Voice typing availability, language support, and microphone access depend on the keyboard and device settings. Kelpi does not record audio or request microphone permission. Dictated text is an editable draft; the keyboard committing text does not paste it into the terminal. Only Kelpi’s **Paste** button sends the draft. This does not affect direct terminal keyboard input.
+
+`TerminalComposerHostTest` uses synthetic committed text to check that editing and cancellation deliver nothing, only the final edit is handed off once on **Paste**, and a refused draft stays bound to the original pane even after it becomes unavailable. `PaneInputTest` separately checks exact PTY framing with no appended Enter. Neither unit test exercises an Android keyboard.
+
+### Synthetic Android keyboard replay
+
+On 2026-12-30 UTC, the ordinary renderer-enabled debug APK passed the production packaging check and did not declare `RECORD_AUDIO`. The APK SHA-256 was `e32a7a6fb2e46ae758adeb2297643a9a0bb0d4a2c20cfa0af400bd52e9c66b5f`. It was built from the app sources at `861df29c0be2935e57ed0c5e4fa22cb822743258`; assembling at PR head `a8dd345d4fde7ae7488b4d56adafeddab7dfbe9d` produced the same APK digest.
+
+The replay used a fresh Android 16 API 36 Google APIs x86_64 emulator (`BE2A.250530.026.F3`, emulator 37.3.9), a private ADB server, and a loopback-only disposable SSH guest (Core 0.1.23, published herdr-kt 0.4.0). A separately installed local test keyboard called `InputConnection.commitText` against Kelpi’s focused multiline editor. The replay checked the resulting draft in Android’s UI hierarchy and captured raw bytes in two disposable PTYs using the recorder above. It did not use the clipboard, call the composer host directly, record audio, or use a speech service.
+
+| Action | Observation | Original / second PTY totals |
+| --- | --- | --- |
+| Commit `取り消す下書き`, then tap **Cancel** | Draft visible after commit; editor closed on cancellation. Neither action delivered input. | 0 / 0 bytes |
+| Commit `一行目` + LF + `二行`, then commit `目！` | The editor showed each version of the draft; committing the completed text did not deliver it. | 0 / 0 bytes |
+| Tap **Paste** with bracketed paste enabled | One exact frame: `ESC[200~`, UTF-8 `一行目` + LF + `二行目！`, `ESC[201~`. No trailing CR or LF. | 34 / 0 bytes |
+| Disable bracketed paste, commit `保持する` + LF + `二行目`, then tap **Paste** | Kelpi reported that the terminal did not support multiline paste and kept both lines intact. | 34 / 0 bytes |
+| Append `！` with the test keyboard, then terminate only Kelpi’s SSH session | Kelpi reconnected, but kept the exact edited draft, marked the original target unavailable, and disabled **Paste**. Tapping the disabled control delivered nothing. After **Cancel**, the second pane’s composer opened empty. | 34 / 0 bytes |
+
+The last capture still matched the original frame byte for byte. Both recorders stopped; the private namespace exited and its scratch directory was removed. This replay verifies Android keyboard text delivery and the paste boundary, not actual voice typing or which keyboards offer it.
+
+**Physical dictation verification: pending.** On a device with a voice-capable keyboard, use the ordinary renderer-enabled APK and the disposable PTY recorder above. With bracketed paste enabled, tap the draft field, dictate a short phrase, edit it, and check that no bytes arrive before **Paste**. Cancel and verify that the recorder is still unchanged. Repeat and tap **Paste**; verify that only the edited UTF-8 text arrives in one paste frame, with no trailing CR or LF. Repeat steps 3–4 above with a dictated draft to check refusal and loss of the original session. Record the device, Android build, keyboard version and language, whether the microphone button appeared, and the raw byte counts. If voice typing is unavailable, record that as a setup limitation, not a pass.
+
 ## Draft lifetime
 
 The terminal paste composer keeps its draft and original pane target in the launcher ViewModel across activity recreation. A recreated pane is not substituted for that target; a detached target cannot send. Paste drafts are memory-only and do not survive process death. An in-flight write is never retried automatically, and the original pane rejects another paste until that write finishes.
