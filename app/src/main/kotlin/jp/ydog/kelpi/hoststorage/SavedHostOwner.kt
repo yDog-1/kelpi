@@ -11,6 +11,7 @@ import jp.ydog.kelpi.persistence.AppDraftOwners
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftOwners
 import jp.ydog.kelpi.persistence.HostProfileId
+import jp.ydog.kelpi.pi.PiOperation
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.piSocketVerificationCommand
 import jp.ydog.kelpi.session.savedPiHistoryCommand
@@ -63,6 +64,7 @@ internal class SavedHostOwner(
     private val saveProfile: (UUID, HostProfile) -> Unit = profiles::save,
     private val chatDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val inboxMetadata: InboxMetadata = MemoryInboxMetadata(),
+    private val piManager: PiExtensionManager? = null,
 ) {
     data class ProfileSummary(
         val id: UUID,
@@ -90,6 +92,7 @@ internal class SavedHostOwner(
         val profile: ProfileSummary,
         val foreground: ForegroundConnection,
         val chat: Job,
+        val piManagement: Mutex = Mutex(),
     )
 
     private val gate = Mutex()
@@ -225,10 +228,89 @@ internal class SavedHostOwner(
         return job
     }
 
+    enum class PiAction { Check, Reconcile, Install, ReviewCleanup }
+
+    suspend fun piSetting(id: UUID): PiManagementSetting? = withPiProfile(id) { _, profile -> profile.piManagement }
+
+    suspend fun setPiSetting(
+        id: UUID,
+        previous: PiManagementSetting?,
+        setting: PiManagementSetting,
+    ): Boolean =
+        withPiProfile(id) { _, profile ->
+            if (profile.piManagement != previous) return@withPiProfile false
+            withContext(dispatcher) { profiles.save(id, profile.withPiManagement(setting)) }
+            true
+        } ?: false
+
+    suspend fun managePi(
+        id: UUID,
+        confirmed: PiManagementSetting,
+        action: PiAction,
+        trigger: PiManagementTarget? = null,
+    ): PiExtensionManager.Result =
+        withPiProfile(id) { saved, profile ->
+            val manager = piManager ?: return@withPiProfile PiExtensionManager.Result.Unknown
+            if (profile.piManagement != confirmed ||
+                (!confirmed.enabled && (action == PiAction.Reconcile || action == PiAction.Install))
+            ) {
+                return@withPiProfile PiExtensionManager.Result.NotAuthorized
+            }
+            val permission = with(saved.profile) { PiManagementPermission(id, host, port, username, fingerprint, confirmed.directory) }
+            val live = (saved.foreground.state.value.phase as? ForegroundConnection.Phase.Ready)?.live
+            val view = live?.chat?.state?.value
+            val selected =
+                if (trigger != null && view != null && live.piManagementTarget(view) == trigger) view.option?.chat else null
+            when (action) {
+                PiAction.Check -> {
+                    manager.inspect(permission, PiOperation.History, selected)
+                }
+
+                PiAction.Reconcile -> {
+                    if (selected == null || trigger == null) return@withPiProfile PiExtensionManager.Result.Unknown
+                    val result = manager.reconcile(permission, PiOperation.History, selected, trigger::isCurrent)
+                    if (result == PiExtensionManager.Result.NoReleaseAsset) {
+                        manager.inspect(permission, PiOperation.History, selected)
+                    } else {
+                        result
+                    }
+                }
+
+                PiAction.Install -> {
+                    manager.installFirst(permission, PiOperation.History)
+                }
+
+                PiAction.ReviewCleanup -> {
+                    manager.reviewCleanup(permission)
+                }
+            }
+        } ?: PiExtensionManager.Result.NotAuthorized
+
+    private suspend fun <T> withPiProfile(
+        id: UUID,
+        block: suspend (Saved, HostProfile) -> T,
+    ): T? {
+        val saved = gate.withLock { admitted(id) } ?: return null
+        return saved.piManagement.withLock {
+            if (gate.withLock { admitted(id) !== saved }) return@withLock null
+            val profile = withContext(dispatcher) { profiles.load(id) } ?: return@withLock null
+            val summary = saved.profile
+            if (summary.host != profile.host || summary.port != profile.port || summary.username != profile.username ||
+                summary.fingerprint != profile.pinFingerprint()
+            ) {
+                return@withLock null
+            }
+            block(saved, profile)
+        }
+    }
+
     suspend fun pendingRemovalId(): UUID? = gate.withLock { (slot as? Slot.PendingRemoval)?.id }
 
     /** Invoke outside the registered consumers. */
-    suspend fun removeConfirmed(id: UUID): Boolean = remove(id, pendingOnly = false)
+    suspend fun removeConfirmed(id: UUID): Boolean {
+        val saved = gate.withLock { admitted(id) }
+        return if (saved == null) remove(id, pendingOnly = false) else saved.piManagement.withLock { remove(id, pendingOnly = false) }
+    }
 
     /** Retry pending cleanup, optionally requiring the displayed host ID. Call [load] after success. */
     suspend fun retryPendingRemoval(expectedId: UUID? = null): Boolean = remove(expectedId, pendingOnly = true)
@@ -311,6 +393,7 @@ internal class SavedHostOwner(
                 CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 savedHostOpener(SavedHostSsh(context.applicationContext)),
                 inboxMetadata = PreferenceInboxMetadata(context.applicationContext),
+                piManager = PiExtensionManager(context.applicationContext, SavedHostSsh(context.applicationContext)),
             ).also { owner = it }
     }
 }

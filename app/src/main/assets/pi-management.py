@@ -423,16 +423,49 @@ def confirm_publication(path, fd, staged, tag, offered, installation, old):
         return False
 
 
+def review_cleanup(path, fd):
+    if has_manual_release(fd):
+        return 'external'
+    entry = installed(fd)
+    names = sorted(slot_candidates(fd))
+    if entry is None:
+        return 'external' if names else 'missing'
+    if names and not entry.installation:
+        return 'external'
+    # Linux has no compare-and-unlink by revision. This is only a point-in-time
+    # check, never an authorization to delete later by pathname.
+    try:
+        targets = [(name, read_slot(fd, name, entry.installation)[1]) for name in names]
+        targets.append((BRIDGE, entry.entry_revision))
+        current = directory(path)
+        try:
+            if (not os.path.samestat(os.fstat(fd), os.fstat(current)) or installed(current) != entry
+                    or sorted(slot_candidates(current)) != names or has_manual_release(current)
+                    or any(slot_revision(os.stat(name, dir_fd=current, follow_symlinks=False)) != revision
+                           for name, revision in targets)):
+                return 'conflict'
+            return 'manual-cleanup'
+        finally:
+            os.close(current)
+    except (OSError, Refused, ValueError):
+        return 'conflict'
+
+
 def reconcile(request):
-    path, url, digest, offered, operation, required, action = (request[k] for k in (
-        'directory', 'url', 'sha256', 'capabilities', 'operation', 'required', 'action',
-    ))
-    release = re.fullmatch(RELEASE, url)
-    if (not release or not sha_ok(digest) or not isinstance(required, dict) or not BASELINE <= required.keys()
-            or not isinstance(operation, str) or operation not in required
-            or action not in ('inspect', 'first-install', 'update')):
+    path, action = request['directory'], request['action']
+    if action not in ('inspect', 'first-install', 'update', 'review-cleanup'):
         raise Refused('unknown')
-    tag = release[1]
+    if action != 'review-cleanup':
+        operation, required = request['operation'], request['required']
+        if (not isinstance(required, dict) or not BASELINE <= required.keys()
+                or not isinstance(operation, str) or operation not in required):
+            raise Refused('unknown')
+    if action in ('first-install', 'update'):
+        url, digest, offered = request['url'], request['sha256'], request['capabilities']
+        release = re.fullmatch(RELEASE, url)
+        if not release or not sha_ok(digest):
+            raise Refused('unknown')
+        tag = release[1]
     first_install = action == 'first-install'
     fd = directory(path)
     try:
@@ -440,6 +473,8 @@ def reconcile(request):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refused('conflict') from None
+        if action == 'review-cleanup':
+            return review_cleanup(path, fd)
         if first_install:
             require_empty(fd)
             old = None

@@ -59,6 +59,32 @@ class PiExtensionManagerTest {
         }
 
     @Test
+    fun `debug can inspect and review cleanup but cannot install without release metadata`() =
+        runBlocking {
+            val ssh = ssh()
+            val manager =
+                PiExtensionManager(
+                    { if (it == "pi-management.py") "fixed script" else null },
+                    ssh::openForPiManagement,
+                    ssh::openPiManagementProbe,
+                    { true },
+                )
+            assertEquals(Result.NoReleaseAsset, manager.installFirst(a.permission, PiOperation.History))
+            assertEquals(Result.NotAuthorized, manager.reviewCleanup(null))
+            assertTrue(a.management.isEmpty())
+            a.managementReply = "external\n"
+            assertEquals(Result.External, manager.inspect(a.permission, PiOperation.History, a.session))
+            assertRequest(a, false)
+            assertEquals(Result.External, manager.reviewCleanup(a.permission))
+            assertRequest(a, false, action = "review-cleanup")
+            a.managementReply = "manual-cleanup\n"
+            assertEquals(Result.ManualCleanup, manager.reviewCleanup(a.permission))
+            assertTrue(a.management.all { "sha256" !in Json.parseToJsonElement(it.input.toString("UTF-8")).jsonObject })
+            assertEquals(1, a.probes.size)
+            assertTrue(b.management.isEmpty())
+        }
+
+    @Test
     fun `only explicit first install can publish without a bridge probe`() =
         runBlocking {
             val manager = manager(ssh())
@@ -144,6 +170,15 @@ class PiExtensionManagerTest {
             assertEquals(Result.Unconfirmed, manager.reconcile(a.permission, PiOperation.History, a.session))
             assertRequest(a, true)
             assertEquals(1, a.management.size)
+        }
+
+    @Test
+    fun `changing the selected session while opening the write channel permits only inspection`() =
+        runBlocking {
+            var stillSelected = true
+            val manager = manager(ssh { stillSelected = false })
+            assertEquals(Result.ReloadRequired, manager.reconcile(a.permission, PiOperation.History, a.session) { stillSelected })
+            assertRequest(a, false)
         }
 
     @Test

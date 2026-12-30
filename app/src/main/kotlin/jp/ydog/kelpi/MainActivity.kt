@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import jp.ydog.kelpi.hoststorage.SavedHostOwner.PiAction
+import jp.ydog.kelpi.hoststorage.piManagementTarget
 import jp.ydog.kelpi.inbox.ConnectedInbox
 import jp.ydog.kelpi.inbox.InboxHost
 import jp.ydog.kelpi.session.ForegroundConnection
@@ -133,6 +136,7 @@ private fun LauncherScreen(
     var notificationSettingsOpen by remember { mutableStateOf(false) }
     var inboxOpen by remember(savedHostId) { mutableStateOf(false) }
     var hostPickerOpen by remember { mutableStateOf(false) }
+    var piManagementOpen by remember(savedHostId) { mutableStateOf(false) }
     val openInbox = { inboxOpen = true }
     val terminalComposer = model.terminalComposer
     Scaffold { padding ->
@@ -190,7 +194,27 @@ private fun LauncherScreen(
                             ?.state
                             ?.collectAsState()
                             ?.value
+                    val piState = model.piHosts.collectAsState().value[savedHostId]
                     val trust = access?.summary?.trustFailure ?: chatState?.trustFailure
+                    val selectedPi = if (trust == null && chatState != null) live.piManagementTarget(chatState) else null
+                    LaunchedEffect(savedHostId) { model.loadPiSetting(savedHostId) }
+                    LaunchedEffect(savedHostId, selectedPi, piState?.setting, piState?.busy) {
+                        if (piState?.setting?.enabled == true && selectedPi != null) {
+                            model.managePi(savedHostId, PiAction.Reconcile, selectedPi, automatic = true)
+                        }
+                    }
+                    val profile = state.profile
+                    if (piManagementOpen && profile != null) {
+                        PiManagementDialog(
+                            profile = profile,
+                            state = piState,
+                            selectedPi = selectedPi,
+                            setManagement = { directory, enabled -> model.setPiManagement(savedHostId, directory, enabled) },
+                            run = { action -> model.managePi(savedHostId, action, selectedPi) },
+                            reload = { model.loadPiSetting(savedHostId) },
+                            dismiss = { piManagementOpen = false },
+                        )
+                    }
                     val status = access?.summary?.status ?: ForegroundConnection.Status.DISCONNECTED
                     val controls =
                         launcherControls(
@@ -274,9 +298,14 @@ private fun LauncherScreen(
                                     ) { Text("Saved hosts") }
                                     Button(
                                         onClick = { removalSubject = savedHostId },
-                                        enabled = controls.remove,
+                                        enabled = controls.remove && piState?.busy != true,
                                         modifier = Modifier.testTag("remove"),
                                     ) { Text("Remove host") }
+                                    TextButton(
+                                        onClick = { piManagementOpen = true },
+                                        enabled = !state.busy && profile != null,
+                                        modifier = Modifier.testTag("pi-management"),
+                                    ) { Text("Pi extension") }
                                     if (!controls.showConnected) {
                                         TextButton(
                                             onClick = { notificationSettingsOpen = true },

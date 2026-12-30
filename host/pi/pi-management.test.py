@@ -79,7 +79,7 @@ class ManagementTest(unittest.TestCase):
 
     def start(self, host=0, tag='v2.0.0', action='update', source=FULL, block=False,
               wrong_pin=False, directory=None, offered=FULL, at_commit=False, required=FULL,
-              operation='history-v1', raw=None):
+              operation='history-v1', raw=None, at_cleanup_check=False, after_cleanup_stat=False):
         name, home, config, _ = self.hosts[host]
         content = raw if raw is not None else payload(source)
         expected = raw if raw is not None else payload(offered)
@@ -115,8 +115,28 @@ def fixture_publish(*args):
         gate_at('committing')
     return real_publish(*args)
 
+real_directory = directory
+directory_opens = 0
+
+def fixture_directory(path):
+    global directory_opens
+    directory_opens += 1
+    if {at_cleanup_check!r} and directory_opens == 2:
+        gate_at('checking-cleanup')
+    return real_directory(path)
+
+real_stat = os.stat
+
+def fixture_stat(path, *args, **kwargs):
+    result = real_stat(path, *args, **kwargs)
+    if {after_cleanup_stat!r} and path == BRIDGE and sys._getframe(1).f_code.co_name == '<genexpr>':
+        gate_at('after-cleanup-stat')
+    return result
+
 download = fixture_download
 publish = fixture_publish
+directory = fixture_directory
+os.stat = fixture_stat
 main()
 '''
         _, _, _, wrong = self.hosts[1 - host]
@@ -172,6 +192,66 @@ main()
         self.line(self.start(host=1), 'external')
         self.assertEqual((self.downloads(), self.downloads(host=1)), (0, 0))
         self.assertEqual((self.bridge(0).stat().st_ino, self.bridge(1).stat().st_ino), (first, second))
+
+    def test_manual_cleanup_check_is_read_only_and_host_scoped(self):
+        second = self.seed(host=1, managed=False)
+        unrelated = self.bridge(0).parent / 'other.ts'
+        unrelated.write_text('unrelated extension')
+        self.line(self.start(tag='v1.0.0', action='first-install', source=BASE, offered=BASE, required=BASE,
+                             operation='status'), 'installed')
+        self.line(self.start(), 'installed')
+        self.line(self.start(action='inspect'), 'compatible')
+        before = [(file.stat().st_ino, file.read_bytes()) for file in (self.bridge(0), self.slot())]
+        self.line(self.start(host=1, action='review-cleanup'), 'external')
+        self.line(self.start(action='review-cleanup'), 'manual-cleanup')
+        self.line(self.start(action='remove'), 'unknown')  # Retired destructive wire action.
+        self.assertEqual([(file.stat().st_ino, file.read_bytes()) for file in (self.bridge(0), self.slot())], before)
+        self.assertEqual(unrelated.read_text(), 'unrelated extension')
+        self.assertEqual(self.bridge(1).stat().st_ino, second)
+        self.assertEqual((self.downloads(), self.downloads(host=1)), (2, 0))
+
+    def test_cleanup_review_refuses_modified_bridge_or_slot(self):
+        self.line(self.start(tag='v1.0.0', action='first-install', source=BASE, offered=BASE, required=BASE,
+                             operation='status'), 'installed')
+        self.line(self.start(), 'installed')
+        original = self.bridge(0).read_bytes()
+        self.slot().write_bytes(b'manual modification')
+        self.line(self.start(action='review-cleanup'), 'conflict')
+        self.assertEqual(self.bridge(0).read_bytes(), original)
+        self.assertEqual(self.slot().read_bytes(), b'manual modification')
+        self.bridge(0).write_bytes(b'manually replaced loader')
+        self.line(self.start(action='review-cleanup'), 'external')
+        self.assertEqual(self.bridge(0).read_bytes(), b'manually replaced loader')
+        self.assertEqual(self.slot().read_bytes(), b'manual modification')
+        self.assertEqual(self.downloads(), 2)
+
+    def test_cleanup_boundary_preserves_a_manual_replacement(self):
+        seed = self.install_seed()
+        self.line(self.start(), 'installed')
+        slot = self.slot().read_bytes()
+        review = self.start(action='review-cleanup', at_cleanup_check=True)
+        self.line(review, 'checking-cleanup')
+        moved = self.bridge(0).with_suffix('.backup')
+        self.bridge(0).rename(moved)
+        self.seed(managed=False)
+        self.resume_fetch()
+        self.line(review, 'conflict')
+        self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
+        self.assertEqual(moved.read_bytes(), seed)
+        self.assertEqual(self.slot().read_bytes(), slot)
+
+    def test_swap_after_final_stat_can_only_return_a_read_only_observation(self):
+        seed = self.install_seed()
+        review = self.start(action='review-cleanup', after_cleanup_stat=True)
+        self.line(review, 'after-cleanup-stat')
+        original = self.bridge(0).with_suffix('.backup')
+        self.bridge(0).rename(original)
+        self.seed(managed=False)
+        self.resume_fetch()
+        self.line(review, 'manual-cleanup')
+        self.assertEqual(self.bridge(0).read_bytes(), payload(BASE))
+        self.assertEqual(original.read_bytes(), seed)
+        self.line(self.start(action='review-cleanup'), 'external')
 
     def test_interruption_and_hash_mismatch_never_publish_staged_file(self):
         old = self.seed(host=1)
