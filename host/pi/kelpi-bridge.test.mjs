@@ -228,28 +228,7 @@ async function rpc(child, lines, type, fields = {}) {
   assert.equal((await response).success, true);
 }
 
-const ttySupervisor = `
-import fcntl, os, pty, signal, subprocess, sys, termios
-
-os.setsid()
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, preexec_fn=os.setpgrp) as pi:
-    try:
-        os.tcsetpgrp(slave, pi.pid)
-        print(pi.pid, flush=True)
-        for command in sys.stdin:
-            os.tcsetpgrp(slave, pi.pid if command.strip() == 'foreground' else os.getpgrp())
-            print(os.tcgetpgrp(slave), flush=True)
-    finally:
-        pi.stdin.close()
-        try:
-            pi.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            pi.kill()
-sys.exit(pi.returncode)
-`;
+const ttySupervisor = fileURLToPath(new URL("./tty-supervisor.py", import.meta.url));
 
 test("real Pi processes in the same cwd bind separately and retain v4 write and status guards", { timeout: 20_000 }, async (t) => {
   const cwd = mkdtempSync("/tmp/kelpi-bridge-test-");
@@ -290,7 +269,7 @@ test("real Pi processes in the same cwd bind separately and retain v4 write and 
     const args = ["--offline", "--no-extensions", "--mode", "rpc", "--no-session",
       "--provider", "loopback", "--model", "fixture", "-e", extension, "-e", dialogExtension];
     const options = { cwd, env: { ...process.env, PI_CODING_AGENT_DIR: cwd, XDG_RUNTIME_DIR: runtime, HC_TERMINAL_ID: terminal } };
-    const child = withTty ? spawn("python3", ["-c", ttySupervisor, "pi", ...args], options) : spawn("pi", args, options);
+    const child = withTty ? spawn("python3", [ttySupervisor, "discard", "pi", ...args], options) : spawn("pi", args, options);
     const exit = once(child, "exit");
     child.stderr.on("data", (data) => t.diagnostic(data.toString()));
     const lines = createInterface({ input: child.stdout });
