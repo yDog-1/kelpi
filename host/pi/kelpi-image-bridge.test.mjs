@@ -52,8 +52,13 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
   const children = [];
   const dropReply = Promise.withResolvers();
   const lostArrived = Promise.withResolvers();
+  const failureArrived = Promise.withResolvers();
+  const failReply = Promise.withResolvers();
+  const failureCaption = "Retryable failure fixture";
+  const latestUser = (request) => request.messages.findLast((message) => message.role === "user");
   t.after(async () => {
     dropReply.resolve();
+    failReply.resolve();
     try {
       await Promise.all(children.map((stop) => stop()));
     } finally {
@@ -75,8 +80,10 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
       lostArrived.resolve();
       await dropReply.promise;
     }
-    if (body.includes("Retryable failure fixture")) {
+    if (JSON.stringify(latestUser(request)?.content)?.includes(failureCaption)) {
       unavailableResponses++;
+      failureArrived.resolve();
+      await failReply.promise;
       return 503;
     }
   });
@@ -275,9 +282,12 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
 
   const failing = await start("retryable-failure");
   const failedWire = await prepared(failing.path, failing.hello);
-  const failedRequest = prompt({ confirmation: failedWire.confirmation, caption: "Retryable failure fixture" });
+  const failedRequest = prompt({ confirmation: failedWire.confirmation, caption: failureCaption });
   failedWire.send(failedRequest);
   assert.equal((await failedWire.read()).kind, "accepted");
+  await failureArrived.promise;
+  assert.equal((await identity(failing.path)).attachPermit, undefined);
+  failReply.resolve();
   const events = [];
   for (;;) {
     const { value, done } = await failedWire.next();
@@ -286,11 +296,18 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
   }
   failedWire.socket.destroy();
   assert(!events.some((event) => event.kind === "settled"));
-  const status = await connect(failing.path);
-  status.send({ op: "status", version: 4, requestId: failedRequest.requestId, token: failedRequest.token });
-  assert.equal((await status.read()).kind, "error");
-  status.socket.destroy();
+  async function checkUnconfirmed() {
+    const status = await connect(failing.path);
+    status.send({ op: "status", version: 4, requestId: failedRequest.requestId, token: failedRequest.token });
+    assert.deepEqual(await status.read(), { kind: "error", error: "no matching settled run" });
+    status.socket.destroy();
+  }
+  await checkUnconfirmed();
   const fresh = await identity(failing.path);
+  assert.equal(fresh.identity.sessionId, failing.hello.identity.sessionId);
+  assert.equal(typeof fresh.attachPermit, "string");
+  assert.notEqual(fresh.attachPermit, failing.hello.attachPermit);
+  assert.equal(fresh.capabilities["image-prompt-v1"], undefined);
   const retry = await connect(failing.path);
   retry.send({ op: "image-prepare-v1", version: 4, terminal: fresh.terminal,
     expected: fresh.identity, attachPermit: fresh.attachPermit });
@@ -300,10 +317,34 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
   replay.send(failedRequest);
   assert.equal((await replay.read()).kind, "error");
   replay.socket.destroy();
-  await delay(3000);
-  const failures = requests.filter((request) => request.messages.some((message) => message.role === "user" &&
-    JSON.stringify(message.content).includes("Retryable failure fixture")));
-  assert.equal(failures.length, 1);
+  const freshText = { op: "prompt-v4", version: 4, requestId: randomUUID(), token: randomUUID(),
+    text: "Fresh text after image failure", expected: fresh.identity, priorToken: null, attachPermit: fresh.attachPermit };
+  const priorBinding = [{ requestId: failedRequest.requestId }, { token: failedRequest.token }];
+  for (const fields of [...priorBinding, { attachPermit: failing.hello.attachPermit }]) {
+    const refused = await connect(failing.path);
+    refused.send({ ...freshText, ...fields });
+    assert.equal((await refused.read()).kind, "error");
+    refused.socket.destroy();
+  }
+  const freshWire = await connect(failing.path);
+  freshWire.send(freshText);
+  assert.equal((await freshWire.read()).kind, "accepted");
+  do { event = await freshWire.read(); } while (event.kind === "delta");
+  assert.equal(event.kind, "settled");
+  assert.equal(event.requestId, freshText.requestId);
+  assert.equal(event.token, freshText.token);
+  freshWire.socket.destroy();
+  await checkUnconfirmed();
+
+  for (const fields of priorBinding) {
+    const refused = await prepared(failing.path, await identity(failing.path));
+    refused.send(prompt({ confirmation: refused.confirmation, ...fields }));
+    assert.deepEqual(await refused.read(), { kind: "error", error: "busy, stale or duplicate" });
+    refused.socket.destroy();
+  }
   assert.equal(unavailableResponses, 1);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
+  const followUp = latestUser(requests[5]);
+  assert.match(JSON.stringify(followUp?.content), /Fresh text after image failure/);
+  assert.doesNotMatch(JSON.stringify(followUp?.content), /image_url/);
 });
