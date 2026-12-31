@@ -7,13 +7,28 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
-const probe = readFileSync(new URL("../../docs/evidence/176/probe.py", import.meta.url), "utf8");
-const png = probe.match(/^PIXEL = "([^"]+)"/m)[1];
+import { crc32, deflateSync } from "node:zlib";
 import { createImageModel } from "./image-fixture-model.mjs";
 import { launchImageFixture } from "./image-fixture-launch.mjs";
 import { connect, identity } from "./image-fixture-wire.mjs";
 
+const probe = readFileSync(new URL("../../docs/evidence/176/probe.py", import.meta.url), "utf8");
+const png = probe.match(/^PIXEL = "([^"]+)"/m)[1];
+const bridge = fileURLToPath(new URL("./kelpi-bridge.ts", import.meta.url));
+const imageOptIn = "image-prompt-v1";
+
+function syntheticPng({ width = 2, scanline = Buffer.from([0, 255, 0, 0, 0, 0, 255]), pack = deflateSync } = {}) {
+  const header = Buffer.from([0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+  header.writeUInt32BE(width);
+  function chunk(name, data) {
+    const bytes = Buffer.concat([Buffer.alloc(4), Buffer.from(name), data, Buffer.alloc(4)]);
+    bytes.writeUInt32BE(data.length);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  }
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header),
+    chunk("IDAT", pack(scanline)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+}
 
 async function prepared(path, hello) {
   const wire = await connect(path);
@@ -32,10 +47,11 @@ function prompt(fields = {}) {
     png, caption: "Synthetic image caption 日本語", ...fields };
 }
 
-test("image fixture sends only the selected foreground Pi's exact image and caption", { timeout: 30000 }, async (t) => {
+test("installed bridge sends only the selected foreground Pi's confirmed PNG and caption", { timeout: 30000 }, async (t) => {
   const root = mkdtempSync(join(process.env.HOME, ".ki-test-"));
   const children = [];
   const dropReply = Promise.withResolvers();
+  const lostArrived = Promise.withResolvers();
   t.after(async () => {
     dropReply.resolve();
     try {
@@ -55,13 +71,17 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   const model = createImageModel(async (request) => {
     requests.push(request);
     const body = JSON.stringify(request);
-    if (body.includes("Dropped receipt")) await dropReply.promise;
+    if (body.includes("Dropped receipt")) {
+      lostArrived.resolve();
+      await dropReply.promise;
+    }
     if (body.includes("Retryable failure fixture")) {
       unavailableResponses++;
       return 503;
     }
   });
-  const start = await launchImageFixture({ root, model, children, identity });
+  const launch = await launchImageFixture({ root, model, children, identity });
+  const start = (terminal, options) => launch(terminal, { bridge, imageOptIn, ...options });
 
   const a = await start("image-a");
   const b = await start("image-b");
@@ -73,8 +93,12 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   }
 
   const unsupported = await start("unsupported", { model: "text-only" });
-  const ordinary = await start("ordinary", { bridge: fileURLToPath(new URL("./kelpi-bridge.ts", import.meta.url)) });
-  for (const target of [unsupported, ordinary]) {
+  const incompatible = await start("incompatible", { model: "wrong-api" });
+  const ordinary = await start("ordinary", { imageOptIn: undefined });
+  const wrongOptIn = await start("wrong-opt-in", { imageOptIn: "image-prompt-v2" });
+  const noTerminal = await start("");
+  for (const target of [unsupported, incompatible, ordinary, wrongOptIn, noTerminal]) {
+    assert.equal(target.hello.capabilities["prompt-v4"], "prompt-v4");
     assert.equal(target.hello.capabilities["image-prompt-v1"], undefined);
     const wire = await connect(target.path);
     wire.send({ op: "image-prepare-v1", version: 4, terminal: target.hello.terminal,
@@ -91,7 +115,8 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   await a.foreground(true);
 
   // A selection cannot be moved to another terminal or process, or skipped.
-  for (const fields of [{ terminal: b.hello.terminal }, { expected: b.hello.identity }]) {
+  for (const fields of [{ terminal: b.hello.terminal }, { expected: b.hello.identity },
+    { attachPermit: b.hello.attachPermit }, { expected: { ...a.hello.identity, leafId: "other-leaf" } }]) {
     const wrong = await connect(a.path);
     wrong.send({ op: "image-prepare-v1", version: 4, terminal: a.hello.terminal,
       expected: a.hello.identity, attachPermit: a.hello.attachPermit, ...fields });
@@ -113,18 +138,36 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   await delay(150);
   assert.equal(requests.length, 0);
 
-  // The fixture accepts only the agreed PNG, not arbitrary image payloads.
-  const invalid = await prepared(a.path, await identity(a.path));
-  invalid.send(prompt({ confirmation: invalid.confirmation, png: Buffer.from("not the fixture image").toString("base64") }));
-  const rejection = await invalid.read();
-  assert.notEqual(rejection.kind, "accepted");
-  invalid.socket.destroy();
-  await delay(150);
+  // The challenge belongs to this one socket; even a second preparation on A cannot use it.
+  const firstSocket = await prepared(a.path, a.hello);
+  const otherSocket = await prepared(a.path, a.hello);
+  otherSocket.send(prompt({ confirmation: firstSocket.confirmation }));
+  assert.deepEqual(await otherSocket.read(), { kind: "error", error: "invalid image input" });
+  otherSocket.socket.destroy();
+  firstSocket.socket.destroy();
+
+  const badCrc = Buffer.from(png, "base64");
+  badCrc[32] ^= 1;
+  for (const fields of [
+    { png: "" }, { png: png + "=" }, { png: badCrc.toString("base64") },
+    { png: Buffer.from(png, "base64").subarray(0, -1).toString("base64") },
+    { png: Buffer.alloc(40 * 1024 + 1).toString("base64") },
+    { png: syntheticPng({ width: 1025 }) },
+    { png: syntheticPng({ scanline: Buffer.alloc(10000) }) },
+    { png: syntheticPng({ pack: data => Buffer.concat([deflateSync(data), Buffer.from([1])]) }) },
+    { png: syntheticPng({ scanline: Buffer.from([5, 0, 0, 0, 0, 0, 0]) }) },
+    { caption: "é".repeat(512) + "a" }, { caption: "\ud800" }, { caption: null },
+  ]) {
+    const invalid = await prepared(a.path, await identity(a.path));
+    invalid.send(prompt({ confirmation: invalid.confirmation, ...fields }));
+    assert.deepEqual(await invalid.read(), { kind: "error", error: "invalid image input" });
+    invalid.socket.destroy();
+  }
   assert.equal(requests.length, 0);
 
-  async function commit(target, caption) {
+  async function commit(target, caption, selectedPng) {
     const wire = await prepared(target.path, await identity(target.path));
-    const request = prompt({ confirmation: wire.confirmation, caption });
+    const request = prompt({ confirmation: wire.confirmation, caption, png: selectedPng });
     wire.send(request);
     const accepted = await wire.read();
     assert.equal(accepted.kind, "accepted");
@@ -164,7 +207,7 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   const oldSelection = await prepared(a.path, oldHello);
   assert.deepEqual((await identity(a.path)).identity, a.hello.identity);
   assert.deepEqual((await identity(b.path)).identity, b.hello.identity);
-  const first = await commit(a, "Image for session A 日本語");
+  const first = await commit(a, "画像".repeat(170) + "test", png);
   oldSelection.send(prompt({ confirmation: oldSelection.confirmation }));
   assert.equal((await oldSelection.read()).kind, "error");
   oldSelection.socket.destroy();
@@ -173,22 +216,23 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
     expected: oldHello.identity, attachPermit: oldHello.attachPermit });
   assert.equal((await oldLeaf.read()).kind, "error");
   oldLeaf.socket.destroy();
-  const second = await commit(b, undefined);
+  const second = await commit(b, undefined, syntheticPng());
   assert.equal(requests.length, 2);
   for (const [index, request] of [first, second].entries()) {
     const messages = requests[index].messages.filter((message) => message.role === "user");
     assert.equal(messages.length, 1);
     assert.deepEqual(messages[0].content, [
       ...(request.caption ? [{ type: "text", text: request.caption }] : []),
-      { type: "image_url", image_url: { url: `data:image/png;base64,${png}` } },
+      { type: "image_url", image_url: { url: `data:image/png;base64,${request.png}` } },
     ]);
   }
 
   const lost = await prepared(a.path, await identity(a.path));
   const lostRequest = prompt({ confirmation: lost.confirmation, caption: "Dropped receipt" });
   lost.send(lostRequest);
-  const accepted = await lost.read();
-  assert.equal(accepted.kind, "accepted");
+  // Observe delivery at the mock, not through the original wire. Drop that
+  // wire without consuming its acceptance or settlement acknowledgment.
+  await lostArrived.promise;
   const closed = once(lost.socket, "close");
   lost.socket.destroy();
   await closed;
@@ -203,7 +247,10 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
     await delay(50);
   }
   assert.equal(receipt.kind, "settled");
-  assert.equal(receipt.image.userEntryId, accepted.userEntryId);
+  assert.equal(receipt.requestId, lostRequest.requestId);
+  assert.equal(receipt.token, lostRequest.token);
+  assert.equal(receipt.acceptedIdentity.sessionId, a.hello.identity.sessionId);
+  assert(receipt.image.userEntryId.length > 0);
   const duplicate = await prepared(a.path, await identity(a.path));
   duplicate.send({ ...lostRequest, confirmation: duplicate.confirmation });
   assert.equal((await duplicate.read()).kind, "error");

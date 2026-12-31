@@ -62,9 +62,17 @@ Running Pi processes are never reloaded by this backend. A release is selected o
 
 To run the transaction tests against two disposable, separately pinned OpenSSH endpoints, run `python3 host/pi/pi-management.test.py -v` as an unprivileged user with `ssh`, `sshd` and `ssh-keygen` on `PATH`. Set `KELPI_TEST_PI` to the direct Pi 1.10.0 executable to include the real auto-discovery test. These tests use injected download bytes and do not contact GitHub.
 
+## Optional image input bridge
+
+The installed extension is off for images by default. The per-process operator opt-in is `KELPI_PI_IMAGE_INPUT=image-prompt-v1`. It does not install, reload, or change the permissions of a bridge or add a listener. The existing private StreamLocal socket remains the only transport. This is bridge-side support on the Pi 1.10.0 compatibility baseline, not an Android image feature or a production host/provider validation. [#248](https://github.com/yDog-1/kelpi/issues/248) tracks saved-host and Space routing.
+
+Require the exact live declaration `capabilities["image-prompt-v1"] == "image-prompt-v1"` on the verified endpoint. Do not infer image support from bridge version, packaged metadata, or text compatibility. The bridge only advertises it for an attached candidate when Pi is idle, in the foreground, has a Core terminal ID, has no pending input or unresolved run, and uses an image- and text-capable `openai-completions` model on HTTPS or the verified `http://127.0.0.1:<port>/v1` loopback interface. Other model APIs are unavailable for images. The existing text capability and update policy are unchanged.
+
+Use the [version 4 fixture wire contract](../docs/evidence/244/README.md#wire-contract) for prepare, explicitly confirmed submit, cancel, and read-only status. Keep prepare and submit on the same socket to the originally verified terminal, process, session and branch. An installed bridge accepts one canonical base64 PNG of at most 40 KiB decoded, at most 1,024 pixels per side, with 8-bit RGB or RGBA, no interlacing or ancillary chunks, and valid checksums and scanlines. The optional caption is at most 1,024 UTF-8 bytes, with no NUL or unpaired surrogates. The complete frame is still limited to 64 KiB. A refusal before submission returns an error. Losing the socket or receipt after submission means the result may be unconfirmed, not that nothing was sent. Check only the original run; do not replay, retarget or fall back to the caption or terminal input.
+
 ## Verify the extension locally
 
-From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mjs` with Node.js 22.18 or later, Python 3, and Pi 1.10.0 on `PATH`. The test uses a loopback model server and does not contact a model provider or an SSH host.
+From the repository root on Linux, run `node --test host/pi/kelpi-bridge.test.mjs host/pi/kelpi-image-bridge.test.mjs host/pi/image-fixture-*.test.mjs` with Node.js 22.18 or later, Python 3, and Pi 1.10.0 on `PATH`. The tests use disposable Pi processes and loopback mock models, with no external provider or SSH host.
 
 ## Historical relay and replay files
 

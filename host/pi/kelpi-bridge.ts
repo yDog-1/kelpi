@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { crc32, inflateSync } from "node:zlib";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type ProcessIdentity = { pid: number; startTicks: string };
@@ -10,13 +11,13 @@ type Identity = ProcessIdentity & { sessionId: string; leafId: string | null };
 type Binding = { requestId: string; token: string };
 type TextPrompt = { kind: "text"; text: string };
 type ImagePart = { type: "image"; mimeType: "image/png"; data: string };
-type FixtureModel = NonNullable<ExtensionContext["model"]>;
-type ImagePrompt = { kind: "image"; part: ImagePart; png: string; caption: string; model: FixtureModel; epoch: number };
+type ImageModel = NonNullable<ExtensionContext["model"]>;
+type ImagePrompt = { kind: "image"; part: ImagePart; png: string; caption: string; model: ImageModel; epoch: number };
 type Prompt = TextPrompt | ImagePrompt;
 type Attachment = { identity: Identity; permit: string };
 type PreparedImage = {
   attachment: Attachment;
-  model: FixtureModel;
+  model: ImageModel;
   epoch: number;
   confirmation: string;
   expires: number;
@@ -32,7 +33,8 @@ type Run = Binding & (
 );
 
 const version = 4;
-// Keep this literal valid JSON: the Android build packages the same wire capabilities.
+// Keep this literal valid JSON: the Android build packages the baseline capabilities.
+// Optional, live capabilities must be discovered on the selected endpoint.
 const capabilities = {
   "identity": "kelpi-streamlocal-v1",
   "prompt-v4": "prompt-v4",
@@ -44,7 +46,9 @@ const promptType = "kelpi-s02-prompt";
 const imageOp = "image-prompt-v1";
 const imageSelectionMs = 30_000;
 const imageCaptionBytes = 1024;
-const fixtureImageBytes = 1024;
+const imageBytes = 40 * 1024;
+const imageDimension = 1024;
+const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const limit = 64 * 1024;
@@ -225,18 +229,66 @@ function imageInputMatches(text: string, images: readonly unknown[] | undefined,
   return text === prompt.caption && images?.length === 1 && images[0] === prompt.part && imagePart(images[0], prompt.png);
 }
 
-function fixtureModel(ctx: ExtensionContext) {
-  const model = ctx.model;
-  if (model?.provider !== "loopback" || model.api !== "openai-completions" || !model.input.includes("image")) return;
-  if (/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(model.baseUrl)) return model;
+// Deliberately accept only a small, metadata-free PNG subset. Validate the entire
+// file, including the bounded decompressed scanlines, before Pi sees any bytes.
+function validPng(png: string): boolean {
+  if (png.length > Math.ceil(imageBytes / 3) * 4) return false;
+  const bytes = Buffer.from(png, "base64");
+  if (bytes.length > imageBytes || bytes.toString("base64") !== png ||
+      !bytes.subarray(0, 8).equals(pngSignature)) return false;
+  const chunks: Buffer[] = [];
+  let stride = 0;
+  let height = 0;
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 12 + length;
+    if (end > bytes.length || crc32(bytes.subarray(offset + 4, end - 4)) !== bytes.readUInt32BE(end - 4)) return false;
+    const type = bytes.subarray(offset + 4, offset + 8).toString("latin1");
+    const data = bytes.subarray(offset + 8, end - 4);
+    if (offset === 8) {
+      if (type !== "IHDR" || length !== 13) return false;
+      const width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      const [depth, color, compression, filter, interlace] = data.subarray(8);
+      if (!width || !height || width > imageDimension || height > imageDimension || depth !== 8 ||
+          (color !== 2 && color !== 6) || compression !== 0 || filter !== 0 || interlace !== 0) return false;
+      stride = 1 + width * (color === 2 ? 3 : 4);
+    } else if (type === "IDAT") {
+      chunks.push(data);
+    } else if (type === "IEND" && length === 0 && end === bytes.length && chunks.length) {
+      try {
+        const packed = Buffer.concat(chunks);
+        const size = stride * height;
+        const { buffer, engine } = inflateSync(packed, { maxOutputLength: size, info: true });
+        if (buffer.length !== size || engine.bytesWritten !== packed.length) return false;
+        for (let row = 0; row < size; row += stride) if (buffer[row] > 4) return false;
+        return true;
+      } catch {
+        return false;
+      }
+    } else return false;
+    offset = end;
+  }
+  return false;
 }
 
 export default function (pi: ExtensionAPI) {
-  registerBridge(pi);
+  // Per-process, operator-controlled opt-in, never enabled by a socket request.
+  registerBridge(pi, process.env.KELPI_PI_IMAGE_INPUT === imageOp ? { kind: "installed" } : undefined);
 }
 
-// Only the disposable extension calls this with an image. The packaged extension has no opt-in switch.
-export function registerBridge(pi: ExtensionAPI, fixture?: { png: string }) {
+export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } | { kind: "fixture"; png: string }) {
+  function compatibleModel(ctx: ExtensionContext) {
+    const model = ctx.model;
+    if (!images || typeof pi.sendUserMessage !== "function" || typeof ctx.hasPendingMessages !== "function" ||
+        typeof ctx.abort !== "function" || model?.api !== "openai-completions" || !Array.isArray(model.input) ||
+        !model.input.includes("text") || !model.input.includes("image") || typeof model.baseUrl !== "string") return;
+    const url = URL.parse(model.baseUrl);
+    if (!url || url.username || url.password) return;
+    const loopback = /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(model.baseUrl) && url.port !== "0";
+    if (images.kind === "fixture") return loopback && model.provider === "loopback" ? model : undefined;
+    if (loopback || url.protocol === "https:") return model;
+  }
   let server: Server | undefined;
   let owner: ProcessIdentity | undefined;
   let run: Run | undefined;
@@ -262,11 +314,12 @@ export function registerBridge(pi: ExtensionAPI, fixture?: { png: string }) {
   }
 
   function imageModel(ctx: ExtensionContext, terminal: string | undefined) {
-    if (fixture && terminal && !waitingForInput && !ctx.hasPendingMessages() && isForegroundGroupLeader()) return fixtureModel(ctx);
+    const model = compatibleModel(ctx);
+    if (model && terminal && !waitingForInput && !ctx.hasPendingMessages() && isForegroundGroupLeader()) return model;
   }
 
   function currentImageTarget(ctx: ExtensionContext, prompt: ImagePrompt) {
-    return !waitingForInput && fixtureModel(ctx) === prompt.model && prompt.epoch === imageEpoch && isForegroundGroupLeader();
+    return !waitingForInput && compatibleModel(ctx) === prompt.model && prompt.epoch === imageEpoch && isForegroundGroupLeader();
   }
 
   function begin(socket: Socket, id: Binding, prompt: Prompt, expected: Identity) {
@@ -351,11 +404,13 @@ export function registerBridge(pi: ExtensionAPI, fixture?: { png: string }) {
         if (prepared) {
           const selection = prepared;
           prepared = undefined;
-          if (request.op === "image-cancel-v1") return send(socket, { kind: "image-canceled", version }, true);
+          if (request.op === "image-cancel-v1" && Object.keys(request).length === 2) {
+            return send(socket, { kind: "image-canceled", version }, true);
+          }
           const { requestId, token, png, caption = "" } = request;
-          if (request.op !== imageOp || !fixture || typeof png !== "string" || png !== fixture.png ||
-              Buffer.byteLength(png, "base64") > fixtureImageBytes ||
-              typeof caption !== "string" || Buffer.byteLength(caption) > imageCaptionBytes ||
+          if (request.op !== imageOp || typeof png !== "string" ||
+              (images?.kind === "fixture" && png !== images.png) ||
+              typeof caption !== "string" || Buffer.byteLength(caption) > imageCaptionBytes || /[\uD800-\uDFFF\0]/u.test(caption) ||
               typeof requestId !== "string" || !uuid.test(requestId) || typeof token !== "string" || !uuid.test(token) ||
               request.confirmation !== selection.confirmation ||
               Object.keys(request).some((key) => !["op", "version", "confirmation", "requestId", "token", "png", "caption"].includes(key))) {
@@ -370,6 +425,7 @@ export function registerBridge(pi: ExtensionAPI, fixture?: { png: string }) {
           if (conflicting(id, ctx)) {
             return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
           }
+          if (!validPng(png)) return send(socket, { kind: "error", error: "invalid image input" }, true);
           return begin(socket, id, {
             kind: "image", part: { type: "image", mimeType: "image/png", data: png }, png, caption,
             model: selection.model, epoch: selection.epoch,
@@ -505,10 +561,11 @@ export function registerBridge(pi: ExtensionAPI, fixture?: { png: string }) {
 
   pi.on("session_compact", () => {
     settlement = undefined;
+    imageEpoch++;
     retireWrites();
   });
 
-  pi.on("ui_prompt_start", () => { waitingForInput = true; });
+  pi.on("ui_prompt_start", () => { waitingForInput = true; imageEpoch++; });
   pi.on("ui_prompt_end", () => { waitingForInput = false; });
 
   pi.on("agent_start", () => {

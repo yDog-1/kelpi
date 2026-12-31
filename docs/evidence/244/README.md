@@ -1,10 +1,10 @@
 # Fixture-only Pi image input
 
-This contract exercises the existing StreamLocal bridge in a disposable Pi 1.10.0 process. It does not add an Android picker or enable image sending on an installed bridge. [#176](https://github.com/yDog-1/kelpi/issues/176) owns that work. The [typed-input probe](../176/README.md) established that Pi can submit an image without simulating terminal input.
+The original fixture exercised the existing StreamLocal bridge in a disposable Pi 1.10.0 process. The [typed-input probe](../176/README.md) established that Pi can submit an image without simulating terminal input. See [#247's installed bridge contract](../../../host/README.md#optional-image-input-bridge) for the opt-in extension; the fixture remains distinct and only accepts its synthetic PNG.
 
 ## Wire contract
 
-Use the existing compact JSON Lines framing and the version `4` envelope. The installed bridge still advertises the same operations and handles `prompt-v4` as before. Only the test extension registers the image fixture. The fixture advertises `capabilities["image-prompt-v1"]` when it has a terminal ID, owns the foreground process group, is idle without pending input, and has selected an image-capable mock model on `127.0.0.1`.
+Use the existing compact JSON Lines framing and the version `4` envelope. The fixture advertises `capabilities["image-prompt-v1"]` when it has a terminal ID, owns the foreground process group, is idle without pending input, and has selected an image-capable mock model on `127.0.0.1`.
 
 1. Discover the selected session with `identity`. Open another connection to **that** verified endpoint. Send `image-prepare-v1` with `terminal`, `expected` (PID, start ticks, session, and branch leaf), and `attachPermit` from discovery. No image or caption is sent during preparation.
 2. Keep the connection open. `image-prepared` returns a `confirmation` valid only on that connection and for at most 30 seconds. Cancel with `image-cancel-v1` or close the connection without sending the payload. Neither submits a turn.
