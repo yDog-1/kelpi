@@ -19,6 +19,7 @@ From the repository root on Linux, use Node.js 22.18 or later, Python 3, and Pi 
 
 ```sh
 node --test host/pi/kelpi-image-bridge.test.mjs host/pi/kelpi-bridge.test.mjs
+python3 -B host/pi/test_tty_supervisor.py
 ```
 
 The image test uses disposable Pi processes, temporary account and settings paths, and an HTTP model bound to loopback. No SSH host, real provider, user image, or credentials are required.

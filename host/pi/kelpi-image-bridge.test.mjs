@@ -16,27 +16,7 @@ const pi = "pi";
 const extension = fileURLToPath(new URL("../../docs/evidence/244/fixture.ts", import.meta.url));
 const probe = readFileSync(new URL("../../docs/evidence/176/probe.py", import.meta.url), "utf8");
 const png = probe.match(/^PIXEL = "([^"]+)"/m)[1];
-const supervisor = `
-import fcntl, os, pty, signal, subprocess, sys, termios
-os.setsid()
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE,
-                      stdout=sys.stderr, preexec_fn=os.setpgrp) as pi:
-    try:
-        os.tcsetpgrp(slave, pi.pid)
-        print(pi.pid, flush=True)
-        for command in sys.stdin:
-            os.tcsetpgrp(slave, pi.pid if command.strip() == 'foreground' else os.getpgrp())
-            print(os.tcgetpgrp(slave), flush=True)
-    finally:
-        pi.stdin.close()
-        try:
-            pi.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            pi.kill()
-`;
+const supervisor = fileURLToPath(new URL("./tty-supervisor.py", import.meta.url));
 
 async function connect(path) {
   const socket = createConnection(path);
@@ -134,7 +114,7 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   assert.match(version.stdout.trim(), /^(?:pi\s+)?1\.10\.0$/);
 
   async function start(terminal, { model = "fixture", bridge = extension } = {}) {
-    const child = spawn("python3", ["-c", supervisor, pi, "--offline", "--no-extensions",
+    const child = spawn("python3", [supervisor, "stderr", pi, "--offline", "--no-extensions",
       "--mode", "rpc", "--no-session", "--no-tools",
       "--provider", "loopback", "--model", model, "-e", bridge], {
       cwd: root, env: { PATH: `${root}:${process.env.PATH}`, HOME: root, TMPDIR: root, TERM: "xterm-256color",
