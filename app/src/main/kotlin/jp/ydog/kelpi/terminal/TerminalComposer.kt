@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -33,8 +34,11 @@ internal enum class TerminalPasteResult {
 
 internal class TerminalComposerTarget(
     val available: () -> Boolean,
+    val imageDestination: TerminalImageTarget?,
     val send: suspend (String) -> TerminalPasteResult,
-)
+) {
+    constructor(available: () -> Boolean, send: suspend (String) -> TerminalPasteResult) : this(available, null, send)
+}
 
 internal class TerminalComposerHost(
     private val scope: CoroutineScope,
@@ -44,7 +48,8 @@ internal class TerminalComposerHost(
     var draft by mutableStateOf("")
         private set
     private var state by mutableStateOf<ComposerState>(ComposerState.Ready)
-    val sending get() = state == ComposerState.Sending
+    val images = TerminalComposerImages(scope)
+    val sending get() = state == ComposerState.Sending || images.sending
     val uncertain get() = state == ComposerState.DeliveryUnknown
     val message: String?
         get() =
@@ -67,11 +72,14 @@ internal class TerminalComposerHost(
             }
 
     fun open(target: TerminalComposerTarget) {
-        if (this.target == null) this.target = target
+        if (this.target != null) return
+        this.target = target
+        target.imageDestination?.let { images.open(it, target.available) }
     }
 
     fun close() {
         if (sending) return
+        images.close()
         target = null
         draft = ""
         state = ComposerState.Ready
@@ -85,7 +93,7 @@ internal class TerminalComposerHost(
 
     fun send() {
         val destination = target ?: return
-        if (sending || uncertain || draft.isEmpty() || !destination.available()) return
+        if (sending || uncertain || images.blocksPaste || draft.isEmpty() || !destination.available()) return
         val text = draft
         state = ComposerState.Sending
         scope.launch {
@@ -119,14 +127,17 @@ internal class TerminalComposerHost(
 }
 
 @Composable
-internal fun TerminalComposerDialog(host: TerminalComposerHost) {
+internal fun TerminalComposerDialog(
+    host: TerminalComposerHost,
+    extraControls: (@Composable () -> Unit)? = null,
+) {
     val target = host.target ?: return
     Dialog(
         onDismissRequest = {},
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
     ) {
         Surface {
-            TerminalComposer(host, available = target.available())
+            TerminalComposer(host, available = target.available(), extraControls = extraControls)
         }
     }
 }
@@ -135,27 +146,46 @@ internal fun TerminalComposerDialog(host: TerminalComposerHost) {
 private fun TerminalComposer(
     host: TerminalComposerHost,
     available: Boolean,
+    extraControls: (@Composable () -> Unit)?,
 ) {
     Column(
         modifier = Modifier.fillMaxSize().imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Paste into terminal")
-        OutlinedTextField(
-            value = host.draft,
-            onValueChange = host::edit,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            enabled = !host.sending,
-            label = { Text("Text") },
-            singleLine = false,
-        )
-        host.message?.let { Text(it) }
+        extraControls?.invoke()
+        val images = host.images
+        val imageMode = images.showCaption
+        Text(if (imageMode) "Send image to Pi" else "Paste into terminal")
+        images.session?.let { session ->
+            key(session.serial) {
+                TerminalComposerImagePicker(session, enabled = available && !host.sending && !host.uncertain)
+            }
+        }
+        key(imageMode) {
+            OutlinedTextField(
+                value = if (imageMode) images.caption else host.draft,
+                onValueChange = if (imageMode) images::editCaption else host::edit,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                enabled = !host.sending && (!imageMode || images.editable),
+                label = { Text(if (imageMode) "Caption (optional)" else "Text") },
+                singleLine = false,
+            )
+        }
+        images.message?.let { Text(it) }
+        if (!imageMode) host.message?.let { Text(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = host::close, enabled = !host.sending) { Text("Cancel") }
-            Button(
-                enabled = available && host.draft.isNotEmpty() && !host.sending && !host.uncertain,
-                onClick = host::send,
-            ) { Text("Paste") }
+            if (imageMode) {
+                Button(
+                    enabled = available && images.canSend && !host.sending && !host.uncertain,
+                    onClick = images::send,
+                ) { Text("Send image") }
+            } else {
+                Button(
+                    enabled = available && host.draft.isNotEmpty() && !host.sending && !host.uncertain && !images.blocksPaste,
+                    onClick = host::send,
+                ) { Text("Paste") }
+            }
         }
     }
 }
