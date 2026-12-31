@@ -4,6 +4,10 @@
 
     <application>
         <activity
+            android:name=".terminalfixture.TerminalComposerFixtureActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".notificationfixture.NotificationFixtureActivity"
             android:exported="true" />
         <activity

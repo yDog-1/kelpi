@@ -1,49 +1,19 @@
 // Linux: node --test host/pi/kelpi-image-bridge.test.mjs
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { createConnection } from "node:net";
-import { createInterface } from "node:readline";
-import { userInfo } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-const pi = "pi";
-const extension = fileURLToPath(new URL("../../docs/evidence/244/fixture.ts", import.meta.url));
 const probe = readFileSync(new URL("../../docs/evidence/176/probe.py", import.meta.url), "utf8");
 const png = probe.match(/^PIXEL = "([^"]+)"/m)[1];
-const supervisor = fileURLToPath(new URL("./tty-supervisor.py", import.meta.url));
+import { createImageModel } from "./image-fixture-model.mjs";
+import { launchImageFixture } from "./image-fixture-launch.mjs";
+import { connect, identity } from "./image-fixture-wire.mjs";
 
-async function connect(path) {
-  const socket = createConnection(path);
-  socket.setTimeout(5000, () => socket.destroy(new Error("bridge reply timed out")));
-  await once(socket, "connect");
-  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
-  return {
-    socket,
-    send: (value) => socket.write(JSON.stringify(value) + "\n"),
-    next: () => lines.next(),
-    async read() {
-      const { value, done } = await lines.next();
-      assert(!done, "bridge closed before its reply");
-      return JSON.parse(value);
-    },
-  };
-}
-
-async function identity(path) {
-  const wire = await connect(path);
-  try {
-    wire.send({ op: "identity", version: 4 });
-    return await wire.read();
-  } finally {
-    wire.socket.destroy();
-  }
-}
 
 async function prepared(path, hello) {
   const wire = await connect(path);
@@ -63,7 +33,7 @@ function prompt(fields = {}) {
 }
 
 test("image fixture sends only the selected foreground Pi's exact image and caption", { timeout: 30000 }, async (t) => {
-  const root = mkdtempSync(`${userInfo().homedir}/.kelpi-image-test-`);
+  const root = mkdtempSync(join(process.env.HOME, ".ki-test-"));
   const children = [];
   const dropReply = Promise.withResolvers();
   t.after(async () => {
@@ -78,81 +48,16 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
   });
   const requests = [];
   let unavailableResponses = 0;
-  const model = createServer(async (req, res) => {
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    requests.push(JSON.parse(body));
+  const model = createImageModel(async (request) => {
+    requests.push(request);
+    const body = JSON.stringify(request);
     if (body.includes("Dropped receipt")) await dropReply.promise;
     if (body.includes("Retryable failure fixture")) {
       unavailableResponses++;
-      res.writeHead(503, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "synthetic unavailable" } }));
-      return;
+      return 503;
     }
-    res.writeHead(200, { "Content-Type": "text/event-stream" });
-    for (const [delta, finish_reason] of [[{ role: "assistant", content: "Synthetic reply" }, null], [{}, "stop"]]) {
-      res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1,
-        model: "fixture", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-    }
-    res.end("data: [DONE]\n\n");
   });
-  writeFileSync(`${root}/getent`, `#!/bin/sh\n[ "$1" = passwd ] || exit 1\nprintf 'fixture:x:%s:0::%s:/bin/sh\\n' "$2" "$KELPI_TEST_ACCOUNT_HOME"\n`, { mode: 0o700 });
-  model.listen(0, "127.0.0.1");
-  await once(model, "listening");
-  writeFileSync(`${root}/settings.json`, JSON.stringify({
-    retry: { enabled: false, provider: { maxRetries: 0 } }, compaction: { enabled: false },
-  }));
-  writeFileSync(`${root}/models.json`, JSON.stringify({ providers: { loopback: {
-    baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: "openai-completions", apiKey: "synthetic",
-    models: [{ id: "fixture", input: ["text", "image"] }, { id: "text-only", input: ["text"] }],
-  } } }));
-
-  const version = spawnSync(pi, ["--version"], {
-    timeout: 5000, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: root },
-  });
-  assert.equal(version.status, 0, version.error?.message ?? version.stderr);
-  assert.match(version.stdout.trim(), /^(?:pi\s+)?1\.10\.0$/);
-
-  async function start(terminal, { model = "fixture", bridge = extension } = {}) {
-    const child = spawn("python3", [supervisor, "stderr", pi, "--offline", "--no-extensions",
-      "--mode", "rpc", "--no-session", "--no-tools",
-      "--provider", "loopback", "--model", model, "-e", bridge], {
-      cwd: root, env: { PATH: `${root}:${process.env.PATH}`, HOME: root, TMPDIR: root, TERM: "xterm-256color",
-        KELPI_TEST_ACCOUNT_HOME: root, PI_CODING_AGENT_DIR: root, HC_TERMINAL_ID: terminal },
-    });
-    let stderr = "";
-    child.stderr.on("data", (data) => { stderr = (stderr + data).slice(-4000); });
-    const exited = once(child, "exit");
-    children.push(async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.stdin.end();
-      const watchdog = setTimeout(() => child.kill("SIGKILL"), 4000);
-      try { await exited; } finally { clearTimeout(watchdog); }
-    });
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    const first = await lines.next();
-    assert(!first.done, "Pi supervisor did not start");
-    const pid = Number(first.value);
-    const path = `${root}/.kelpi-pi/${pid}.sock`;
-    for (let i = 0; i < 100; i++) {
-      if (child.exitCode !== null) throw new Error(`Pi exited: ${child.exitCode}`);
-      try {
-        return {
-          path, hello: await identity(path),
-          async foreground(value) {
-            child.stdin.write(`${value ? "foreground" : "background"}\n`);
-            const result = await lines.next();
-            assert(!result.done);
-            assert.equal(Number(result.value) === pid, value);
-          },
-        };
-      } catch (error) {
-        if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error;
-        await delay(50);
-      }
-    }
-    throw new Error(`Pi bridge did not start: ${path}\n${stderr}`);
-  }
+  const start = await launchImageFixture({ root, model, children, identity });
 
   const a = await start("image-a");
   const b = await start("image-b");

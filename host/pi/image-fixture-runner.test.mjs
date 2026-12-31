@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { connect, identity } from "./image-fixture-wire.mjs";
+
+const png = readFileSync(new URL("../../docs/evidence/176/probe.py", import.meta.url), "utf8").match(/^PIXEL = "([^"]+)"/m)[1];
+const hash = value => createHash("sha256").update(value).digest("hex");
+
+test("runner isolates targets, captures synthetic image and closes cleanly", { timeout: 30000 }, async t => {
+  const child = spawn(process.execPath, [new URL("./image-fixture-runner.mjs", import.meta.url).pathname], { env: process.env });
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
+  const events = [];
+  let notify;
+  createInterface({ input: child.stdout }).on("line", line => { events.push(JSON.parse(line)); notify?.(); });
+  async function event(predicate) {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const match = events.find(predicate);
+      if (match) return match;
+      await Promise.race([new Promise(resolve => { notify = resolve; }), new Promise(resolve => setTimeout(resolve, 100))]);
+    }
+    assert.fail(`event timed out: ${stderr}`);
+  }
+  const ready = await event(e => e.event === "ready");
+  const endpoint = ready.endpoints["image-a"];
+  assert.equal(endpoint.host, "127.0.0.1");
+  const hello = await identity(endpoint);
+  assert.equal(hello.terminal, "image-a");
+  const unsupported = await identity(ready.endpoints.unsupported);
+  assert.equal(unsupported.capabilities["image-prompt-v1"], undefined);
+  const empty = await connect(ready.endpoints["image-b"]);
+  empty.socket.destroy();
+  await event(e => e.event === "connection-closed" && e.target === "image-b" && e.frames === 0 && e.imagePayloads === 0);
+  const invalid = await connect(endpoint);
+  invalid.send({ op: "image-prepare-v1", version: 4, terminal: hello.terminal, expected: hello.identity, attachPermit: hello.attachPermit });
+  const invalidPrepared = await invalid.read();
+  invalid.send({ op: "image-prompt-v1", version: 4, requestId: randomUUID(), token: randomUUID(), confirmation: invalidPrepared.confirmation, png: Buffer.from("not a PNG").toString("base64"), caption: "Synthetic image caption 日本語" });
+  assert.notEqual((await invalid.read()).kind, "accepted");
+  invalid.socket.destroy();
+  assert(!events.some(e => e.event === "model-request"));
+  const wire = await connect(endpoint);
+  wire.send({ op: "image-prepare-v1", version: 4, terminal: hello.terminal, expected: hello.identity, attachPermit: hello.attachPermit });
+  const prepared = await wire.read();
+  assert.equal(prepared.kind, "image-prepared");
+  const caption = "Synthetic image caption 日本語";
+  wire.send({ op: "image-prompt-v1", version: 4, requestId: randomUUID(), token: randomUUID(), confirmation: prepared.confirmation, png, caption });
+  assert.equal((await wire.read()).kind, "accepted");
+  while ((await wire.read()).kind !== "settled") {};
+  wire.socket.destroy();
+  const captured = await event(e => e.event === "model-request");
+  assert.equal(captured.target, "image-a");
+  assert.equal(captured.count, 1);
+  assert.equal(captured.pngSha256, hash(Buffer.from(png, "base64")));
+  assert.equal(captured.captionSha256, hash(caption));
+  assert.equal(captured.caption, caption);
+  assert.equal(captured.png, png);
+  assert(!JSON.stringify(events).includes(hello.attachPermit));
+  assert(!events.some(e => e.event === "model-request" && e.target !== "image-a"));
+
+  const lostEndpoint = ready.endpoints["lost-reply"];
+  const lostHello = await identity(lostEndpoint);
+  const lost = await connect(lostEndpoint);
+  lost.send({ op: "image-prepare-v1", version: 4, terminal: lostHello.terminal, expected: lostHello.identity, attachPermit: lostHello.attachPermit });
+  const lostPrepared = await lost.read();
+  assert.equal(lostPrepared.kind, "image-prepared");
+  const requestId = randomUUID(), token = randomUUID();
+  lost.send({ op: "image-prompt-v1", version: 4, requestId, token, confirmation: lostPrepared.confirmation, png, caption });
+  assert.equal((await lost.next()).done, true);
+  const capturedLost = await event(e => e.event === "model-request" && e.target === "lost-reply");
+  assert.equal(capturedLost.png, png);
+  assert.equal(capturedLost.caption, caption);
+  await event(e => e.event === "receipt-suppressed" && e.target === "lost-reply");
+  const status = await connect(lostEndpoint);
+  status.send({ op: "status", version: 4, requestId, token });
+  const settled = await status.read();
+  assert.equal(settled.kind, "settled");
+  assert.equal(typeof settled.image.userEntryId, "string");
+  status.socket.destroy();
+  assert.equal(events.filter(e => e.event === "model-request" && e.target === "lost-reply").length, 1);
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  const [code] = await exited;
+  assert.equal(code, 143);
+});
