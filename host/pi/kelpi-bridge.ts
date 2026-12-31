@@ -591,10 +591,13 @@ export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } 
     }
   });
 
-  function interrupt(request: Run, imageState: InterruptedImage = "awaiting-settlement") {
-    const imageTurn = "prompt" in request && request.prompt.kind === "image" ? imageState : undefined;
+  function interrupt(request: Run, imageState: InterruptedImage | "refused-before-turn" = "awaiting-settlement") {
+    const refused = imageState === "refused-before-turn";
+    const imageTurn = "prompt" in request && request.prompt.kind === "image"
+      ? refused ? "ended" : imageState : undefined;
     run = { requestId: request.requestId, token: request.token, phase: "unconfirmed", imageTurn };
-    subscriber?.end();
+    if (subscriber && refused) send(subscriber, { kind: "error", error: "stale image selection" }, true);
+    else subscriber?.end();
     subscriber = undefined;
   }
 
@@ -667,7 +670,7 @@ export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } 
           !imageInputMatches(event.text, event.images, run.prompt) || !matches(run.expected, currentIdentity(ctx))) {
         // This consumes the owned input before Pi can start a turn, so there
         // is no agent_settled event to wait for on this refusal path.
-        interrupt(run, "ended");
+        interrupt(run, "refused-before-turn");
         return { action: "handled" };
       }
       run = { ...run, phase: "image-input" };

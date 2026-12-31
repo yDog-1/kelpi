@@ -295,7 +295,7 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
     events.push(JSON.parse(value));
   }
   failedWire.socket.destroy();
-  assert(!events.some((event) => event.kind === "settled"));
+  assert(!events.some((event) => event.kind === "settled" || event.kind === "error"));
   async function checkUnconfirmed() {
     const status = await connect(failing.path);
     status.send({ op: "status", version: 4, requestId: failedRequest.requestId, token: failedRequest.token });
@@ -366,7 +366,8 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
   const selection = await prepared(switching.path, switching.hello);
   const refusedImage = prompt({ confirmation: selection.confirmation });
   selection.send(refusedImage);
-  assert.equal((await selection.next()).done, true, "must refuse before any acceptance");
+  assert.deepEqual(await selection.read(), { kind: "error", error: "stale image selection" });
+  assert.equal((await selection.next()).done, true);
   selection.socket.destroy();
   assert.equal(requests.length, 6);
 
