@@ -38,6 +38,27 @@ The tests check that the runner closes its listeners and reaps its Pi processes 
 
 Build `:app:assembleDebug` without `kelpiFixture`. Run the [ordinary APK check](../r01/APK-CHECK.md) against `app/build/outputs/apk/debug/app-debug.apk`. It rejects the fixture activity and transport classes. Use the [terminal paste procedure](../terminal-paste.md) for a separate ordinary-APK check against a disposable raw PTY. The fixture's text sink does not exercise that PTY path.
 
+## Observed results
+
+On `1d5ed09463a7298d8c162da03827e8fc75dd5233`, the Android 16 replay exited `0` on API 36 build `BE2A.250530.026.F3`. The fixture debug APK SHA-256 was `8b0ccf9ff448e4b1f471a410ce1011ab4f0c4d1634c8cec459219a6a2e34abfa`. Target B's loopback model received the exact synthetic PNG and the caption `SyntheticCaption176`. The lost-receipt target received the PNG once with no caption. The totals include a second tap after the uncertainty message and reopening the composer after reconnect.
+
+| Target | Image payload frames | Model requests |
+| --- | ---: | ---: |
+| A | 0 | 0 |
+| B | 1 | 1 |
+| Unsupported | 0 | 0 |
+| Lost reply | 1 | 1 |
+
+The fixture runner and bridge suite passed 18 Node tests with Pi 1.10.0. The TTY supervisor regression also passed.
+
+The ordinary debug APK SHA-256 was `63a980944399dd0b6d66c8e5325fcbe267493e32e4d1fba718f22de530d3a09c`. The same bytes built from `5bb4664` and `1d5ed09`. Android could not resolve the fixture activity in the ordinary package, and the APK check found neither fixture class. A separate API 36 replay over a disposable loopback-only W01 guest captured zero bytes on edit and cancel. **Paste** delivered this one 43-byte bracketed frame, with no trailing Enter:
+
+```text
+1b5b3230307e50617374653234364c696e654f6e650a50617374653234364c696e6554776f1b5b3230317e
+```
+
+With bracketed paste disabled, the ordinary composer refused the multiline draft without clearing it or adding bytes. The W01 replay exited `0` and left no processes or TCP listeners in its namespace.
+
 ## Production remains disabled
 
 The fixture does not validate arbitrary photos. It does not implement saved-host image admission or use Android's production SSH route. Production would need a supported installed-bridge image operation, image validation, and a conversation over the same verified StreamLocal channel for prepare and submit. Its client must honor the saved-host connection lease, route authorization, and current Space membership. Do not substitute terminal paste, auto-install a bridge, or fall back to sending the caption by itself.
