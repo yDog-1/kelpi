@@ -1,19 +1,29 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { listenLoopback } from "./image-fixture-lifecycle.mjs";
+
+function abortable(promise, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 
 const pi = "pi";
 const extension = fileURLToPath(new URL("../../docs/evidence/244/fixture.ts", import.meta.url));
 const supervisor = fileURLToPath(new URL("./tty-supervisor.py", import.meta.url));
 
-export async function launchImageFixture({ root, model, children, identity }) {
+export async function launchImageFixture({ root, model, children, identity, signal, startupTimeoutMs = 10000 }) {
+  signal?.throwIfAborted();
   writeFileSync(`${root}/getent`, `#!/bin/sh\n[ "$1" = passwd ] || exit 1\nprintf 'fixture:x:%s:0::%s:/bin/sh\\n' "$2" "$KELPI_TEST_ACCOUNT_HOME"\n`, { mode: 0o700 });
-  model.listen(0, "127.0.0.1");
-  await once(model, "listening");
+  await listenLoopback(model, signal);
+  signal?.throwIfAborted();
   writeFileSync(`${root}/settings.json`, JSON.stringify({
     retry: { enabled: false, provider: { maxRetries: 0 } }, compaction: { enabled: false },
   }));
@@ -29,6 +39,8 @@ export async function launchImageFixture({ root, model, children, identity }) {
   assert.match(version.stdout.trim(), /^(?:pi\s+)?1\.10\.0$/);
 
   async function start(terminal, { model = "fixture", bridge = extension } = {}) {
+    const startupSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(startupTimeoutMs)]) : AbortSignal.timeout(startupTimeoutMs);
+    startupSignal.throwIfAborted();
     const child = spawn("python3", [supervisor, "stderr", pi, "--offline", "--no-extensions",
       "--mode", "rpc", "--no-session", "--no-tools",
       "--provider", "loopback", "--model", model, "-e", bridge], {
@@ -36,24 +48,54 @@ export async function launchImageFixture({ root, model, children, identity }) {
         KELPI_TEST_ACCOUNT_HOME: root, PI_CODING_AGENT_DIR: root, HC_TERMINAL_ID: terminal },
     });
     let stderr = "";
+    let stdinError;
+    child.stdin.on("error", error => { if (error.code !== "EPIPE") stdinError = error; });
     child.stderr.on("data", (data) => { stderr = (stderr + data).slice(-4000); });
-    const exited = once(child, "exit");
+    let pid;
+    const closed = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    closed.catch(() => {});
+    // Register cleanup before any asynchronous startup work.
     children.push(async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.stdin.end();
-      const watchdog = setTimeout(() => child.kill("SIGKILL"), 4000);
-      try { await exited; } finally { clearTimeout(watchdog); }
+      if (child.exitCode === null && child.signalCode === null) child.stdin.end();
+      let forced = false;
+      const watchdog = setTimeout(() => { forced = true; child.kill("SIGKILL"); }, 4000);
+      let deadline;
+      try {
+        await Promise.race([closed, new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("supervisor did not close")), 6000);
+        })]);
+      } finally { clearTimeout(watchdog); clearTimeout(deadline); }
+      if (stdinError) throw stdinError;
+      if (forced && !pid) throw new Error("supervisor required SIGKILL before reporting its Pi PID");
+      if (pid) {
+        for (let i = 0; i < 100; i++) {
+          try {
+            const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+            if (stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z")) return;
+          } catch (error) {
+            if (error.code === "ENOENT") return;
+            throw error;
+          }
+          await delay(50);
+        }
+        throw new Error(`Pi process ${pid} still alive after supervisor closed`);
+      }
     });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    const first = await lines.next();
+    const first = await abortable(lines.next(), startupSignal);
     assert(!first.done, "Pi supervisor did not start");
-    const pid = Number(first.value);
+    pid = Number(first.value);
+    assert(Number.isSafeInteger(pid) && pid > 0, "invalid Pi supervisor pid");
     const path = `${root}/.kelpi-pi/${pid}.sock`;
     for (let i = 0; i < 100; i++) {
-      if (child.exitCode !== null) throw new Error(`Pi exited: ${child.exitCode}`);
+      startupSignal.throwIfAborted();
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Pi exited: ${child.exitCode ?? child.signalCode}`);
       try {
         return {
-          path, hello: await identity(path),
+          path, hello: await abortable(identity(path, { signal: startupSignal }), startupSignal),
           async foreground(value) {
             child.stdin.write(`${value ? "foreground" : "background"}\n`);
             const result = await lines.next();
@@ -63,7 +105,7 @@ export async function launchImageFixture({ root, model, children, identity }) {
         };
       } catch (error) {
         if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error;
-        await delay(50);
+        await delay(50, undefined, { signal: startupSignal });
       }
     }
     throw new Error(`Pi bridge did not start: ${path}\n${stderr}`);

@@ -19,6 +19,7 @@ FIXTURE_PACKAGES = ('s05', 's06', 's04view')
 FORBIDDEN = tuple(f'Ljp/ydog/kelpi/{name}/'.encode() for name in FIXTURE_PACKAGES)
 FIXTURE_CLASS_NAMES = frozenset(f'{PACKAGE}.{name}' for name in (
     'chat.ChatDriverActivity', 'persistence.DraftStoreVerifier', 'session.FakeSessionClient',
+    'pi.ImageFixtureClient', 'terminalfixture.TerminalComposerFixtureActivity',
 ))
 FIXTURE_DESCRIPTOR_STEMS = frozenset(f'L{name.replace(".", "/")}'.encode() for name in FIXTURE_CLASS_NAMES)
 DEX_MEMBER = re.compile(r'classes(?:[2-9]|[1-9][0-9]+)?\.dex')

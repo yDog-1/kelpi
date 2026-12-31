@@ -1,6 +1,5 @@
 // node host/pi/image-fixture-runner.mjs
 // JSON lines on stdout; ready contains fixed loopback endpoints. SIGINT/SIGTERM stop the fixture.
-import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
@@ -8,6 +7,7 @@ import { join } from "node:path";
 import { createImageModel } from "./image-fixture-model.mjs";
 import { launchImageFixture } from "./image-fixture-launch.mjs";
 import { identity } from "./image-fixture-wire.mjs";
+import { closeFixtureServer, listenLoopback } from "./image-fixture-lifecycle.mjs";
 
 if (process.argv.length !== 2) throw new Error("usage: image-fixture-runner.mjs");
 const png = readFileSync(new URL("../../docs/evidence/176/probe.py", import.meta.url), "utf8")
@@ -17,20 +17,18 @@ const children = [];
 const servers = [];
 const sockets = new Set();
 let nextConnection = 0;
+const controller = new AbortController();
 let stopping = false;
 const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
 
 async function cleanup() {
-  if (stopping) return;
-  stopping = true;
   for (const socket of sockets) socket.destroy();
-  for (const server of servers) server.close();
+  const closing = servers.map(closeFixtureServer);
   for (const model of models) model.closeAllConnections();
-  await Promise.allSettled(children.map((stop) => stop()));
-  rmSync(root, { recursive: true, force: true });
-}
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => { void cleanup().finally(() => process.exit(signal === "SIGINT" ? 130 : 143)); });
+  const results = await Promise.allSettled([...closing, ...children.map(stop => stop())]);
+  const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
+  try { rmSync(root, { recursive: true, force: true }); } catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failures, "fixture cleanup failed");
 }
 const models = [];
 const modelRequests = new Map();
@@ -60,16 +58,19 @@ function makeModel(target) {
   return model;
 }
 
-try {
+async function startup() {
   const targets = {};
   for (const name of ["image-a", "image-b", "unsupported", "lost-reply"]) {
     const targetRoot = mkdtempSync(`${root}/target-`);
-    const start = await launchImageFixture({ root: targetRoot, model: makeModel(name), children, identity });
+    controller.signal.throwIfAborted();
+    const start = await launchImageFixture({ root: targetRoot, model: makeModel(name), children, identity, signal: controller.signal });
     targets[name] = await start(name, { model: name === "unsupported" ? "text-only" : "fixture" });
   }
   const endpoints = {};
   for (const [name, target] of Object.entries(targets)) {
+    controller.signal.throwIfAborted();
     const server = createServer((client) => {
+      if (stopping) { client.destroy(); return; }
       const connection = ++nextConnection;
       const count = { frames: 0, imagePayloads: 0 };
       emit({ event: "frames", target: name, connection, ...count });
@@ -126,14 +127,33 @@ try {
       });
     });
     servers.push(server);
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+    await listenLoopback(server, controller.signal);
     endpoints[name] = { host: "127.0.0.1", port: server.address().port };
   }
   emit({ event: "ready", endpoints });
-} catch (error) {
-  emit({ event: "error", message: "fixture startup failed" });
-  console.error(error.message);
-  await cleanup();
-  process.exitCode = 1;
 }
+
+const started = startup();
+async function stop(code) {
+  if (stopping) return;
+  stopping = true;
+  controller.abort();
+  try { await started; } catch { /* startup failure is reported by its handler */ }
+  try {
+    await cleanup();
+    process.exitCode = code;
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  }
+}
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => { void stop(signal === "SIGINT" ? 130 : 143); });
+}
+started.catch(error => {
+  if (!stopping) {
+    emit({ event: "error", message: "fixture startup failed" });
+    console.error(error.message);
+    void stop(1);
+  }
+});

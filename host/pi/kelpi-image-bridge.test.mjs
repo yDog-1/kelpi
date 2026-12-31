@@ -42,8 +42,12 @@ test("image fixture sends only the selected foreground Pi's exact image and capt
       await Promise.all(children.map((stop) => stop()));
     } finally {
       model.closeAllConnections();
-      model.close();
-      rmSync(root, { recursive: true, force: true });
+      try {
+        await new Promise((resolve, reject) => model.close(error =>
+          error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve()));
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
   const requests = [];

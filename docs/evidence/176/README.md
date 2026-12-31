@@ -1,6 +1,6 @@
 # Terminal composer image input: Pi 1.10.0 probe
 
-[#176](https://github.com/yDog-1/kelpi/issues/176) follows the terminal text composer verified in [#241](https://github.com/yDog-1/kelpi/pull/241). This probe checks Pi's input interface against Kelpi main at `8faf1d9`. It does not add image handling to Kelpi.
+[#176](https://github.com/yDog-1/kelpi/issues/176) follows the terminal text composer verified in [#241](https://github.com/yDog-1/kelpi/pull/241). This probe checks Pi's input interface against Kelpi main at `8faf1d9`. It does not add image handling to Kelpi. See the [Android fixture replay](android-composer.md) for the follow-up.
 
 ## Verified on a disposable local Pi
 
