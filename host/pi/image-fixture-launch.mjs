@@ -97,8 +97,10 @@ export async function launchImageFixture({ root, model, children, identity, sign
         return {
           path, hello: await abortable(identity(path, { signal: startupSignal }), startupSignal),
           async foreground(value) {
-            child.stdin.write(`${value ? "foreground" : "background"}\n`);
-            const result = await lines.next();
+            await new Promise((resolve, reject) => {
+              child.stdin.write(`${value ? "foreground" : "background"}\n`, error => error ? reject(error) : resolve());
+            });
+            const result = await abortable(lines.next(), AbortSignal.timeout(5000));
             assert(!result.done);
             assert.equal(Number(result.value) === pid, value);
           },

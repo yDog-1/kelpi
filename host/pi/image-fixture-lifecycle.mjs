@@ -34,7 +34,7 @@ export async function closeFixtureServer(server) {
   try {
     await Promise.race([
       (async () => {
-        await pendingListens.get(server);
+        if (!server.listening) await pendingListens.get(server);
         await new Promise((resolve, reject) => {
           server.close(error => {
             if (error && error.code !== "ERR_SERVER_NOT_RUNNING") reject(error);

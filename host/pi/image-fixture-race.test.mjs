@@ -132,6 +132,8 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
     const pids = descendants(run.child.pid);
     assert(pids.length >= 8, "all four supervisors and Pi processes started");
     run.child.kill(signal);
+    await delay(50);
+    if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill(signal);
     assert.equal((await run.exited)[0], code, run.errors());
     await assertClean(run, pids);
   });

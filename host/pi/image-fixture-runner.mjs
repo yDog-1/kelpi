@@ -148,7 +148,7 @@ async function stop(code) {
   }
 }
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => { void stop(signal === "SIGINT" ? 130 : 143); });
+  process.on(signal, () => { void stop(signal === "SIGINT" ? 130 : 143); });
 }
 started.catch(error => {
   if (!stopping) {
