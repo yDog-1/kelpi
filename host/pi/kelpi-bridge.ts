@@ -23,10 +23,11 @@ type PreparedImage = {
   expires: number;
 };
 type ImageReceipt = { userEntryId: string; assistantEntryId: string };
+type InterruptedImage = "awaiting-settlement" | "ended";
 type Run = Binding & (
   | { phase: "pending" | "image-input" | "starting"; prompt: Prompt; expected: Identity }
   | { phase: "image-recording"; prompt: ImagePrompt; expected: Identity; message: object }
-  | { phase: "unconfirmed"; imageTurn?: "active" | "ended" }
+  | { phase: "unconfirmed"; imageTurn?: InterruptedImage }
   | { phase: "accepted"; prompt: Prompt; text: string; truncated: boolean; acceptedIdentity: Identity;
       entryId: string; assistantEntryId?: string }
   | { phase: "settled"; text: string; acceptedIdentity: Identity; settledIdentity: Identity; image?: ImageReceipt }
@@ -590,9 +591,8 @@ export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } 
     }
   });
 
-  function interrupt(request: Run, turnEnded = false) {
-    const imageTurn = request.phase === "accepted" && request.prompt.kind === "image"
-      ? turnEnded ? "ended" : "active" : undefined;
+  function interrupt(request: Run, imageState: InterruptedImage = "awaiting-settlement") {
+    const imageTurn = "prompt" in request && request.prompt.kind === "image" ? imageState : undefined;
     run = { requestId: request.requestId, token: request.token, phase: "unconfirmed", imageTurn };
     subscriber?.end();
     subscriber = undefined;
@@ -665,7 +665,9 @@ export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } 
       if (event.source !== "extension" || !event.images?.includes(run.prompt.part)) return;
       if (event.streamingBehavior !== undefined || !currentImageTarget(ctx, run.prompt) ||
           !imageInputMatches(event.text, event.images, run.prompt) || !matches(run.expected, currentIdentity(ctx))) {
-        interrupt(run);
+        // This consumes the owned input before Pi can start a turn, so there
+        // is no agent_settled event to wait for on this refusal path.
+        interrupt(run, "ended");
         return { action: "handled" };
       }
       run = { ...run, phase: "image-input" };
@@ -691,10 +693,10 @@ export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } 
     settlement = { identity: settledIdentity, completed: !event.aborted && completedTurn };
     if (!run || run.phase === "settled") return;
     if (run.phase === "unconfirmed") {
-      if (run.imageTurn === "active") run.imageTurn = "ended";
+      if (run.imageTurn === "awaiting-settlement") run.imageTurn = "ended";
       return;
     }
-    if (run.phase !== "accepted") return interrupt(run);
+    if (run.phase !== "accepted") return interrupt(run, "ended");
     const accepted = run;
     const branch = ctx.sessionManager.getBranch();
     const entryIndex = branch.findIndex((entry) => {
@@ -703,13 +705,13 @@ export function registerBridge(pi: ExtensionAPI, images?: { kind: "installed" } 
     });
     if (!sameSession(run.acceptedIdentity, settledIdentity) || entryIndex < 0 ||
         settledIdentity.leafId === null || settledIdentity.leafId === run.acceptedIdentity.leafId ||
-        settledIdentity.leafId === accepted.entryId) return interrupt(accepted, true);
+        settledIdentity.leafId === accepted.entryId) return interrupt(accepted, "ended");
     let image: ImageReceipt | undefined;
     if (accepted.prompt.kind === "image") {
       const { assistantEntryId } = accepted;
       const replyIndex = branch.findIndex((entry) => entry.id === assistantEntryId &&
         entry.type === "message" && entry.message.role === "assistant");
-      if (!settlement.completed || assistantEntryId === undefined || replyIndex <= entryIndex) return interrupt(accepted, true);
+      if (!settlement.completed || assistantEntryId === undefined || replyIndex <= entryIndex) return interrupt(accepted, "ended");
       image = { userEntryId: accepted.entryId, assistantEntryId };
     }
     run = { requestId: accepted.requestId, token: accepted.token, text: accepted.text,

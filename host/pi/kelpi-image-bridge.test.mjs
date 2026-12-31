@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -347,4 +347,50 @@ test("installed bridge sends only the selected foreground Pi's confirmed PNG and
   const followUp = latestUser(requests[5]);
   assert.match(JSON.stringify(followUp?.content), /Fresh text after image failure/);
   assert.doesNotMatch(JSON.stringify(followUp?.content), /image_url/);
+
+  // This hook runs after socket validation but before the installed bridge's
+  // input hook. Change the model there instead of racing the socket handler.
+  const switchModel = join(root, "switch-model.ts");
+  writeFileSync(switchModel, `
+    import installed from ${JSON.stringify(bridge)};
+    export default function (pi) {
+      pi.on("input", async (event, ctx) => {
+        if (event.source !== "extension" || !event.images?.length) return;
+        const model = ctx.modelRegistry.find("loopback", "text-only");
+        if (!model || !await pi.setModel(model)) throw new Error("test model switch failed");
+      });
+      installed(pi);
+    }
+  `);
+  const switching = await start("switch-after-confirmation", { bridge: switchModel });
+  const selection = await prepared(switching.path, switching.hello);
+  const refusedImage = prompt({ confirmation: selection.confirmation });
+  selection.send(refusedImage);
+  assert.equal((await selection.next()).done, true, "must refuse before any acceptance");
+  selection.socket.destroy();
+  assert.equal(requests.length, 6);
+
+  const afterSwitch = await identity(switching.path);
+  assert.equal(afterSwitch.identity.sessionId, switching.hello.identity.sessionId);
+  assert.equal(afterSwitch.capabilities["image-prompt-v1"], undefined);
+  assert.equal(typeof afterSwitch.attachPermit, "string");
+  assert.notEqual(afterSwitch.attachPermit, switching.hello.attachPermit);
+  const afterSwitchText = { ...freshText, requestId: randomUUID(), token: randomUUID(),
+    text: "Text after stale image refusal", expected: afterSwitch.identity, attachPermit: afterSwitch.attachPermit };
+  for (const fields of [{ requestId: refusedImage.requestId }, { token: refusedImage.token }]) {
+    const refused = await connect(switching.path);
+    refused.send({ ...afterSwitchText, ...fields });
+    assert.deepEqual(await refused.read(), { kind: "error", error: "busy, stale or duplicate" });
+    refused.socket.destroy();
+  }
+  const afterSwitchWire = await connect(switching.path);
+  afterSwitchWire.send(afterSwitchText);
+  assert.equal((await afterSwitchWire.read()).kind, "accepted");
+  do { event = await afterSwitchWire.read(); } while (event.kind === "delta");
+  assert.equal(event.kind, "settled");
+  assert.equal(event.token, afterSwitchText.token);
+  afterSwitchWire.socket.destroy();
+  assert.equal(requests.length, 7);
+  assert.match(JSON.stringify(latestUser(requests[6])?.content), /Text after stale image refusal/);
+  assert.doesNotMatch(JSON.stringify(requests[6].messages), /image_url/);
 });
