@@ -8,11 +8,27 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 type ProcessIdentity = { pid: number; startTicks: string };
 type Identity = ProcessIdentity & { sessionId: string; leafId: string | null };
 type Binding = { requestId: string; token: string };
+type TextPrompt = { kind: "text"; text: string };
+type ImagePart = { type: "image"; mimeType: "image/png"; data: string };
+type FixtureModel = NonNullable<ExtensionContext["model"]>;
+type ImagePrompt = { kind: "image"; part: ImagePart; png: string; caption: string; model: FixtureModel; epoch: number };
+type Prompt = TextPrompt | ImagePrompt;
+type Attachment = { identity: Identity; permit: string };
+type PreparedImage = {
+  attachment: Attachment;
+  model: FixtureModel;
+  epoch: number;
+  confirmation: string;
+  expires: number;
+};
+type ImageReceipt = { userEntryId: string; assistantEntryId: string };
 type Run = Binding & (
-  | { phase: "pending" | "starting"; prompt: string; expected: Identity }
+  | { phase: "pending" | "image-input" | "starting"; prompt: Prompt; expected: Identity }
+  | { phase: "image-recording"; prompt: ImagePrompt; expected: Identity; message: object }
   | { phase: "unconfirmed" }
-  | { phase: "accepted"; prompt: string; text: string; truncated: boolean; acceptedIdentity: Identity; entryId: string }
-  | { phase: "settled"; text: string; acceptedIdentity: Identity; settledIdentity: Identity }
+  | { phase: "accepted"; prompt: Prompt; text: string; truncated: boolean; acceptedIdentity: Identity;
+      entryId: string; assistantEntryId?: string }
+  | { phase: "settled"; text: string; acceptedIdentity: Identity; settledIdentity: Identity; image?: ImageReceipt }
 );
 
 const version = 4;
@@ -25,6 +41,10 @@ const capabilities = {
   "history-v1": "branch-page-v1"
 };
 const promptType = "kelpi-s02-prompt";
+const imageOp = "image-prompt-v1";
+const imageSelectionMs = 30_000;
+const imageCaptionBytes = 1024;
+const fixtureImageBytes = 1024;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const limit = 64 * 1024;
@@ -181,22 +201,49 @@ function binding({ requestId, token }: Binding) {
 function receipt(run: Extract<Run, { phase: "settled" }>) {
   return {
     kind: "settled", ...binding(run), acceptedIdentity: run.acceptedIdentity,
-    settledIdentity: run.settledIdentity, text: run.text,
+    settledIdentity: run.settledIdentity, text: run.text, image: run.image,
   };
 }
 
-function owns(message: unknown, run: Binding & { prompt: string }): boolean {
-  return record(message) && message.customType === promptType && message.content === run.prompt &&
-    record(message.details) && message.details.token === run.token;
+function imagePart(value: unknown, png: string): boolean {
+  return record(value) && value.type === "image" && value.mimeType === "image/png" && value.data === png;
+}
+
+function owns(message: unknown, { prompt, token }: Binding & { prompt: Prompt }): boolean {
+  if (!record(message)) return false;
+  if (prompt.kind === "text") {
+    return message.customType === promptType && message.content === prompt.text &&
+      record(message.details) && message.details.token === token;
+  }
+  if (message.role !== "user" || !Array.isArray(message.content)) return false;
+  const [first, second] = message.content;
+  return message.content.length === 2 && record(first) && first.type === "text" && first.text === prompt.caption &&
+    imagePart(second, prompt.png);
+}
+
+function imageInputMatches(text: string, images: readonly unknown[] | undefined, prompt: ImagePrompt): boolean {
+  return text === prompt.caption && images?.length === 1 && images[0] === prompt.part && imagePart(images[0], prompt.png);
+}
+
+function fixtureModel(ctx: ExtensionContext) {
+  const model = ctx.model;
+  if (model?.provider !== "loopback" || model.api !== "openai-completions" || !model.input.includes("image")) return;
+  if (/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(model.baseUrl)) return model;
 }
 
 export default function (pi: ExtensionAPI) {
+  registerBridge(pi);
+}
+
+// Only the disposable extension calls this with an image. The packaged extension has no opt-in switch.
+export function registerBridge(pi: ExtensionAPI, fixture?: { png: string }) {
   let server: Server | undefined;
   let owner: ProcessIdentity | undefined;
   let run: Run | undefined;
-  let attach: { identity: Identity; permit: string } | undefined;
+  let attach: Attachment | undefined;
   let predecessor: string | undefined;
   let historyEpoch = randomUUID();
+  let imageEpoch = 0;
   let subscriber: Socket | undefined;
   let waitingForInput = false;
   let completedTurn = false;
@@ -212,6 +259,38 @@ export default function (pi: ExtensionAPI) {
       sessionId: ctx.sessionManager.getSessionId(),
       leafId: ctx.sessionManager.getLeafId(),
     };
+  }
+
+  function imageModel(ctx: ExtensionContext, terminal: string | undefined) {
+    if (fixture && terminal && !waitingForInput && !ctx.hasPendingMessages() && isForegroundGroupLeader()) return fixtureModel(ctx);
+  }
+
+  function currentImageTarget(ctx: ExtensionContext, prompt: ImagePrompt) {
+    return !waitingForInput && fixtureModel(ctx) === prompt.model && prompt.epoch === imageEpoch && isForegroundGroupLeader();
+  }
+
+  function begin(socket: Socket, id: Binding, prompt: Prompt, expected: Identity) {
+    retireWrites();
+    requestIds.add(id.requestId);
+    tokens.add(id.token);
+    const pending: Run = { ...id, phase: "pending", prompt, expected };
+    run = pending;
+    subscriber = socket;
+    try {
+      if (prompt.kind === "text") {
+        pi.sendMessage({
+          customType: promptType, content: prompt.text, display: true, details: { token: id.token },
+        }, { triggerTurn: true });
+      } else {
+        pi.sendUserMessage([{ type: "text", text: prompt.caption }, prompt.part], { expandPromptTemplates: false });
+      }
+    } catch {
+      interrupt(pending);
+    }
+  }
+
+  function conflicting(id: Binding, ctx: ExtensionContext) {
+    return !ctx.isIdle() || requestIds.has(id.requestId) || tokens.has(id.token) || (run && run.phase !== "settled");
   }
 
   function send(socket: Socket, value: object, end = false) {
@@ -246,6 +325,7 @@ export default function (pi: ExtensionAPI) {
       socket.setTimeout(30_000, () => socket.destroy());
       let input = Buffer.alloc(0);
       let handled = false;
+      let prepared: PreparedImage | undefined;
       socket.on("data", (chunk: Buffer) => {
         if (handled) return;
         if (input.length + chunk.length > limit) {
@@ -268,6 +348,50 @@ export default function (pi: ExtensionAPI) {
         if (!record(request) || request.version !== version) {
           return send(socket, { kind: "error", error: "invalid input" }, true);
         }
+        if (prepared) {
+          const selection = prepared;
+          prepared = undefined;
+          if (request.op === "image-cancel-v1") return send(socket, { kind: "image-canceled", version }, true);
+          const { requestId, token, png, caption = "" } = request;
+          if (request.op !== imageOp || !fixture || typeof png !== "string" || png !== fixture.png ||
+              Buffer.byteLength(png, "base64") > fixtureImageBytes ||
+              typeof caption !== "string" || Buffer.byteLength(caption) > imageCaptionBytes ||
+              typeof requestId !== "string" || !uuid.test(requestId) || typeof token !== "string" || !uuid.test(token) ||
+              request.confirmation !== selection.confirmation ||
+              Object.keys(request).some((key) => !["op", "version", "confirmation", "requestId", "token", "png", "caption"].includes(key))) {
+            return send(socket, { kind: "error", error: "invalid image input" }, true);
+          }
+          const expected = currentIdentity(ctx);
+          const id = { requestId, token };
+          if (performance.now() >= selection.expires || attach !== selection.attachment || selection.epoch !== imageEpoch ||
+              selection.model !== imageModel(ctx, terminal) || !matches(selection.attachment.identity, expected)) {
+            return send(socket, { kind: "error", error: "stale image selection" }, true);
+          }
+          if (conflicting(id, ctx)) {
+            return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
+          }
+          return begin(socket, id, {
+            kind: "image", part: { type: "image", mimeType: "image/png", data: png }, png, caption,
+            model: selection.model, epoch: selection.epoch,
+          }, expected);
+        }
+        if (request.op === "image-prepare-v1") {
+          const current = currentIdentity(ctx);
+          const model = imageModel(ctx, terminal);
+          if (!model || !ctx.isIdle() || (run && run.phase !== "settled") || !attach ||
+              request.terminal !== terminal || !matches(request.expected, current) ||
+              !matches(attach.identity, current) || request.attachPermit !== attach.permit ||
+              Object.keys(request).some((key) => !["op", "version", "terminal", "expected", "attachPermit"].includes(key))) {
+            return send(socket, { kind: "error", error: "image input unavailable" }, true);
+          }
+          prepared = {
+            model, attachment: attach, epoch: imageEpoch,
+            confirmation: randomUUID(), expires: performance.now() + imageSelectionMs,
+          };
+          handled = false;
+          input = Buffer.alloc(0);
+          return send(socket, { kind: "image-prepared", version, confirmation: prepared.confirmation });
+        }
         if (request.op === "identity") {
           const current = currentIdentity(ctx);
           const idle = ctx.isIdle();
@@ -276,7 +400,10 @@ export default function (pi: ExtensionAPI) {
           const hello = { kind: "identity", bridge: "kelpi-streamlocal-v1", version, terminal, identity: current, activity, capabilities };
           if (!idle || (run && run.phase !== "settled")) return send(socket, hello, true);
           if (!attach || !matches(attach.identity, current)) attach = { identity: current, permit: randomUUID() };
-          return send(socket, { ...hello, attachPermit: attach.permit }, true);
+          return send(socket, {
+            ...hello, attachPermit: attach.permit,
+            capabilities: imageModel(ctx, terminal) ? { ...capabilities, [imageOp]: imageOp } : capabilities,
+          }, true);
         }
         if (request.op === "history-v1") {
           const current = currentIdentity(ctx);
@@ -334,7 +461,8 @@ export default function (pi: ExtensionAPI) {
         }
         const expected = currentIdentity(ctx);
         if (!matches(request.expected, expected)) return send(socket, { kind: "error", error: "stale identity" }, true);
-        if (!ctx.isIdle() || requestIds.has(request.requestId) || tokens.has(request.token) || (run && run.phase !== "settled")) {
+        const id = { requestId: request.requestId, token: request.token };
+        if (conflicting(id, ctx)) {
           return send(socket, { kind: "error", error: "busy, stale or duplicate" }, true);
         }
         const attached = request.priorToken === null && attach !== undefined &&
@@ -345,18 +473,7 @@ export default function (pi: ExtensionAPI) {
         if (request.requireForeground === true && !isForegroundGroupLeader()) {
           return send(socket, { kind: "error", error: "not foreground" }, true);
         }
-        retireWrites();
-        requestIds.add(request.requestId);
-        tokens.add(request.token);
-        run = { requestId: request.requestId, token: request.token, phase: "pending", prompt: request.text, expected };
-        subscriber = socket;
-        try {
-          pi.sendMessage({
-            customType: promptType, content: run.prompt, display: true, details: { token: run.token },
-          }, { triggerTurn: true });
-        } catch {
-          interrupt(run);
-        }
+        begin(socket, id, { kind: "text", text: request.text }, expected);
       });
     });
     try {
@@ -384,6 +501,8 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  pi.on("model_select", () => { imageEpoch++; });
+
   pi.on("session_compact", () => {
     settlement = undefined;
     retireWrites();
@@ -399,6 +518,9 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("turn_end", (event) => {
     completedTurn = event.outcome === "completed" && event.toolResults.length === 0;
+    if (completedTurn && run?.phase === "accepted" && run.prompt.kind === "image") {
+      run.assistantEntryId = event.messageEntryId;
+    }
   });
 
   function interrupt(request: Binding) {
@@ -407,9 +529,21 @@ export default function (pi: ExtensionAPI) {
     subscriber = undefined;
   }
 
+  function abortImage(request: Binding, ctx: ExtensionContext) {
+    ctx.abort();
+    interrupt(request);
+  }
+
   pi.on("before_agent_start", (event, ctx) => {
-    if (run?.phase !== "pending") return;
-    if (event.messageType !== "custom" || !owns(event.message, run) || !matches(run.expected, currentIdentity(ctx))) {
+    if (run?.phase !== "pending" && run?.phase !== "image-input") return;
+    if (run.prompt.kind === "image") {
+      const prompt = run.prompt;
+      if (event.messageType !== "user" || !event.images?.includes(prompt.part)) return interrupt(run);
+      if (run.phase !== "image-input" || !currentImageTarget(ctx, prompt) ||
+          !imageInputMatches(event.prompt, event.images, prompt) || !matches(run.expected, currentIdentity(ctx))) {
+        return abortImage(run, ctx);
+      }
+    } else if (event.messageType !== "custom" || !owns(event.message, run) || !matches(run.expected, currentIdentity(ctx))) {
       return interrupt(run);
     }
     run = { ...run, phase: "starting" };
@@ -417,22 +551,56 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("context", (event, ctx) => {
     const starting = run;
-    if (starting?.phase !== "starting") return;
-    const ownedEntry = ctx.sessionManager.getBranch().find((entry) => entry.type === "custom_message" && owns(entry, starting));
-    if (!ownedEntry || !event.messages.some((message) => owns(message, starting)) ||
-        !sameSession(starting.expected, currentIdentity(ctx))) return interrupt(starting);
-    run = { ...starting, phase: "accepted", text: "", truncated: false, acceptedIdentity: starting.expected, entryId: ownedEntry.id };
-    if (subscriber) send(subscriber, { kind: "accepted", ...binding(run) });
+    if (starting?.phase === "accepted" && starting.prompt.kind === "image") return abortImage(starting, ctx);
+    if (starting?.phase !== "starting" && starting?.phase !== "image-recording") return;
+    const branch = ctx.sessionManager.getBranch();
+    let entryId: string;
+    if (starting.phase === "image-recording") {
+      const selectedLeaf = starting.expected.leafId;
+      const parent = branch.findIndex((entry) => entry.id === selectedLeaf);
+      const index = branch.findIndex((entry) => entry.type === "message" && entry.message === starting.message);
+      if ((selectedLeaf !== null && parent < 0) || index <= parent || !currentImageTarget(ctx, starting.prompt) ||
+          !sameSession(starting.expected, currentIdentity(ctx)) ||
+          !owns(event.messages.findLast((message) => message.role === "user"), starting)) {
+        return abortImage(starting, ctx);
+      }
+      entryId = branch[index].id;
+    } else {
+      if (starting.prompt.kind === "image") return abortImage(starting, ctx);
+      const entry = branch.find((entry) => entry.type === "custom_message" && owns(entry, starting));
+      if (!entry || !event.messages.some((message) => owns(message, starting)) ||
+          !sameSession(starting.expected, currentIdentity(ctx))) return interrupt(starting);
+      entryId = entry.id;
+    }
+    run = {
+      requestId: starting.requestId, token: starting.token, phase: "accepted", prompt: starting.prompt, text: "", truncated: false,
+      acceptedIdentity: starting.expected, entryId,
+    };
+    if (subscriber) send(subscriber, {
+      kind: "accepted", ...binding(run), userEntryId: starting.phase === "image-recording" ? entryId : undefined,
+    });
   });
 
-  pi.on("message_start", (event) => {
+  pi.on("message_start", (event, ctx) => {
     if (event.message.role !== "user" && event.message.role !== "custom") return;
     retireWrites();
-    if (run?.phase === "accepted") interrupt(run);
+    if (run?.phase === "starting" && run.prompt.kind === "image") {
+      if (!owns(event.message, run)) return abortImage(run, ctx);
+      run = { ...run, phase: "image-recording", prompt: run.prompt, message: event.message };
+    } else if (run?.phase === "image-recording") abortImage(run, ctx);
+    else if (run?.phase === "accepted") interrupt(run);
   });
 
-  pi.on("input", () => {
-    if (run?.phase === "starting" || run?.phase === "accepted") interrupt(run);
+  pi.on("input", (event, ctx) => {
+    if (run?.phase === "pending" && run.prompt.kind === "image") {
+      if (event.source !== "extension" || !event.images?.includes(run.prompt.part)) return;
+      if (event.streamingBehavior !== undefined || !currentImageTarget(ctx, run.prompt) ||
+          !imageInputMatches(event.text, event.images, run.prompt) || !matches(run.expected, currentIdentity(ctx))) {
+        interrupt(run);
+        return { action: "handled" };
+      }
+      run = { ...run, phase: "image-input" };
+    } else if ((run?.phase === "starting" || run?.phase === "accepted") && run.prompt.kind === "text") interrupt(run);
   });
 
   pi.on("message_update", async (event) => {
@@ -452,16 +620,27 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
     const settledIdentity = currentIdentity(ctx);
     settlement = { identity: settledIdentity, completed: !event.aborted && completedTurn };
-    if (run?.phase === "starting" || run?.phase === "pending") return interrupt(run);
-    if (run?.phase !== "accepted") return;
+    if (!run || run.phase === "settled" || run.phase === "unconfirmed") return;
+    if (run.phase !== "accepted") return interrupt(run);
     const accepted = run;
-    const stillOnBranch = ctx.sessionManager.getBranch().some((entry) =>
-      entry.id === accepted.entryId && entry.type === "custom_message" && owns(entry, accepted),
-    );
-    if (!sameSession(run.acceptedIdentity, settledIdentity) || !stillOnBranch ||
+    const branch = ctx.sessionManager.getBranch();
+    const entryIndex = branch.findIndex((entry) => {
+      if (entry.id !== accepted.entryId) return false;
+      return entry.type === "custom_message" && owns(entry, accepted) || entry.type === "message" && owns(entry.message, accepted);
+    });
+    if (!sameSession(run.acceptedIdentity, settledIdentity) || entryIndex < 0 ||
         settledIdentity.leafId === null || settledIdentity.leafId === run.acceptedIdentity.leafId ||
         settledIdentity.leafId === accepted.entryId) return interrupt(run);
-    run = { ...run, phase: "settled", settledIdentity };
+    let image: ImageReceipt | undefined;
+    if (accepted.prompt.kind === "image") {
+      const { assistantEntryId } = accepted;
+      const replyIndex = branch.findIndex((entry) => entry.id === assistantEntryId &&
+        entry.type === "message" && entry.message.role === "assistant");
+      if (!settlement.completed || assistantEntryId === undefined || replyIndex <= entryIndex) return interrupt(run);
+      image = { userEntryId: accepted.entryId, assistantEntryId };
+    }
+    run = { requestId: accepted.requestId, token: accepted.token, text: accepted.text,
+      acceptedIdentity: accepted.acceptedIdentity, phase: "settled", settledIdentity, image };
     predecessor = run.token;
     if (subscriber) send(subscriber, receipt(run), true);
     subscriber = undefined;
