@@ -135,27 +135,28 @@ internal class ForegroundConnection(
         private val core: ConnectedCore,
         connectionScope: CoroutineScope,
     ) {
-        private val terminalJob = SupervisorJob(connectionScope.coroutineContext[Job])
-        private val terminalScope = CoroutineScope(connectionScope.coroutineContext + terminalJob)
+        private val leaseJob = SupervisorJob(connectionScope.coroutineContext[Job])
+        private val leaseScope = CoroutineScope(connectionScope.coroutineContext + leaseJob)
+        internal val continuation = savedHistory.continuation(leaseScope) { openTransport(it, requiredScope = connectionScope) }
         private val lease =
             TerminalAccess(
                 TerminalAttach { target, cols, rows ->
-                    terminalJob.ensureActive()
+                    leaseJob.ensureActive()
                     core.terminal.open(target, cols, rows)
                 },
-                terminalScope,
+                leaseScope,
             )
 
         val terminal: TerminalAccess?
             get() {
                 val current = state.value
                 val ready = current.phase as? Phase.Ready
-                return lease.takeIf { ready?.live === this && current.trustFailure == null && !core.isClosed && terminalJob.isActive }
+                return lease.takeIf { ready?.live === this && current.trustFailure == null && !core.isClosed && leaseJob.isActive }
             }
 
-        internal fun revokeTerminal() = terminalJob.cancel()
+        internal fun revokeLeases() = leaseJob.cancel()
 
-        internal suspend fun awaitTerminalRevoked() = terminalJob.join()
+        internal suspend fun awaitLeasesRevoked() = leaseJob.join()
     }
 
     private val lock = Any()
@@ -226,7 +227,7 @@ internal class ForegroundConnection(
                     } catch (_: Exception) {
                         return@withLock false
                     }
-                    ready.live.awaitTerminalRevoked()
+                    ready.live.awaitLeasesRevoked()
                     withContext(chatDispatcher) {
                         synchronized(lock) {
                             ensureActive()
@@ -320,11 +321,9 @@ internal class ForegroundConnection(
                 if (core.isClosed) return@synchronized false
                 val guarded = guarded(client, scope)
                 val history =
-                    SavedPiHistory(
-                        profileId,
-                        checkConnection = { checkReady(scope) },
-                        openContinuation = { command -> openTransport(command, requiredScope = scope) },
-                    ) { command -> openTransport(command, requiredScope = scope) }
+                    SavedPiHistory(profileId, checkConnection = { checkReady(scope) }) { command ->
+                        openTransport(command, requiredScope = scope)
+                    }
                 val chat =
                     ChatController(
                         guarded,
@@ -501,7 +500,7 @@ internal class ForegroundConnection(
     private fun setState(next: State) {
         val previousLive = (state.value.phase as? Phase.Ready)?.live
         mutableState.value = next
-        if (next.trustFailure != null || (next.phase as? Phase.Ready)?.live !== previousLive) previousLive?.revokeTerminal()
+        if (next.trustFailure != null || (next.phase as? Phase.Ready)?.live !== previousLive) previousLive?.revokeLeases()
     }
 }
 

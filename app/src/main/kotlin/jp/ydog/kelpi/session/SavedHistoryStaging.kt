@@ -4,8 +4,14 @@ import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.herdr.kt.transport.writeFully
 import jp.ydog.kelpi.history.HistoryReader
 import jp.ydog.kelpi.session.ForegroundConnection.Command.Continuation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -48,6 +54,7 @@ internal class StagedArtifactIdentity private constructor(
 internal class SavedHistoryStaging(
     private val hostId: UUID,
     private val connection: Any,
+    private val readyScope: CoroutineScope,
     private val checkConnection: () -> Unit,
     private val exitedSuccessfully: suspend (ByteStreamTransport) -> Boolean,
     private val open: suspend (Continuation) -> ByteStreamTransport,
@@ -82,7 +89,7 @@ internal class SavedHistoryStaging(
         root: SavedHistoryRoot,
         file: SavedHistoryFile,
     ): Authorization {
-        checkConnection()
+        checkReadyLease()
         require(root.path.substringBefore('/') != CONTINUATION_SCRATCH && file.wasListedBy(root, connection))
         require((file.sizeBytes ?: 0) in 1..HistoryReader.MAX_FILE_BYTES.toLong())
         return Authorization(owner, root, file, StagingLocator(hostId, UUID.randomUUID()))
@@ -127,50 +134,71 @@ internal class SavedHistoryStaging(
         confirmed: (String) -> T?,
     ): StagingResult<T> {
         val unknown = StagingResult.Unknown(locator)
-        var opening = false
-        return try {
-            withTimeoutOrNull(15_000) {
-                checkConnection()
-                opening = true
-                val transport = open(command)
+        currentCoroutineContext().ensureActive()
+        val opening = AtomicBoolean()
+        val exchange =
+            readyScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    for (part in input) {
-                        var offset = 0
-                        while (offset < part.size) {
-                            currentCoroutineContext().ensureActive()
-                            checkConnection()
-                            val length = minOf(8192, part.size - offset)
-                            transport.writeFully(part, offset, length)
-                            offset += length
+                    withTimeoutOrNull(15_000) {
+                        checkReadyLease()
+                        opening.set(true)
+                        val transport = open(command)
+                        try {
+                            for (part in input) {
+                                var offset = 0
+                                while (offset < part.size) {
+                                    currentCoroutineContext().ensureActive()
+                                    checkReadyLease()
+                                    val length = minOf(8192, part.size - offset)
+                                    transport.writeFully(part, offset, length)
+                                    offset += length
+                                }
+                            }
+                            val buffer = ByteArray(256)
+                            val reply = ByteArrayOutputStream()
+                            while (true) {
+                                val count = transport.read(buffer)
+                                if (count == -1) break
+                                check(count in 1..buffer.size && reply.size() + count <= 384)
+                                reply.write(buffer, 0, count)
+                            }
+                            check(exitedSuccessfully(transport))
+                            checkReadyLease()
+                            val prefix = "${locator.attempt} "
+                            val line = reply.toByteArray().decodeToString(throwOnInvalidSequence = true)
+                            if (!line.startsWith(prefix) || !line.endsWith('\n')) return@withTimeoutOrNull unknown
+                            val outcome = line.removePrefix(prefix).dropLast(1)
+                            if (outcome == "REFUSED") return@withTimeoutOrNull StagingResult.Refused
+                            confirmed(outcome)?.let { StagingResult.Confirmed(it) } ?: unknown
+                        } finally {
+                            transport.close()
                         }
-                    }
-                    val buffer = ByteArray(256)
-                    val reply = ByteArrayOutputStream()
-                    while (true) {
-                        val count = transport.read(buffer)
-                        if (count == -1) break
-                        check(count in 1..buffer.size && reply.size() + count <= 384)
-                        reply.write(buffer, 0, count)
-                    }
-                    check(exitedSuccessfully(transport))
-                    checkConnection()
-                    val prefix = "${locator.attempt} "
-                    val line = reply.toByteArray().decodeToString(throwOnInvalidSequence = true)
-                    if (!line.startsWith(prefix) || !line.endsWith('\n')) return@withTimeoutOrNull unknown
-                    val outcome = line.removePrefix(prefix).dropLast(1)
-                    if (outcome == "REFUSED") StagingResult.Refused else confirmed(outcome)?.let { StagingResult.Confirmed(it) } ?: unknown
-                } finally {
-                    transport.close()
+                    } ?: unknown
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (opening.get()) unknown else StagingResult.Refused
                 }
-            }?.also {
+            }
+        return try {
+            try {
+                exchange.await()
+            } finally {
+                // Caller cancellation must also cancel and join the ready lease's child.
+                withContext(NonCancellable) { exchange.cancelAndJoin() }
+            }.also {
                 currentCoroutineContext().ensureActive()
-                checkConnection()
-            } ?: unknown
+                checkReadyLease()
+            }
         } catch (_: Exception) {
-            // Preserve caller cancellation. The authorization/receipt already carries the locator.
+            // Connection revocation is not caller cancellation or proof that no bytes arrived.
             currentCoroutineContext().ensureActive()
-            if (opening) unknown else StagingResult.Refused
+            if (opening.get()) unknown else StagingResult.Refused
         }
+    }
+
+    private fun checkReadyLease() {
+        readyScope.ensureActive()
+        checkConnection()
     }
 }
 

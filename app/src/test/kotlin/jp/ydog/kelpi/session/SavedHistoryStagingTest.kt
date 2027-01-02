@@ -5,13 +5,20 @@ import jp.ydog.kelpi.history.HistoryReader
 import jp.ydog.kelpi.hoststorage.savedHostExecArguments
 import jp.ydog.kelpi.session.ForegroundConnection.Command
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -25,8 +32,8 @@ class SavedHistoryStagingTest {
     @Test
     fun `only explicit authorization stages the selected immutable snapshot and cleans only its receipt`() =
         withFixture { host ->
-            val other = LocalHost(Files.createDirectory(host.home.resolve("other-host")))
-            val replaced = LocalHost(host.home, host.id)
+            val other = LocalHost(Files.createDirectory(host.home.resolve("other-host")), host.scope)
+            val replaced = LocalHost(host.home, host.scope, host.id)
             val firstRoot = host.root("first", "needle")
             val secondRoot = host.root("second", "second")
             val otherRoot = other.root("first", "remote")
@@ -44,7 +51,6 @@ class SavedHistoryStagingTest {
             assertTrue(host.commands.all { it is Command.SavedHistory })
             assertFalse(Files.exists(host.scratch))
             assertFalse(Files.exists(other.scratch))
-            assertNull(SavedPiHistory(host.id, checkConnection = {}) { error("no write") }.continuation)
 
             val unlisted = SavedHistoryFile(first.file.name, first.file.revision)
             assertThrows(IllegalArgumentException::class.java) { host.staging.authorize(firstRoot, unlisted) }
@@ -175,12 +181,61 @@ class SavedHistoryStagingTest {
             assertEquals(1, host.commands.count { it is Command.Continuation.Cleanup })
         }
 
+    @Test
+    fun `revoking the ready lease cancels and closes the channel with the last write in flight`() =
+        withFixture { host ->
+            val root = host.root("source", "saved")
+            val prepared = host.prepare(root)
+            val writeStarted = CompletableDeferred<Unit>()
+            val writeClosed = CompletableDeferred<Unit>()
+            val staging =
+                host.history.continuation(host.scope) { command ->
+                    val channel = host.open(command, Wire.NORMAL)
+                    object : ByteStreamTransport by channel {
+                        override suspend fun write(
+                            source: ByteArray,
+                            offset: Int,
+                            length: Int,
+                        ): Int {
+                            if (source.size == prepared.file.sizeBytes?.toInt()) {
+                                writeStarted.complete(Unit)
+                                awaitCancellation()
+                            }
+                            return channel.write(source, offset, length)
+                        }
+
+                        override fun close() {
+                            channel.close()
+                            writeClosed.complete(Unit)
+                        }
+                    }
+                }
+            val authorization = staging.authorize(root, prepared.file)
+            kotlinx.coroutines.coroutineScope {
+                val result = async { staging.stage(authorization, prepared) }
+                withTimeout(5_000) {
+                    writeStarted.await()
+                    checkNotNull(host.scope.coroutineContext[Job]).cancelAndJoin()
+                    assertTrue(writeClosed.isCompleted)
+                    assertEquals(StagingResult.Unknown(authorization.locator), result.await())
+                }
+            }
+            assertFalse(Files.exists(host.scratch))
+        }
+
     private fun withFixture(test: suspend (LocalHost) -> Unit) {
         assumeTrue(System.getProperty("os.name") == "Linux")
         assumeTrue(runCatching { ProcessBuilder("python3", "--version").start().waitFor() == 0 }.getOrDefault(false))
         val home = Files.createTempDirectory(Path.of(System.getProperty("user.home")), ".kelpi-stage-fixture-").toRealPath()
         try {
-            runBlocking { test(LocalHost(home)) }
+            runBlocking {
+                val lease = SupervisorJob(coroutineContext[Job])
+                try {
+                    test(LocalHost(home, CoroutineScope(coroutineContext + lease)))
+                } finally {
+                    lease.cancelAndJoin()
+                }
+            }
         } finally {
             home.toFile().deleteRecursively()
         }
@@ -188,6 +243,7 @@ class SavedHistoryStagingTest {
 
     private class LocalHost(
         val home: Path,
+        val scope: CoroutineScope,
         val id: UUID = UUID.randomUUID(),
     ) {
         val scratch = home.resolve(CONTINUATION_SCRATCH)
@@ -204,9 +260,8 @@ class SavedHistoryStagingTest {
                     if (channel.wire == Wire.REPLACED_BEFORE_ACK) ready = false
                     success
                 },
-                openContinuation = { open(it, wire) },
             ) { open(it, Wire.NORMAL) }
-        val staging = checkNotNull(history.continuation)
+        val staging = history.continuation(scope) { open(it, wire) }
 
         fun root(
             name: String,
@@ -227,7 +282,7 @@ class SavedHistoryStagingTest {
             prepared: PreparedSavedHistory,
         ): SavedHistoryStaging.Receipt = (staging.stage(authorization, prepared) as StagingResult.Confirmed).value
 
-        private fun open(
+        fun open(
             command: Command,
             wire: Wire,
         ): ProcessChannel {
