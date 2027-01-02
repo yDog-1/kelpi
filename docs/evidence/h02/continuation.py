@@ -185,11 +185,13 @@ def run(pi, core, scratch):
     project.mkdir()
     fork_options = dict(options, cwd=project)
 
-    def fork(label, source, original_before, *, lose_reply=False):
+    def fork(label, source, originals, *, lose_reply=False):
         data = source.read_bytes()
         target = scratch / label
         target.mkdir(mode=0o700)
         command = [*common, '--session-dir', str(target), '--fork', str(source)]
+        # Use a fresh baseline for every attempt, after any intentional owner append.
+        original_before = {path: (revision(path.stat()), path.read_bytes()) for path in originals}
         if lose_reply:
             # Simulate a lost application receipt, not a network failure: the
             # command runs once, but the caller gets no RPC reply to interpret.
@@ -201,6 +203,9 @@ def run(pi, core, scratch):
                 assert state['sessionId'] != sid
                 assert [m['content'] for m in ask('get_messages')['messages']] == [
                     e['message']['content'] for e in entries(data) if e['type'] == 'message']
+        for path, (expected_revision, expected_bytes) in original_before.items():
+            assert path.read_bytes() == expected_bytes, f'fork changed original bytes: {path}'
+            assert revision(path.stat()) == expected_revision, f'fork changed original revision: {path}'
         # Inspect artifacts as the verifier, not as a retry or a caller receipt.
         child, = target.glob('*.jsonl')
         header, *records = entries(child.read_bytes())
@@ -210,7 +215,6 @@ def run(pi, core, scratch):
         if not lose_reply:
             assert child == Path(state['sessionFile']) and header['id'] == state['sessionId']
         assert source.read_bytes() == data
-        assert all(path.read_bytes() == before for path, before in original_before.items())
         return header['id']
 
     invalid = fixture('invalid')
@@ -222,13 +226,14 @@ def run(pi, core, scratch):
     print('PASS: unterminated and malformed snapshots refused before staging or invoking Pi')
 
     ended, live = fixture('ended'), fixture('live')
+    originals = (ended, live)
     with rpc([*common, '--session', str(ended)], options) as ask:
         assert ask('get_state')['sessionFile'] == str(ended)
     # We observed the only owner exit; don't infer that for any other file.
     ended_selection = select_file(ended)
     ended_bytes = snapshot(ended_selection, host, ended.parent, name)
     ended_stage = stage('ended-input', ended_bytes)
-    ended_id = fork('ended-output', ended_stage, {ended: ended_bytes, live: live.read_bytes()})
+    ended_id = fork('ended-output', ended_stage, originals)
     with rpc([*common, '--session', str(live)], options) as ask:
         assert ask('get_state')['sessionFile'] == str(live)
         assert entries(live.read_bytes())[0]['id'] == entries(ended_bytes)[0]['id'] == sid
@@ -244,20 +249,17 @@ def run(pi, core, scratch):
         live_bytes = snapshot(select_file(live), host, live.parent, name)
         live_stage = stage('live-input', live_bytes)
         ask('set_session_name', name='later live revision; not selected')
-        live_before = live.read_bytes()
-        assert live_before != live_bytes
-        originals = {ended: ended_bytes, live: live_before}
+        assert live.read_bytes() != live_bytes
         live_id = fork('live-output', live_stage, originals)
         assert ended_id != live_id
         assert ask('get_state')['sessionName'] == 'later live revision; not selected'
-        print('PASS: ended and advancing live snapshots forked into new IDs; originals unchanged by Pi fork')
+        print('PASS: ended and advancing live snapshots forked into new IDs; original bytes and revisions unchanged')
         # Acquire ownership after snapshot selection, never as a second owner.
         with rpc([*common, '--session', str(ended)], options) as new_owner:
             assert new_owner('get_state')['sessionFile'] == str(ended)
             new_owner('set_session_name', name='new owner of formerly ended file')
             rejected(ended_selection, host, ended.parent, name, 'stale revision')
-            unknown_id = fork('unknown-output', ended_stage, dict(originals) | {ended: ended.read_bytes()},
-                              lose_reply=True)
+            unknown_id = fork('unknown-output', ended_stage, originals, lose_reply=True)
             assert unknown_id not in (ended_id, live_id)
         print('PASS: later owner left alone; discarded receipt left one new artifact, no retry')
 
