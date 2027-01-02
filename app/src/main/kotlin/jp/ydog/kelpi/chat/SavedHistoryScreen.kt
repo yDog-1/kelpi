@@ -92,17 +92,11 @@ private fun SavedHistoryDirectory(
     modifier: Modifier,
     onSelect: (SavedHistoryFile) -> Unit,
 ) {
-    var files by remember { mutableStateOf<List<SavedHistoryFile>?>(null) }
-    var listing by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var request by remember { mutableStateOf<HistorySearchRequest?>(null) }
     var result by remember { mutableStateOf<SavedHistorySearchResult?>(null) }
     var searching by remember { mutableStateOf(false) }
     val submitted = request
-    LaunchedEffect(Unit) {
-        files = readHistoryOrNull { source.list(root) }
-        listing = false
-    }
     LaunchedEffect(submitted) {
         if (submitted != null) {
             val found = readHistoryOrNull { source.search(root, submitted.query) }
@@ -165,23 +159,46 @@ private fun SavedHistoryDirectory(
                 }
             }
 
-            listing -> {
-                Text(stringResource(R.string.history_loading))
-            }
-
-            files == null -> {
-                Text(stringResource(R.string.history_saved_unavailable))
-            }
-
-            files.orEmpty().isEmpty() -> {
-                Text(stringResource(R.string.history_no_saved))
-            }
-
             else -> {
-                LazyColumn {
-                    items(files.orEmpty(), key = { it.name }) { entry ->
-                        TextButton(onClick = { if (request == null) onSelect(entry) }) { Text(entry.name) }
-                    }
+                // Browse afresh on return from the viewer or search. Search results keep their own revisions above.
+                SavedHistoryBrowse(source, root) { entry ->
+                    if (request == null) onSelect(entry)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedHistoryBrowse(
+    source: SavedPiHistory,
+    root: SavedHistoryRoot,
+    onSelect: (SavedHistoryFile) -> Unit,
+) {
+    var files by remember { mutableStateOf<List<SavedHistoryFile>?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(source, root) {
+        files = readHistoryOrNull { source.list(root) }
+        loading = false
+    }
+    val listed = files
+    when {
+        loading -> {
+            Text(stringResource(R.string.history_loading))
+        }
+
+        listed == null -> {
+            Text(stringResource(R.string.history_saved_unavailable))
+        }
+
+        listed.isEmpty() -> {
+            Text(stringResource(R.string.history_no_saved))
+        }
+
+        else -> {
+            LazyColumn {
+                items(listed, key = { it.name }) { entry ->
+                    TextButton(onClick = { onSelect(entry) }) { Text(entry.name) }
                 }
             }
         }
