@@ -6,6 +6,7 @@ import jp.ydog.kelpi.history.HistoryEntry
 import jp.ydog.kelpi.history.HistoryReader
 import jp.ydog.kelpi.history.historyEntry
 import jp.ydog.kelpi.history.historyString
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -136,6 +137,11 @@ internal class SavedPiHistory(
     private val open: suspend (ForegroundConnection.Command.SavedHistory) -> ByteStreamTransport,
 ) {
     private val connection = Any()
+
+    fun continuation(
+        readyScope: CoroutineScope,
+        open: suspend (ForegroundConnection.Command.Continuation) -> ByteStreamTransport,
+    ): SavedHistoryStaging = SavedHistoryStaging(hostId, connection, readyScope, checkConnection, exitedSuccessfully, open)
 
     suspend fun list(root: SavedHistoryRoot): List<SavedHistoryFile>? = list(root) {}
 

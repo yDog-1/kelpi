@@ -2384,6 +2384,10 @@ class DynamicCoreSessionsTest {
                         is ForegroundConnection.Command.SavedHistory -> {
                             error("Unexpected history read")
                         }
+
+                        is ForegroundConnection.Command.Continuation -> {
+                            throw AssertionError("Unexpected staging command")
+                        }
                     }
                 }
             try {
@@ -2538,6 +2542,10 @@ class DynamicCoreSessionsTest {
 
                         is ForegroundConnection.Command.SavedHistory -> {
                             error("Unexpected history read")
+                        }
+
+                        is ForegroundConnection.Command.Continuation -> {
+                            throw AssertionError("Unexpected staging command")
                         }
                     }
                 }

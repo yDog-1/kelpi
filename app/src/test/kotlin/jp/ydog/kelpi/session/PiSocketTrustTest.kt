@@ -295,6 +295,10 @@ class PiSocketTrustTest {
                                 is Command.SavedHistory -> {
                                     error("Unexpected history read")
                                 }
+
+                                is Command.Continuation -> {
+                                    throw AssertionError("Unexpected staging command")
+                                }
                             }
                         }.close()
                     }

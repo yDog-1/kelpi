@@ -14,6 +14,7 @@ import jp.ydog.kelpi.persistence.HostProfileId
 import jp.ydog.kelpi.pi.PiOperation
 import jp.ydog.kelpi.session.ForegroundConnection
 import jp.ydog.kelpi.session.piSocketVerificationCommand
+import jp.ydog.kelpi.session.savedHistoryContinuationCommand
 import jp.ydog.kelpi.session.savedPiHistoryCommand
 import jp.ydog.kelpi.setup.ObservedHostKey
 import jp.ydog.kelpi.setup.SshEndpoint
@@ -41,10 +42,8 @@ internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnec
     { id, command ->
         try {
             when (command) {
-                ForegroundConnection.Command.CORE -> ssh.open(id, listOf("hc", "connect"))
-                is ForegroundConnection.Command.VerifyPiSocketPath -> ssh.open(id, piSocketVerificationCommand(command.pid))
                 is ForegroundConnection.Command.PiSocket -> ssh.openSocket(id, command.path)
-                is ForegroundConnection.Command.SavedHistory -> ssh.open(id, savedPiHistoryCommand(command.root, command.file))
+                else -> ssh.open(id, savedHostExecArguments(command))
             }
         } catch (failure: SavedHostOpenException) {
             currentCoroutineContext().ensureActive()
@@ -54,6 +53,15 @@ internal fun savedHostOpener(ssh: SavedHostSsh): suspend (UUID, ForegroundConnec
                 else -> throw failure
             }
         }
+    }
+
+internal fun savedHostExecArguments(command: ForegroundConnection.Command): List<String> =
+    when (command) {
+        ForegroundConnection.Command.CORE -> listOf("hc", "connect")
+        is ForegroundConnection.Command.VerifyPiSocketPath -> piSocketVerificationCommand(command.pid)
+        is ForegroundConnection.Command.SavedHistory -> savedPiHistoryCommand(command.root, command.file)
+        is ForegroundConnection.Command.Continuation -> savedHistoryContinuationCommand(command)
+        is ForegroundConnection.Command.PiSocket -> error("Socket channels do not use exec")
     }
 
 /** Process owner for saved-host admission, connections, and removal. */

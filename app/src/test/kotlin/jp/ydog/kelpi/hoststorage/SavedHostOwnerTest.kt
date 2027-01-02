@@ -446,6 +446,7 @@ class SavedHostOwnerTest {
                         is Command.VerifyPiSocketPath -> throw IOException("The test terminal has no Pi socket")
                         is Command.PiSocket -> error("No verified Pi socket in this fixture")
                         is Command.SavedHistory -> error("Unexpected history read")
+                        is Command.Continuation -> throw AssertionError("Unexpected staging command")
                     }
                 }
             val (id) = create(owner)
@@ -723,6 +724,7 @@ class SavedHostOwnerTest {
                         is Command.VerifyPiSocketPath -> socketPathReply()
                         is Command.PiSocket -> peers.getValue(host).bridge { error("Opening an inbox row must not send a prompt") }
                         is Command.SavedHistory -> error("Unexpected history access")
+                        is Command.Continuation -> throw AssertionError("Unexpected staging command")
                     }
                 }
             val launcher = LauncherViewModel(owner, this)

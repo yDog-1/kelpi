@@ -914,6 +914,7 @@ class ForegroundConnectionTest {
                 is ForegroundConnection.Command.PiSocket -> Command.BRIDGE
                 is ForegroundConnection.Command.VerifyPiSocketPath -> error("unexpected socket verification")
                 is ForegroundConnection.Command.SavedHistory -> error("unexpected history read")
+                is ForegroundConnection.Command.Continuation -> throw AssertionError("Unexpected staging command")
             },
         )
     }
