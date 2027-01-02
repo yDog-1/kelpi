@@ -552,6 +552,10 @@ if __name__ == '__main__':
             android()
         elif command == 'reconnect' and not args:
             reconnect()
+        elif command == 'image-park' and not args:
+            alpha, = [entry for entry in json.loads(STATE.read_text()) if entry['name'] == 'Alpha']
+            run('herdr-app', 'do', 'terminal.park', '--terminal', alpha['terminal'])
+            wait(lambda: alpha['terminal'] not in members(alpha['space']), 'image replay pane removal')
         elif command == 'image-cut' and not args:
             client = json.loads((ROOT / 'core-client').read_text())
             pid = client['pid']
