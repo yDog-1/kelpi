@@ -18,9 +18,9 @@ bash docs/evidence/w01/stale-send/replay.sh "$apk" image
 The replay uses a private ADB server, a disposable API 36 emulator and a loopback-only SSH/Core guest. It configures a saved host from the app, with public-key authentication and a pinned host key. The picker sees one synthetic 1×1 PNG. No personal media or external model provider is used. The installed bridge's input validation is reused from [#247](https://github.com/yDog-1/kelpi/issues/247); the test guest only alters an advertised schema, delays a prepare reply, drops a receipt, and counts payload frames. The loopback model records separately which target received a request.
 
 - **Alpha:** cancel, remove, reopen, then return a picker result after the selected Pi is moved out of its Space. Expect 0 image frames and 0 model requests.
-- **Plain / Wrong:** absent / mismatched image capability. Expect no image action and 0/0 each.
-- **Beta:** explicitly send the PNG and `SyntheticCaption248`. Expect 1/1 with the exact PNG and caption.
-- **Lost:** drop the receipt. Expect an unconfirmed result and 1/1, unchanged after reconnect and reopen.
+- **Plain / Wrong:** wait for the composer's unavailable result after discovery, and verify the guest advertised no image capability or the mismatched schema. Expect no image action and 0/0 each.
+- **Beta:** open the exact pane-map row and explicitly send the PNG and `SyntheticCaption248`. Expect 1/1 with the exact PNG and caption.
+- **Lost:** drop the receipt. Expect an unconfirmed result, a disabled **Send image** action, and 1/1, unchanged after reconnect and reopen.
 - **Slow:** disconnect the Core session after prepare but before admission. Expect 0/0.
 - **Raw:** independent ordinary text paste against a raw PTY; expect zero bytes after cancel and one exact bracketed paste with no trailing Enter after **Paste**.
 

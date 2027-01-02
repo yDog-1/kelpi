@@ -20,8 +20,11 @@ def instrument(source):
         '  function send(socket: Socket, value: object, end = false) {': '''
     const target = process.env.KELPI_IMAGE_REPLAY;
     const record = value as Record<string, any>;
-    if (target === "Wrong" && record.kind === "identity" && record.capabilities?.[imageOp]) {
-      record.capabilities = { ...record.capabilities, [imageOp]: "wrong-schema" };
+    if (record.kind === "identity" && (target === "Plain" || target === "Wrong")) {
+      if (target === "Wrong" && record.capabilities?.[imageOp] === imageOp) {
+        record.capabilities = { ...record.capabilities, [imageOp]: "wrong-schema" };
+      }
+      appendFileSync(process.env.KELPI_IMAGE_AUDIT!, `identity ${target} ${record.capabilities?.[imageOp] ?? "absent"}\\n`);
     }
     if (target === "Slow" && record.kind === "image-prepared") {
       appendFileSync(process.env.KELPI_IMAGE_AUDIT!, "prepared Slow\\n");
@@ -67,11 +70,19 @@ def replay(ssh_options):
         print('Opening test destination:', name, address, flush=True)
         try:
             ui.select_scope('Unplaced' if name == 'Raw' else 'W01-' + name)
-            if name == 'Alpha':
+            if name in ('Alpha', 'Beta'):
                 tap('Show pane map')
-                row = next(n for n in ui.nodes() if n.get('text', '').startswith('W01-Alpha / ')
-                           and n['text'].endswith(' / ' + address))
-                ui.tap(row)
+                _, y = ui.center(ui.lookup('text', 'Hide pane map'))
+                for _ in range(5):
+                    rows = [n for n in ui.nodes() if n.get('text', '').startswith(f'W01-{name} / ')
+                            and n['text'].endswith(' / ' + address)]
+                    if rows:
+                        row, = rows
+                        ui.tap(row)
+                        break
+                    ui.shell(f'input swipe 500 {y+180} 500 {y+30} 300')
+                else:
+                    raise RuntimeError(f'Exact pane row not visible for {name}')
             else:
                 ui.select_terminal(address)
                 for _ in range(5):
@@ -148,9 +159,11 @@ def replay(ssh_options):
     absent('Send image')
     close_target()
 
-    for name in ('Plain', 'Wrong'):
+    for name, offered in (('Plain', 'absent'), ('Wrong', 'wrong-schema')):
         open_target(name)
+        visible('Image input is unavailable for this Pi.')
         absent('Choose image')
+        assert f'identity {name} {offered}' in guest('cat ~/.w01-stale-send/images.log').splitlines()
         close_target()
     counts({})
 
@@ -166,7 +179,8 @@ def replay(ssh_options):
     attach()
     tap('Send image')
     visible('Image delivery could not be confirmed. Check the original Pi; this image cannot be resent here.')
-    absent('Send image')
+    ui.lookup('text', 'Send image', enabled=False)
+    assert not ui.find(ui.nodes(), 'text', 'Send image', enabled=True)
     close_target()
     counts({'Beta': 1, 'Lost': 1})
 

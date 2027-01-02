@@ -157,10 +157,12 @@ class TerminalComposerImageTest {
                 },
             )
             host.edit("existing draft")
+            assertEquals("Checking whether this Pi accepts images…", host.imageCapabilityMessage)
             assertNull(host.images.session)
             discovered.complete(TerminalImageTarget { _, _, _ -> error("Unexpected image send") })
             yield()
             val session = checkNotNull(host.images.session)
+            assertNull(host.imageCapabilityMessage)
             assertFalse(session.fixture)
             check(session.beginPick())
             current.value = false
@@ -172,6 +174,32 @@ class TerminalComposerImageTest {
             host.send()
             yield()
             assertEquals(listOf("existing draft"), pasted)
+        }
+
+    @Test
+    fun unsupportedOfferReportsCompletedDecisionAndLeavesTextAvailable() =
+        runBlocking {
+            val host = TerminalComposerHost(this)
+            val current = MutableStateFlow(true)
+            val discovered = CompletableDeferred<TerminalImageTarget?>()
+            val pasted = mutableListOf<String>()
+            val offer = TerminalImageOffer({ current.value }, current) { discovered.await() }
+            host.open(
+                TerminalComposerTarget({ true }, null, offer) {
+                    pasted += it
+                    TerminalPasteResult.Sent
+                },
+            )
+            host.edit("ordinary paste")
+            assertEquals("Checking whether this Pi accepts images…", host.imageCapabilityMessage)
+            discovered.complete(null)
+            yield()
+            assertEquals("Image input is unavailable for this Pi.", host.imageCapabilityMessage)
+            assertNull(host.images.session)
+            host.send()
+            yield()
+            assertEquals(listOf("ordinary paste"), pasted)
+            assertNull(host.imageCapabilityMessage)
         }
 
     @Test

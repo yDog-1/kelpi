@@ -25,6 +25,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
@@ -63,7 +64,15 @@ internal class TerminalComposerHost(
     private var state by mutableStateOf<ComposerState>(ComposerState.Ready)
     val images = TerminalComposerImages(scope)
     private var imageDiscovery: Job? = null
+    private var imageCapability by mutableStateOf<ImageCapability?>(null)
     private var imageWatch: Job? = null
+    val imageCapabilityMessage: String?
+        get() =
+            when (imageCapability) {
+                ImageCapability.Checking -> "Checking whether this Pi accepts images…"
+                ImageCapability.Unavailable -> "Image input is unavailable for this Pi."
+                null -> null
+            }
     val sending get() = state == ComposerState.Sending || images.sending
     val uncertain get() = state == ComposerState.DeliveryUnknown
     val message: String?
@@ -94,10 +103,12 @@ internal class TerminalComposerHost(
 
         fun current() = target.available() && offer.current()
         if (!current()) return
+        imageCapability = ImageCapability.Checking
         imageWatch =
             scope.launch {
                 merge(snapshotFlow { current() }, offer.validity).first { !it }
                 imageDiscovery?.cancel()
+                if (imageCapability == ImageCapability.Checking) imageCapability = ImageCapability.Unavailable
                 images.invalidate()
             }
         imageDiscovery =
@@ -105,13 +116,19 @@ internal class TerminalComposerHost(
                 val destination =
                     try {
                         offer.discover()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
+                    } catch (_: CancellationException) {
+                        ensureActive()
+                        null
                     } catch (_: Exception) {
                         null
                     }
-                if (destination != null && this@TerminalComposerHost.target === target && current()) {
-                    images.open(destination, ::current, fixture = false)
+                if (this@TerminalComposerHost.target === target && imageCapability == ImageCapability.Checking) {
+                    if (destination != null && current()) {
+                        images.open(destination, ::current, fixture = false)
+                        imageCapability = null
+                    } else {
+                        imageCapability = ImageCapability.Unavailable
+                    }
                 }
             }
     }
@@ -121,6 +138,7 @@ internal class TerminalComposerHost(
         imageWatch?.cancel()
         imageDiscovery?.cancel()
         images.close()
+        imageCapability = null
         target = null
         draft = ""
         state = ComposerState.Ready
@@ -213,6 +231,7 @@ private fun TerminalComposer(
             )
         }
         images.message?.let { Text(it) }
+        host.imageCapabilityMessage?.let { Text(it) }
         if (!imageMode) host.message?.let { Text(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = host::close, enabled = !host.sending) { Text("Cancel") }
@@ -230,6 +249,8 @@ private fun TerminalComposer(
         }
     }
 }
+
+private enum class ImageCapability { Checking, Unavailable }
 
 private sealed interface ComposerState {
     data object Ready : ComposerState
