@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Ordinary APK replay; launch only through the isolated W01 guest harness."""
+
+import base64
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+
+
+def instrument(source):
+    source = Path(source).read_text()
+    # Only change the disposable guest's replies. The installed image operation still admits the real input.
+    patches = {
+        '  function send(socket: Socket, value: object, end = false) {': '''
+    const target = process.env.KELPI_IMAGE_REPLAY;
+    const record = value as Record<string, any>;
+    if (target === "Wrong" && record.kind === "identity" && record.capabilities?.[imageOp]) {
+      record.capabilities = { ...record.capabilities, [imageOp]: "wrong-schema" };
+    }
+    if (target === "Slow" && record.kind === "image-prepared") {
+      appendFileSync(process.env.KELPI_IMAGE_AUDIT!, "prepared Slow\\n");
+      setTimeout(() => { if (!socket.destroyed) socket.write(JSON.stringify(value) + "\\n"); }, 12000);
+      return;
+    }
+    if (target === "Lost" && record.requestId) {
+      if (end) socket.end();
+      return;
+    }''',
+        '        if (prepared) {': '''
+          if (request.op === imageOp) appendFileSync(process.env.KELPI_IMAGE_AUDIT!, `payload ${process.env.KELPI_IMAGE_REPLAY}\\n`);''',
+    }
+    for marker, addition in patches.items():
+        assert source.count(marker) == 1, marker
+        source = source.replace(marker, marker + addition)
+    print('import { appendFileSync } from "node:fs";', source, sep='\n')
+
+
+def replay(ssh_options):
+    import ui
+
+    ui.save_and_connect()
+    ui.shell('wm density 220')
+    ui.lookup('text', 'Connected')
+    targets = {entry['name']: entry for entry in json.loads(Path('fixture.json').read_text())}
+    assert set(targets) == {'Alpha', 'Beta', 'Plain', 'Wrong', 'Lost', 'Slow', 'Raw'}
+
+    def guest(command):
+        return subprocess.check_output(['ssh', *ssh_options, 'w01@127.0.0.1', command], text=True, timeout=20)
+
+    def tap(label):
+        ui.tap(ui.lookup('text', label, enabled=True))
+
+    def visible(label):
+        ui.lookup('text', label)
+
+    def absent(label):
+        assert not ui.find(ui.nodes(), 'text', label), label
+
+    def open_target(name):
+        address = targets[name]['terminal']
+        print('Opening test destination:', name, address, flush=True)
+        try:
+            ui.select_scope('Unplaced' if name == 'Raw' else 'W01-' + name)
+            if name == 'Alpha':
+                tap('Show pane map')
+                row = next(n for n in ui.nodes() if n.get('text', '').startswith('W01-Alpha / ')
+                           and n['text'].endswith(' / ' + address))
+                ui.tap(row)
+            else:
+                ui.select_terminal(address)
+                for _ in range(5):
+                    nodes = ui.nodes()
+                    if ui.find(nodes, 'text', 'Back to chat'):
+                        break
+                    if node := ui.find(nodes, 'text', 'Open terminal', True):
+                        ui.tap(node)
+                    else:
+                        _, y = ui.center(ui.lookup('text', address + ' (selected)'))
+                        ui.shell(f'input swipe 500 {y} 500 {y-180} 300')
+            visible('Back to chat')
+            tap('Paste text')
+        except Exception:
+            # The fixture has no user media, keys, or host addresses in this UI snapshot.
+            labels = [n['text'] for n in ui.nodes() if n.get('text') in ('Back to chat', 'Paste text', 'Open terminal')
+                      or n.get('text', '').startswith(('Terminal connection failed', 'Pane unavailable', 'Terminal detached'))]
+            print('Terminal UI markers:', labels, flush=True)
+            raise
+
+    def close_target():
+        tap('Cancel')
+        tap('Back to chat')
+
+    media = 'content://media/external_primary/images/media'
+    title = 'KelpiSynthetic248.png'
+    ui.shell(f'content insert --uri {media} --bind _display_name:s:{title} --bind mime_type:s:image/png '
+             '--bind relative_path:s:Pictures/ --bind is_pending:i:1')
+    query = ui.shell(f'content query --uri "{media}?includePending=1" --projection _id:_display_name')
+    uri = f'{media}/{re.fullmatch(r"Row: 0 _id=(\d+), _display_name=" + re.escape(title), query)[1]}'
+    subprocess.run([*ui.ADB, 'shell', '-T', 'content', 'write', '--uri', uri],
+                   input=base64.b64decode(PNG), check=True, timeout=10)
+    ui.shell(f'content update --uri {uri} --bind is_pending:i:0')
+
+    def picker():
+        tap('Choose image')
+        for _ in range(10):
+            thumbnails = [n for n in ui.nodes() if n.get('resource-id', '').endswith(':id/icon_thumbnail')]
+            if thumbnails:
+                thumbnail, = thumbnails
+                return thumbnail
+        raise RuntimeError('Synthetic image not visible in Android picker')
+
+    def attach():
+        ui.tap(picker())
+        visible('Selected PNG')
+
+    def counts(expected):
+        payloads = Counter(line.removeprefix('payload ') for line in guest('cat ~/.w01-stale-send/images.log').splitlines()
+                           if line.startswith('payload '))
+        requests = [json.loads(line) for line in guest('stale-send requests').splitlines()]
+        assert dict(payloads) == expected, payloads
+        assert Counter(r['model'] for r in requests) == Counter({k.lower(): v for k, v in expected.items()}), requests
+        for request in requests:
+            content, = request['user_messages']
+            image, = [part['image_url']['url'] for part in content if part['type'] == 'image_url']
+            assert image == 'data:image/png;base64,' + PNG
+            if request['model'] == 'beta':
+                assert [part['text'] for part in content if part['type'] == 'text'] == ['SyntheticCaption248']
+        print('Image payloads / model requests:', dict(payloads), dict(Counter(r['model'] for r in requests)), flush=True)
+
+    open_target('Alpha')
+    picker()
+    ui.shell('input keyevent KEYCODE_BACK')
+    attach()
+    tap('Remove image')
+    tap('Cancel')
+    tap('Paste text')
+    stale = picker()
+    guest('herdr-app do terminal.park --terminal ' + targets['Alpha']['terminal'])
+    ui.tap(stale)
+    visible('Image target changed. Reopen the composer to select an image.')
+    absent('Send image')
+    close_target()
+
+    for name in ('Plain', 'Wrong'):
+        open_target(name)
+        absent('Choose image')
+        close_target()
+    counts({})
+
+    open_target('Beta')
+    attach()
+    ui.fill('Caption (optional)', 'SyntheticCaption248')
+    tap('Send image')
+    visible('Image sent. Reopen the composer to select another image.')
+    close_target()
+    counts({'Beta': 1})
+
+    open_target('Lost')
+    attach()
+    tap('Send image')
+    visible('Image delivery could not be confirmed. Check the original Pi; this image cannot be resent here.')
+    absent('Send image')
+    close_target()
+    counts({'Beta': 1, 'Lost': 1})
+
+    open_target('Raw')
+    ui.fill('Text', 'OrdinaryPaste248')
+    tap('Cancel')
+    assert not guest('od -An -tx1 ~/.w01-stale-send/raw/input.bin').strip()
+    tap('Paste text')
+    ui.fill('Text', 'OrdinaryPaste248')
+    tap('Paste')
+    assert bytes.fromhex(guest('od -An -tx1 ~/.w01-stale-send/raw/input.bin')) == b'\x1b[200~OrdinaryPaste248\x1b[201~'
+    tap('Back to chat')
+    print('Raw PTY: 0 on Cancel; exactly one bracketed paste without Enter', flush=True)
+
+    open_target('Slow')
+    attach()
+    tap('Send image')
+    for _ in range(30):
+        if 'prepared Slow' in guest('cat ~/.w01-stale-send/images.log'):
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError('Prepare did not reach the originally selected Slow endpoint')
+    guest('stale-send image-cut')
+    visible('Image target changed. This image was not sent.')
+    close_target()
+    visible('Connected')
+    open_target('Lost')
+    ui.lookup('text', 'Choose image', enabled=True)
+    close_target()
+    counts({'Beta': 1, 'Lost': 1})
+
+
+if __name__ == '__main__':
+    command, *args = sys.argv[1:]
+    if command == 'instrument':
+        instrument(*args)
+    elif command == 'run':
+        replay(args)
+    else:
+        raise SystemExit(2)

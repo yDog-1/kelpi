@@ -94,7 +94,7 @@ def members(space, document=None):
     return [address for tab in tabs for address in leaves(tab['root'])]
 
 
-def start():
+def start(images=False):
     ROOT.mkdir(mode=0o700)
     (ROOT / 'requests.jsonl').touch(mode=0o600)
     run('hc', 'server', 'start')
@@ -105,13 +105,20 @@ def start():
     spawn('model', sys.executable, str(Path(os.environ['STALE_FIXTURE']) / 'model.py'), str(ROOT))
     port = wait(lambda: (ROOT / 'model-port').read_text().strip(), 'model')
     spaces = []
-    for name in ('Alpha',):
+    for name in ('Alpha', 'Beta', 'Plain', 'Wrong', 'Lost', 'Slow') if images else ('Alpha',):
         cwd = ROOT / name
         agent = cwd / 'agent'
         agent.mkdir(parents=True)
+        model = {'id': name.lower(), 'input': ['text', 'image']} if images else {'id': 'fixture'}
         (agent / 'models.json').write_text(json.dumps({'providers': {'loopback': {
             'baseUrl': f'http://127.0.0.1:{port}/v1', 'api': 'openai-completions',
-            'apiKey': 'synthetic', 'models': [{'id': 'fixture'}]}}}))
+            'apiKey': 'synthetic', 'models': [model]}}}))
+        extra = []
+        if images:
+            (agent / 'settings.json').write_text(json.dumps({'retry': {'enabled': False}, 'compaction': {'enabled': False}}))
+            extra = ['KELPI_IMAGE_REPLAY=' + name, 'KELPI_IMAGE_AUDIT=' + str(ROOT / 'images.log')]
+            if name != 'Plain':
+                extra.append('KELPI_PI_IMAGE_INPUT=image-prompt-v1')
         history = cwd / 'session.jsonl'
         history.write_text(json.dumps({'type': 'session', 'version': 3, 'id': str(uuid.uuid4()),
                                        'timestamp': '2024-01-01T00:00:00.000Z', 'cwd': str(cwd)}) + '\n')
@@ -119,8 +126,9 @@ def start():
                                '--folder', str(cwd), '--argv', '["/bin/sh"]'))['space']
         run('hc', 'run', '--bg', '--no-parent', '--name', 'w01-' + name.lower(),
             '--cwd', str(cwd), '--label', 'herdr.space=' + space,
-            'env', 'PI_CODING_AGENT_DIR=' + str(agent), 'pi', '--offline', '--no-extensions',
-            '--provider', 'loopback', '--model', 'fixture', '--session', str(history),
+            'env', 'PI_CODING_AGENT_DIR=' + str(agent), *extra, 'pi', '--offline', '--no-extensions',
+            *(['--no-tools'] if images else []),
+            '--provider', 'loopback', '--model', model['id'], '--session', str(history),
             '-e', os.environ['STALE_BRIDGE'])
         def find():
             terminals = rpc('terminal.list', {})['terminals']
@@ -138,6 +146,15 @@ def start():
             session_id = json.loads(transcript.readline())['id']
         spaces.append(dict(name=name, space=space, terminal=address, pid=pid, startTicks=start_ticks,
                            sessionFile=str(history), sessionId=session_id))
+    if images:
+        (ROOT / 'images.log').touch()
+        capture = ROOT / 'raw'
+        capture.mkdir()
+        (capture / 'bracketed-paste').touch()
+        run('hc', 'run', '--bg', '--no-parent', '--name', 'image-replay-raw-pty',
+            sys.executable, str(Path(os.environ['STALE_FIXTURE']) / 'paste.py'), str(capture))
+        raw = next(t['address'] for t in rpc('terminal.list', {})['terminals'] if t['name'] == 'image-replay-raw-pty')
+        spaces.append(dict(name='Raw', terminal=raw))
     STATE.write_text(json.dumps(spaces))
     print(json.dumps(spaces), flush=True)
 
@@ -150,6 +167,9 @@ def reconnect():
         pending = ROOT / 'connection.tmp'
         pending.write_text(os.environ['SSH_CONNECTION'])
         pending.replace(ROOT / 'connection')
+        pending = ROOT / 'core-client.tmp'
+        pending.write_text(json.dumps({'pid': os.getpid(), 'startTicks': ticks(os.getpid())}))
+        pending.replace(ROOT / 'core-client')
         os.execlp('hc', 'hc', 'connect')
     os.execlp('bash', 'bash', '-c', command)
 
@@ -532,10 +552,16 @@ if __name__ == '__main__':
             android()
         elif command == 'reconnect' and not args:
             reconnect()
+        elif command == 'image-cut' and not args:
+            client = json.loads((ROOT / 'core-client').read_text())
+            pid = client['pid']
+            assert ticks(pid) == client['startTicks']
+            assert Path(f'/proc/{pid}/cmdline').read_bytes() == b'hc\x00connect\x00'
+            os.kill(pid, signal.SIGTERM)
         elif command == 'completed' and len(args) == 1:
             completed(args[0])
-        elif command == 'start' and not args:
-            start()
+        elif command == 'start' and args in ([], ['image']):
+            start(images=bool(args))
         elif command == 'park' and len(args) == 2:
             park(args[0], int(args[1]))
         elif command == 'inspect' and not args:

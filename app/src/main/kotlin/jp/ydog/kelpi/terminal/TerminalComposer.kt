@@ -17,11 +17,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
 internal enum class TerminalPasteResult {
@@ -35,10 +41,17 @@ internal enum class TerminalPasteResult {
 internal class TerminalComposerTarget(
     val available: () -> Boolean,
     val imageDestination: TerminalImageTarget?,
+    val imageOffer: TerminalImageOffer? = null,
     val send: suspend (String) -> TerminalPasteResult,
 ) {
-    constructor(available: () -> Boolean, send: suspend (String) -> TerminalPasteResult) : this(available, null, send)
+    constructor(available: () -> Boolean, send: suspend (String) -> TerminalPasteResult) : this(available, null, null, send)
 }
+
+internal class TerminalImageOffer(
+    val current: () -> Boolean,
+    val validity: Flow<Boolean>,
+    val discover: suspend () -> TerminalImageTarget?,
+)
 
 internal class TerminalComposerHost(
     private val scope: CoroutineScope,
@@ -49,6 +62,8 @@ internal class TerminalComposerHost(
         private set
     private var state by mutableStateOf<ComposerState>(ComposerState.Ready)
     val images = TerminalComposerImages(scope)
+    private var imageDiscovery: Job? = null
+    private var imageWatch: Job? = null
     val sending get() = state == ComposerState.Sending || images.sending
     val uncertain get() = state == ComposerState.DeliveryUnknown
     val message: String?
@@ -75,10 +90,36 @@ internal class TerminalComposerHost(
         if (this.target != null) return
         this.target = target
         target.imageDestination?.let { images.open(it, target.available) }
+        val offer = target.imageOffer ?: return
+
+        fun current() = target.available() && offer.current()
+        if (!current()) return
+        imageWatch =
+            scope.launch {
+                merge(snapshotFlow { current() }, offer.validity).first { !it }
+                imageDiscovery?.cancel()
+                images.invalidate()
+            }
+        imageDiscovery =
+            scope.launch {
+                val destination =
+                    try {
+                        offer.discover()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                if (destination != null && this@TerminalComposerHost.target === target && current()) {
+                    images.open(destination, ::current, fixture = false)
+                }
+            }
     }
 
     fun close() {
         if (sending) return
+        imageWatch?.cancel()
+        imageDiscovery?.cancel()
         images.close()
         target = null
         draft = ""

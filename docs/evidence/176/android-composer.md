@@ -1,6 +1,6 @@
 # Replay Android image input in the isolated fixture
 
-The fixture APK opens the same terminal composer used by the ordinary app. Only the fixture supplies an image destination. The ordinary terminal still pastes text only. This replay does not exercise the [optional installed bridge capability](../../../host/README.md#optional-image-input-bridge). Do not use personal photos, real hosts, or external providers for this replay.
+This historical replay opens the same terminal composer used by the ordinary app, with a fixture-only image destination. It does not exercise the [optional installed bridge capability](../../../host/README.md#optional-image-input-bridge) or the [ordinary saved-host route](../248/README.md). Do not use personal photos, real hosts, or external providers for this replay.
 
 The replay uses the Android system photo picker, two separate disposable image-capable Pi processes, a text-only Pi, and a Pi whose relay withholds the receipt. Each Pi uses a separate loopback model. The only accepted file is the [synthetic 1×1 PNG](probe.py) used by the [bridge contract](../244/README.md).
 
@@ -59,6 +59,6 @@ The ordinary debug APK SHA-256 was `63a980944399dd0b6d66c8e5325fcbe267493e32e4d1
 
 With bracketed paste disabled, the ordinary composer refused the multiline draft without clearing it or adding bytes. The W01 replay exited `0` and left no processes or TCP listeners in its namespace.
 
-## Production remains disabled
+## Ordinary saved-host route
 
-The fixture does not validate arbitrary photos or use Android's production SSH route. [#247](https://github.com/yDog-1/kelpi/issues/247) provides the opt-in installed operation with bounded PNG validation. [#248](https://github.com/yDog-1/kelpi/issues/248) tracks Android routing: prepare and submit must use the same verified StreamLocal channel and honor the saved-host connection lease, route authorization, and current Space membership. Do not substitute terminal paste, auto-install a bridge, or fall back to sending the caption by itself.
+The fixture does not validate arbitrary photos or use Android's authenticated SSH route. [#247](https://github.com/yDog-1/kelpi/issues/247) provides the opt-in installed operation with bounded PNG validation. See [#248's ordinary APK replay](../248/README.md) for saved-host and Space routing.

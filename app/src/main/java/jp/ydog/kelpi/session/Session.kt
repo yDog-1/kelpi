@@ -1,9 +1,12 @@
 package jp.ydog.kelpi.session
 
 import jp.ydog.herdr.kt.compat.herdrapp.LayoutSnapshot
+import jp.ydog.kelpi.chat.PaneRoute
 import jp.ydog.kelpi.history.HistoryCursor
 import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
+import jp.ydog.kelpi.terminal.TerminalImage
+import jp.ydog.kelpi.terminal.TerminalImageResult
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -126,6 +129,12 @@ internal enum class InventoryFreshness { UNKNOWN, STALE, CURRENT }
 private val noLayout = MutableStateFlow(LayoutState())
 private val currentInventory = MutableStateFlow(InventoryFreshness.CURRENT)
 
+internal data class ImageRoute(
+    val session: LiveSession,
+    val spaceId: String?,
+    val pane: PaneRoute?,
+)
+
 internal interface SessionClient {
     val layout: StateFlow<LayoutState> get() = noLayout
     val inventoryFreshness: StateFlow<InventoryFreshness> get() = currentInventory
@@ -152,6 +161,15 @@ internal interface SessionClient {
         request: RequestId,
         text: String,
     ): SendOutcome = SendOutcome.Stale
+
+    suspend fun supportsImage(route: ImageRoute): Boolean = false
+
+    suspend fun sendImage(
+        route: ImageRoute,
+        image: TerminalImage,
+        caption: String,
+        admit: () -> Boolean,
+    ): TerminalImageResult = TerminalImageResult.NotSent
 
     /**
      * Check the interrupted run for this process and session without resending the prompt.

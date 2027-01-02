@@ -343,7 +343,18 @@ private fun LauncherScreen(
                             }
                             if (live != null && terminal != null && controls.showConnected) {
                                 key(savedHostId) {
-                                    OrdinaryConnectedScreen(terminal.attach, live.chat, terminal.ownerScope, terminalComposer, openInbox)
+                                    OrdinaryConnectedScreen(
+                                        terminal.attach,
+                                        live.chat,
+                                        terminal.ownerScope,
+                                        terminalComposer,
+                                        imageAuthorized = {
+                                            val current = model.state.value
+                                            current.id == savedHostId && current.setupDraft == null && current.pendingRemoval == null &&
+                                                live.terminal === terminal
+                                        },
+                                        onInbox = openInbox,
+                                    )
                                 }
                             } else {
                                 TextButton(onClick = openInbox) { Text(stringResource(R.string.inbox_title)) }

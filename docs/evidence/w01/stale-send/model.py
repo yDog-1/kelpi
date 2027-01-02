@@ -17,10 +17,15 @@ class Model(BaseHTTPRequestHandler):
             messages = [m['content'] for m in body['messages'] if m['role'] == 'user']
         except (KeyError, TypeError, ValueError):
             messages = []
+        model = body.get('model') if messages else None
+        image_replay = model in ('alpha', 'beta', 'plain', 'wrong', 'lost', 'slow')
         with lock:
             with (root / 'requests.jsonl').open('a') as log:
-                log.write(json.dumps({'user_messages': messages}, ensure_ascii=False) + '\n')
-        matches = re.findall(r'w01(?:control|stale)\d+(?: directmarker)?', json.dumps(messages[-1:]))
+                record = {'user_messages': messages}
+                if image_replay:
+                    record['model'] = model
+                log.write(json.dumps(record, ensure_ascii=False) + '\n')
+        matches = ['image-replay'] if image_replay else re.findall(r'w01(?:control|stale)\d+(?: directmarker)?', json.dumps(messages[-1:]))
         if len(matches) != 1:
             self.send_error(400)
             return

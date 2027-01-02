@@ -12,6 +12,7 @@ internal enum class PiOperation(
     Status("status", "settlement-v4"),
     Activity("activity", "pi-activity-v1"),
     History("history-v1", "branch-page-v1"),
+    Image("image-prompt-v1", "image-prompt-v1"),
 }
 
 internal sealed interface PiCapabilityMetadata {
@@ -54,6 +55,7 @@ internal fun piCompatibility(
     // A verified legacy identity establishes the baseline chat contract even when busy.
     return when (operation) {
         PiOperation.History -> history?.compatibilityFor(attachment) ?: PiCompatibility.Unknown
+        PiOperation.Image -> PiCompatibility.Unknown
         PiOperation.Activity -> if (attachment.reportedActivity != null) PiCompatibility.Supported else PiCompatibility.Unknown
         PiOperation.Identity, PiOperation.Prompt, PiOperation.Status -> PiCompatibility.Supported
     }

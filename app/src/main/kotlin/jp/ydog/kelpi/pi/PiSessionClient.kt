@@ -64,9 +64,9 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 private const val MAX_LINE = 397_312
-private const val MAX_INPUT = 65_536
-private const val MAX_TEXT = 65_536
-private const val PROTOCOL_VERSION = 4
+internal const val MAX_INPUT = 65_536
+internal const val MAX_TEXT = 65_536
+internal const val PROTOCOL_VERSION = 4
 private const val STATUS_TIMEOUT_MILLIS = 30_000L
 
 /** A helper endpoint configured to reach exactly the supplied live Pi process. */
@@ -666,42 +666,56 @@ private suspend fun exchange(
     receive: suspend (JsonObject) -> Unit,
 ) {
     try {
-        var offset = 0
-        while (offset < bytes.size) {
-            val count = transport.write(bytes, offset, bytes.size - offset)
-            check(count > 0)
-            offset += count
-        }
-        val buffer = ByteArray(4096)
-        val line = ByteArrayOutputStream()
-        while (true) {
-            val count = transport.read(buffer, 0, buffer.size)
-            if (count < 0) break
-            check(count > 0)
-            for (index in 0 until count) {
-                if (buffer[index] == '\n'.code.toByte()) {
-                    val decoded =
-                        Charsets.UTF_8
-                            .newDecoder()
-                            .decode(java.nio.ByteBuffer.wrap(line.toByteArray()))
-                            .toString()
-                    val obj = Json.parseToJsonElement(decoded) as? JsonObject ?: error("invalid record")
-                    check(obj.toString() == decoded) { "expected compact JSON without duplicate keys" }
-                    line.reset()
-                    receive(obj)
-                } else {
-                    check(line.size() < MAX_LINE)
-                    line.write(buffer[index].toInt())
-                }
-            }
-        }
-        check(line.size() == 0)
+        val wire = PiBridgeWire(transport)
+        wire.write(bytes)
+        while (true) receive(wire.read() ?: break)
     } finally {
         transport.close()
     }
 }
 
-private fun identity(session: LiveSession): JsonObject =
+internal class PiBridgeWire(
+    private val transport: ByteStreamTransport,
+) {
+    private val buffer = ByteArray(4096)
+    private var pos = 0
+    private var end = 0
+
+    suspend fun write(bytes: ByteArray) {
+        var offset = 0
+        while (offset < bytes.size) {
+            val count = transport.write(bytes, offset, bytes.size - offset)
+            check(count in 1..(bytes.size - offset))
+            offset += count
+        }
+    }
+
+    suspend fun read(): JsonObject? {
+        val line = ByteArrayOutputStream()
+        while (true) {
+            if (pos == end) {
+                val count = transport.read(buffer, 0, buffer.size)
+                if (count < 0) {
+                    check(line.size() == 0)
+                    return null
+                }
+                check(count in 1..buffer.size)
+                pos = 0
+                end = count
+            }
+            val next = buffer[pos++]
+            if (next == '\n'.code.toByte()) break
+            check(line.size() < MAX_LINE)
+            line.write(next.toInt())
+        }
+        val decoded = line.toByteArray().decodeToString(throwOnInvalidSequence = true)
+        val obj = Json.parseToJsonElement(decoded) as? JsonObject ?: error("invalid record")
+        check(obj.toString() == decoded) { "expected compact JSON without duplicate keys" }
+        return obj
+    }
+}
+
+internal fun identity(session: LiveSession): JsonObject =
     buildJsonObject {
         put("pid", session.process.pid)
         put("startTicks", session.process.startTicks)
@@ -709,12 +723,12 @@ private fun identity(session: LiveSession): JsonObject =
         put("leafId", session.leaf?.value?.let(::JsonPrimitive) ?: JsonNull)
     }
 
-private data class Settlement(
+internal data class Settlement(
     val leaf: BranchLeafId,
     val text: String,
 )
 
-private fun JsonObject.verifiedSettlement(run: ChatRun): Settlement {
+internal fun JsonObject.verifiedSettlement(run: ChatRun): Settlement {
     check(string("kind") == "settled")
     val original = identity(run.session)
     check(this["acceptedIdentity"] == original)
@@ -726,13 +740,13 @@ private fun JsonObject.verifiedSettlement(run: ChatRun): Settlement {
     return Settlement(BranchLeafId(leaf), text)
 }
 
-private fun JsonObject.string(key: String): String {
+internal fun JsonObject.string(key: String): String {
     val value = this[key] as? JsonPrimitive ?: error("missing $key")
     check(value.isString)
     return value.contentOrNull ?: error("missing $key")
 }
 
-private class Submission(
+internal class Submission(
     private val request: RequestId,
     val token: String = UUID.randomUUID().toString(),
 ) {

@@ -52,6 +52,7 @@ internal fun TerminalPane(
     showKeyboard: Boolean = false,
     ownerScope: CoroutineScope? = null,
     openComposer: (TerminalComposerTarget) -> Unit = {},
+    imageOffer: () -> TerminalImageOffer? = { null },
     toolbar: @Composable ((() -> Unit)?, ((TerminalShortcut) -> Unit)?) -> Unit = { _, _ -> },
 ) {
     val textPixels = with(LocalDensity.current) { fontSize.toPx() }
@@ -79,7 +80,10 @@ internal fun TerminalPane(
     val pane = if (initial == null) null else remember(attach, target) { PaneAttachment(initial) }
     Column(modifier) {
         if (pane?.ready == true) {
-            toolbar({ openComposer(TerminalComposerTarget({ pane.ready }, pane::paste)) }, pane::sendShortcut)
+            toolbar(
+                { openComposer(TerminalComposerTarget({ pane.ready }, null, imageOffer(), pane::paste)) },
+                pane::sendShortcut,
+            )
         } else {
             toolbar(null, null)
         }

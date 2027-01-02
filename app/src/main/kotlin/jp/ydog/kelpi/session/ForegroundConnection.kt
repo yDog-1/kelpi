@@ -11,6 +11,8 @@ import jp.ydog.kelpi.inbox.InboxMetadata
 import jp.ydog.kelpi.inbox.InboxTracker
 import jp.ydog.kelpi.inbox.MemoryInboxMetadata
 import jp.ydog.kelpi.persistence.DraftController
+import jp.ydog.kelpi.terminal.TerminalImage
+import jp.ydog.kelpi.terminal.TerminalImageResult
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
@@ -385,11 +387,48 @@ internal class ForegroundConnection(
                 return client.sendInSpace(spaceId, session, request, text)
             }
 
+            override suspend fun supportsImage(route: ImageRoute): Boolean =
+                onImageLease(scope) {
+                    checkReady(scope)
+                    client.supportsImage(route).also { checkReady(scope) }
+                }
+
+            override suspend fun sendImage(
+                route: ImageRoute,
+                image: TerminalImage,
+                caption: String,
+                admit: () -> Boolean,
+            ): TerminalImageResult =
+                onImageLease(scope) {
+                    checkReady(scope)
+                    val caller = currentCoroutineContext()
+                    client.sendImage(route, image, caption) {
+                        synchronized(lock) {
+                            caller.ensureActive()
+                            checkReady(scope)
+                            admit()
+                        }
+                    }
+                }
+
             override suspend fun reconnect(session: LiveSession) {
                 checkReady(scope)
                 client.reconnect(session)
             }
         }
+
+    // A composer can outlive the live connection. Cancel its I/O when either owner is gone.
+    private suspend fun <T> onImageLease(
+        scope: CoroutineScope,
+        action: suspend () -> T,
+    ): T {
+        val job = scope.async(chatDispatcher) { runCatching { action() } }
+        return try {
+            job.await().getOrThrow()
+        } finally {
+            job.cancel()
+        }
+    }
 
     private suspend fun openTransport(command: Command): ByteStreamTransport {
         val context = currentCoroutineContext()
