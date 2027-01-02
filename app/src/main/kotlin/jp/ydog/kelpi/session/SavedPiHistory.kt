@@ -7,6 +7,8 @@ import jp.ydog.kelpi.history.HistoryReader
 import jp.ydog.kelpi.history.historyEntry
 import jp.ydog.kelpi.history.historyString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -35,7 +37,15 @@ private fun validHistoryName(name: String): Boolean =
 internal data class SavedHistoryFile(
     val name: String,
     val revision: String,
-)
+) {
+    // The remote reader checks this exact revision (including st_size) before and after its read.
+    val sizeBytes: Long? get() =
+        revision
+            .split(':')
+            .takeIf { it.size == 5 }
+            ?.get(2)
+            ?.toLongOrNull()
+}
 
 internal sealed interface SavedTranscript {
     data object Ambiguous : SavedTranscript
@@ -45,11 +55,15 @@ internal sealed interface SavedTranscript {
     ) : SavedTranscript
 }
 
-internal fun decodeSavedTranscript(bytes: ByteArray): SavedTranscript {
-    val (_, records) = HistoryReader.decodeHistoryRecords(bytes)
+internal fun decodeSavedTranscript(
+    bytes: ByteArray,
+    checkpoint: () -> Unit = {},
+): SavedTranscript {
+    val (_, records) = HistoryReader.decodeHistoryRecords(bytes, checkpoint)
     val seen = mutableSetOf<String>()
     val leaves = mutableSetOf<String>()
     for (entry in records) {
+        checkpoint()
         val id = requireNotNull(entry.historyString("id")).also { require(it.length in 1..1024) }
         val parent = if (entry["parentId"] == JsonNull) null else requireNotNull(entry.historyString("parentId"))
         require(parent == null || parent in seen)
@@ -60,15 +74,28 @@ internal fun decodeSavedTranscript(bytes: ByteArray): SavedTranscript {
     // V3 stores the graph, not the last active position. Even a single chain
     // may end beyond the point Pi navigated back to without writing another entry.
     // A linear file can be read as a retained path, not as the last active branch.
-    return if (leaves.size > 1) SavedTranscript.Ambiguous else SavedTranscript.RetainedPath(records.map(::historyEntry))
+    if (leaves.size > 1) return SavedTranscript.Ambiguous
+    return SavedTranscript.RetainedPath(
+        records.map {
+            checkpoint()
+            historyEntry(it)
+        },
+    )
 }
 
-/** One connection's pinned SSH opener. Neither operation starts Pi or opens a terminal. */
+/** One connection's pinned SSH opener. These operations never start Pi or open a terminal. */
 internal class SavedPiHistory(
+    private val checkConnection: () -> Unit = {},
+    private val exitedSuccessfully: suspend (ByteStreamTransport) -> Boolean = { (it as? SshExecTransport)?.awaitExit() == 0 },
     private val open: suspend (ForegroundConnection.Command.SavedHistory) -> ByteStreamTransport,
 ) {
-    suspend fun list(root: SavedHistoryRoot): List<SavedHistoryFile>? =
-        read(root, null, 256 * 1024)?.let { bytes ->
+    suspend fun list(root: SavedHistoryRoot): List<SavedHistoryFile>? = list(root) {}
+
+    private suspend fun list(
+        root: SavedHistoryRoot,
+        onBytes: (Int) -> Unit,
+    ): List<SavedHistoryFile>? =
+        read(root, null, 256 * 1024, onBytes)?.let { bytes ->
             val list = Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)) as JsonArray
             check(list.size <= 512)
             list
@@ -85,15 +112,39 @@ internal class SavedPiHistory(
         file: SavedHistoryFile,
     ): SavedTranscript? =
         withContext(Dispatchers.Default) {
-            read(root, file, HistoryReader.MAX_FILE_BYTES)?.let(::decodeSavedTranscript)
+            readTranscript(root, file, HistoryReader.MAX_FILE_BYTES) {}.also { checkConnection() }
         }
+
+    suspend fun search(
+        root: SavedHistoryRoot,
+        query: String,
+    ): SavedHistorySearchResult =
+        withContext(Dispatchers.Default) {
+            searchSavedHistory(
+                query,
+                list = { onBytes -> list(root, onBytes) },
+                load = { file, size, onBytes -> readTranscript(root, file, size, onBytes) },
+            ).also { checkConnection() }
+        }
+
+    private suspend fun readTranscript(
+        root: SavedHistoryRoot,
+        file: SavedHistoryFile,
+        limit: Int,
+        onBytes: (Int) -> Unit,
+    ): SavedTranscript? {
+        val context = currentCoroutineContext()
+        return read(root, file, limit, onBytes)?.let { decodeSavedTranscript(it, context::ensureActive) }
+    }
 
     private suspend fun read(
         root: SavedHistoryRoot,
         file: SavedHistoryFile?,
         limit: Int,
+        onBytes: (Int) -> Unit,
     ): ByteArray? =
         withTimeoutOrNull(15_000) {
+            checkConnection()
             val transport = open(ForegroundConnection.Command.SavedHistory(root, file))
             try {
                 val buffer = ByteArray(8192)
@@ -101,10 +152,13 @@ internal class SavedPiHistory(
                 while (true) {
                     val count = transport.read(buffer, 0, buffer.size)
                     if (count == -1) break
-                    check(count in 1..buffer.size && output.size() + count <= limit)
+                    check(count in 1..buffer.size)
+                    onBytes(count)
+                    check(output.size() + count <= limit)
                     output.write(buffer, 0, count)
                 }
-                check((transport as? SshExecTransport)?.awaitExit() == 0)
+                check(exitedSuccessfully(transport))
+                checkConnection()
                 output.toByteArray()
             } finally {
                 transport.close()

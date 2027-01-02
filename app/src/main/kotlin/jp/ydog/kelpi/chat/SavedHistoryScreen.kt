@@ -2,6 +2,7 @@ package jp.ydog.kelpi.chat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,14 +19,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import jp.ydog.kelpi.R
 import jp.ydog.kelpi.history.HISTORY_PAGE_SIZE
+import jp.ydog.kelpi.session.SAVED_HISTORY_QUERY_CHARS
 import jp.ydog.kelpi.session.SavedHistoryFile
 import jp.ydog.kelpi.session.SavedHistoryRoot
+import jp.ydog.kelpi.session.SavedHistorySearchResult
 import jp.ydog.kelpi.session.SavedPiHistory
 import jp.ydog.kelpi.session.SavedTranscript
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 
 @Composable
 internal fun SavedHistoryScreen(
@@ -64,35 +69,166 @@ internal fun SavedHistoryScreen(
             TextButton(enabled = valid, onClick = { allowed = SavedHistoryRoot.parse(path) }) {
                 Text(stringResource(R.string.history_allow))
             }
-            if (root != null) {
-                key(root) {
-                    var files by remember { mutableStateOf<List<SavedHistoryFile>?>(null) }
-                    var loading by remember { mutableStateOf(true) }
-                    LaunchedEffect(source, root) {
-                        files = readHistoryOrNull { source.list(root) }
-                        loading = false
-                    }
-                    when {
-                        loading -> {
-                            Text(stringResource(R.string.history_loading))
-                        }
+        }
+        if (root != null) {
+            key(source, root) {
+                SavedHistoryDirectory(source, root, file == null, Modifier.weight(1f)) { entry ->
+                    if (allowed === root && selection == null) selection = entry
+                }
+            }
+        }
+    }
+}
 
-                        files == null -> {
-                            Text(stringResource(R.string.history_saved_unavailable))
-                        }
+private class HistorySearchRequest(
+    val query: String,
+)
 
-                        files.orEmpty().isEmpty() -> {
-                            Text(stringResource(R.string.history_no_saved))
-                        }
+@Composable
+private fun SavedHistoryDirectory(
+    source: SavedPiHistory,
+    root: SavedHistoryRoot,
+    visible: Boolean,
+    modifier: Modifier,
+    onSelect: (SavedHistoryFile) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var request by remember { mutableStateOf<HistorySearchRequest?>(null) }
+    var result by remember { mutableStateOf<SavedHistorySearchResult?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    val submitted = request
+    LaunchedEffect(submitted) {
+        if (submitted != null) {
+            val found = readHistoryOrNull { source.search(root, submitted.query) }
+            ensureActive()
+            if (request === submitted) {
+                result = found
+                searching = false
+            }
+        }
+    }
+    if (!visible) return
 
-                        else -> {
-                            LazyColumn(Modifier.weight(1f)) {
-                                items(files.orEmpty(), key = { it.name }) { entry ->
-                                    TextButton(onClick = { selection = entry }) { Text(entry.name) }
-                                }
-                            }
-                        }
-                    }
+    val focus = LocalFocusManager.current
+    Column(modifier) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = {
+                if (it.length <= SAVED_HISTORY_QUERY_CHARS) {
+                    query = it
+                    request = null
+                    result = null
+                }
+            },
+            singleLine = true,
+            label = { Text(stringResource(R.string.history_search_query)) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row {
+            TextButton(
+                enabled = query.isNotBlank() && (submitted == null || !searching),
+                onClick = {
+                    focus.clearFocus()
+                    result = null
+                    searching = true
+                    request = HistorySearchRequest(query.trim())
+                },
+            ) { Text(stringResource(R.string.history_search)) }
+            if (submitted != null) {
+                TextButton(onClick = {
+                    request = null
+                    result = null
+                }) {
+                    Text(stringResource(if (searching) R.string.history_search_cancel else R.string.history_search_clear))
+                }
+            }
+        }
+        val found = result
+        when {
+            submitted != null && searching -> {
+                Text(stringResource(R.string.history_search_running))
+            }
+
+            submitted != null && found == null -> {
+                Text(stringResource(R.string.history_saved_unavailable))
+            }
+
+            submitted != null && found != null -> {
+                SavedHistoryHits(found) { hit ->
+                    if (request === submitted && result === found) onSelect(hit)
+                }
+            }
+
+            else -> {
+                // Browse afresh on return from the viewer or search. Search results keep their own revisions above.
+                SavedHistoryBrowse(source, root) { entry ->
+                    if (request == null) onSelect(entry)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedHistoryBrowse(
+    source: SavedPiHistory,
+    root: SavedHistoryRoot,
+    onSelect: (SavedHistoryFile) -> Unit,
+) {
+    var files by remember { mutableStateOf<List<SavedHistoryFile>?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(source, root) {
+        files = readHistoryOrNull { source.list(root) }
+        loading = false
+    }
+    val listed = files
+    when {
+        loading -> {
+            Text(stringResource(R.string.history_loading))
+        }
+
+        listed == null -> {
+            Text(stringResource(R.string.history_saved_unavailable))
+        }
+
+        listed.isEmpty() -> {
+            Text(stringResource(R.string.history_no_saved))
+        }
+
+        else -> {
+            LazyColumn {
+                items(listed, key = { it.name }) { entry ->
+                    TextButton(onClick = { onSelect(entry) }) { Text(entry.name) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedHistoryHits(
+    result: SavedHistorySearchResult,
+    onSelect: (SavedHistoryFile) -> Unit,
+) {
+    if (result.directoryUnavailable) {
+        Text(stringResource(R.string.history_saved_unavailable))
+        return
+    }
+    LazyColumn {
+        if (result.partial) {
+            item { Text(stringResource(R.string.history_search_partial)) }
+        }
+        if (result.skipped > 0 || result.ambiguous > 0) {
+            item { Text(stringResource(R.string.history_search_skipped, result.skipped, result.ambiguous)) }
+        }
+        if (result.hits.isEmpty()) {
+            item { Text(stringResource(R.string.history_search_no_matches)) }
+        }
+        items(result.hits, key = { it.file.name }) { hit ->
+            TextButton(onClick = { onSelect(hit.file) }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(hit.file.name)
+                    Text(hit.excerpt)
                 }
             }
         }

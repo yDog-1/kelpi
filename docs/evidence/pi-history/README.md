@@ -27,3 +27,27 @@ The ordinary APK from `141875b6b8ed9717f8eb89cb82a7cf13e97af96b` with the same S
 3. Reopened Alpha with its next initial page held at the guest. Immediately before leaving Alpha, the guest confirmed that the socket was open and 16 entries were withheld. Opened Beta and checked its distinct transcript. The guest attempted to release the Alpha response and observed that the Alpha socket had already closed. Beta still showed its own history, with no Alpha entry, reply, or failure notice. The model recorded one request total; neither reload nor navigation replayed it.
 
 Product checks and both cleanup checks passed with exit status 0. This was an EOF on a single in-flight history channel, not a host-wide outage.
+
+## Saved conversation search (#253)
+
+Search is explicit and uses only the current verified SSH connection and the one authorized directory. It matches text displayed by the saved viewer, case-insensitively, and returns one plain-text excerpt per matching file. The viewer rechecks that exact file's listed revision. Files with multiple retained branches are counted but not searched; the app does not choose a branch. Results are not kept after changing the directory or disconnecting.
+
+A request uses the existing bounded directory listing (up to 512 entries and 256 KiB of listing data), considers up to 32 listed files in listing order, and budgets 8 MiB of transcript data (at most 4 MiB per file), 12 matches, and 12 seconds. A truncated scan or skipped files can make a no-match result incomplete. An unavailable listing is reported separately.
+
+### Synthetic baseline
+
+`SavedHistorySearchTest` runs the real search, decoder and read-only Python helper against local synthetic files, with an exec adapter instead of SSH. A renderer-enabled JVM test run searched 24 files containing 1,183,267 bytes. It received 1,185,609 bytes of helper stdout (listing plus transcripts) in 1,091 ms, including helper launches and matching, but excluding SSH overhead. The request found one Japanese match and was not partial. This is a baseline, not a speed requirement or a live-host latency measurement.
+
+### Ordinary APK replay
+
+Candidate `eb5c561ac427ccfb5db6061f5fc19c64a0ed1bf6`, ordinary `:app:assembleDebug` APK SHA-256 `8a5545f1b07450e46ad557b03ce9f89d17d475aceaa3767f2c1223052c6e5736`, passed the ordinary APK packaging check. The replay used Android 16/API 36 (`BE2A.250530.026.F3`), emulator 37.3.9.0, and a private ADB server and loopback-only disposable OpenSSH guest with Core 0.1.23. The app used its ordinary launcher, a generated fixture key and a verified host pin. A disposable test keyboard entered the Japanese query into the actual search field.
+
+1. In the positive root, **Search this directory** for `海辺の合成記録` displayed its Japanese excerpt. Tapping `same-session.jsonl` opened the expected conversation and the existing read-only retained-path notice. There was no composer or terminal.
+2. The negative root contained the same filename and session ID but different text. Editing the authorized path immediately removed the positive result. Authorizing the negative root and explicitly repeating the query showed **No matches in the conversations searched** and no positive content. Reauthorizing the positive root and repeating the search restored the expected result.
+3. **Disconnect** with the search result visible removed it. Reconnecting and opening saved history did not restore the root authorization, query, or result. This replay did not switch between two live saved hosts; the JVM tests exercise separate pinned openers with identical root paths and filenames, and reject a late response after disconnect.
+
+The fixture accepted only Core connections and the expected history reads: two Core connections, six directory listings and four file reads. No Pi process or model was started, there were no terminals or Pi sockets, the authorization audit recorded no other app execs, and both file digests were unchanged. The product replay and the namespace and scratch cleanup checks exited successfully. The unchanged live paging and saved viewer behavior use the earlier #209 evidence above.
+
+### Browse refresh regression replay
+
+Candidate `4d81c3a1fcbea7e47936797d45d5e58a937ef66c`, ordinary renderer-enabled APK SHA-256 `d1fd106a0c5d195972ca8a17bdd20991879ab24a0365eb153f0df26a1cbf3eeb`, passed packaging validation and a focused replay on a fresh isolated lease with the same Android, emulator, and Core versions. While the app showed a synthetic transcript opened from the browse list, the fixture edited that file and added another. **Back** displayed the new file without reauthorizing the root, and reopening the original filename showed its updated text. After a search matched the revised file, the fixture changed it again while its transcript was open. **Back** retained the original search excerpt; selecting that hit reported the file unavailable rather than silently opening its newer revision. **Clear results** returned to the refreshed browse list, and opening the same filename there showed the latest text. The app's exec audit recorded one Core connection, five listings and seven file-read attempts, with no other execs, no terminals and no Pi sockets. The product and both cleanup checks passed.
