@@ -206,8 +206,10 @@ def replay(ssh_options):
         raise RuntimeError('Prepare did not reach the originally selected Slow endpoint')
     guest('stale-send image-cut')
     visible('Image target changed. This image was not sent.')
-    close_target()
+    # The dialog survives reconnect, but the old terminal screen does not.
+    tap('Cancel')
     visible('Connected')
+    visible('Select a session')
     open_target('Lost')
     ui.lookup('text', 'Choose image', enabled=True)
     close_target()
