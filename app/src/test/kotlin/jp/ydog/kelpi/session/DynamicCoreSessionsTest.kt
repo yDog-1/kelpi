@@ -6,12 +6,15 @@ import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
 import jp.ydog.kelpi.chat.ChatController
 import jp.ydog.kelpi.chat.ChatViewState
+import jp.ydog.kelpi.chat.PaneRoute
 import jp.ydog.kelpi.chat.Phase
 import jp.ydog.kelpi.chat.SpaceScope
 import jp.ydog.kelpi.inbox.InboxStatus
 import jp.ydog.kelpi.inbox.liveInboxRows
 import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.InMemoryDraftPersistence
+import jp.ydog.kelpi.terminal.TerminalImage
+import jp.ydog.kelpi.terminal.TerminalImageResult
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellableContinuation
@@ -53,11 +56,57 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.util.Base64
 import java.util.PriorityQueue
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.resume
 
 class DynamicCoreSessionsTest {
+    @Test
+    fun imageCannotSubmitWhenPaneIsReplacedAfterPrepareEvenInSameSpaceAndOnSamePi() =
+        runBlocking {
+            val core = DiscoveryCore(listOf(record("t1", 42)))
+            val original =
+                """{"spaces":[{"id":"s1","name":"Work","tabs":[{"id":"t","name":"Chat","root":
+                {"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"""
+            core.document = original
+            val writes = mutableListOf<String>()
+            withSessions(
+                core,
+                setOf(42),
+                writes = writes,
+                imageCapability = true,
+                imageReply = { request ->
+                    assertEquals("image-prepare-v1", request["op"]?.jsonPrimitive?.content)
+                    core.document = original.replace("\"id\":\"p\"", "\"id\":\"different-pane\"")
+                    """{"kind":"image-prepared","version":4,"confirmation":"01234567-1234-4123-8123-0123456789ab"}""" + "\n"
+                },
+            ) { client ->
+                val session = checkNotNull(resolved(client).single().chat)
+                withTimeout(2_000) { client.layout.first { it.current } }
+                val route = ImageRoute(session, "s1", PaneRoute("s1", "t", "p", session.terminal.id))
+                assertTrue(client.supportsImage(route))
+                val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+                val image = checkNotNull(TerminalImage.read(Base64.getDecoder().decode(png).inputStream()))
+                val result = client.sendImage(route, image, "do not send") { error("Retired pane must not claim admission") }
+                assertEquals(TerminalImageResult.NotSent, result)
+                assertFalse(client.supportsImage(route))
+                val operations =
+                    writes
+                        .map {
+                            Json
+                                .parseToJsonElement(it)
+                                .jsonObject["op"]
+                                ?.jsonPrimitive
+                                ?.content
+                        }.filter {
+                            it !=
+                                "identity"
+                        }
+                assertEquals(listOf("image-prepare-v1"), operations)
+            }
+        }
+
     @Test
     fun layoutUpdatesWithExternalDocumentAndTerminalMembership() =
         runBlocking {
@@ -2845,6 +2894,8 @@ class DynamicCoreSessionsTest {
         timeoutMillis: Long = 12_000,
         nowMillis: (() -> Long)? = null,
         backgroundDispatcher: CoroutineDispatcher? = null,
+        imageCapability: Boolean = false,
+        imageReply: ((JsonObject) -> String)? = null,
         test: suspend CoroutineScope.(SessionClient) -> Unit,
     ) {
         val context = if (backgroundDispatcher == null) coroutineContext else coroutineContext + backgroundDispatcher
@@ -2860,6 +2911,8 @@ class DynamicCoreSessionsTest {
                 identityTerminal(pid),
                 identityLeaf(pid),
                 activity = identityActivity(pid),
+                imageCapability = imageCapability,
+                turnReply = imageReply,
             )
         }
         try {
@@ -3146,11 +3199,18 @@ private class IdentityReply(
     private val turnReply: ((JsonObject) -> String)? = null,
     private val awaitTurnEnd: suspend () -> Unit = {},
     activity: JsonPrimitive? = null,
+    imageCapability: Boolean = false,
 ) : ByteStreamTransport {
+    private val imageFields =
+        if (imageCapability) {
+            """"attachPermit":"12345678-1234-4123-8123-123456789abc","capabilities":{"image-prompt-v1":"image-prompt-v1"},"""
+        } else {
+            ""
+        }
     private var bytes =
         (
             """{"kind":"identity","bridge":"kelpi-streamlocal-v1","version":4,""" +
-                (activity?.let { """"activity":$it,""" }.orEmpty()) +
+                imageFields + (activity?.let { """"activity":$it,""" }.orEmpty()) +
                 """"terminal":${JsonPrimitive(terminal)},"identity":{"pid":$pid,"startTicks":"$startTicks",""" +
                 """"sessionId":${JsonPrimitive(sessionId)},"leafId":${JsonPrimitive(leaf)}}}""" + "\n"
         ).encodeToByteArray()

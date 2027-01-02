@@ -193,6 +193,19 @@ def answer(state, scope, prompt):
     raise RuntimeError('Missing prompt-specific finished answer')
 
 
+def save_and_connect():
+    for _ in range(3):
+        button = find(nodes(), 'text', 'Save & Connect', True)
+        if button:
+            tap(button)
+            break
+        shell('input swipe 450 1580 450 650 450')
+    else:
+        raise RuntimeError('Save & Connect not enabled/visible')
+    lookup('text', 'Connected')
+    lookup('text', 'Select a session')
+
+
 def main():
     command, *args = sys.argv[1:]
     if command == 'start' and not args:
@@ -223,16 +236,7 @@ def main():
         raise RuntimeError('Generated public key was not visible')
     elif command == 'connect' and len(args) == 2:
         address, space = args
-        for _ in range(3):
-            button = find(nodes(), 'text', 'Save & Connect', True)
-            if button:
-                tap(button)
-                break
-            shell('input swipe 450 1580 450 650 450')
-        else:
-            raise RuntimeError('Save & Connect not enabled/visible')
-        lookup('text', 'Connected')
-        lookup('text', 'Select a session')
+        save_and_connect()
         lookup('text', address)
         select_scope(space)
         select_terminal(address)

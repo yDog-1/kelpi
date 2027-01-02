@@ -15,6 +15,7 @@ internal fun OrdinaryConnectedScreen(
     chat: ChatController,
     ownerScope: CoroutineScope,
     composerHost: TerminalComposerHost? = null,
+    imageAuthorized: (() -> Boolean)? = null,
     onInbox: () -> Unit,
 ) {
     ConnectedBrowser(chat, onInbox)

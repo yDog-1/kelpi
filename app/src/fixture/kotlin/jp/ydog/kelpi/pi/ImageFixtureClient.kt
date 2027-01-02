@@ -77,7 +77,7 @@ internal class ImageFixtureClient(
                         wire.write(frame("identity"))
                         val reply = wire.read()
                         reply.requireRecord("identity")
-                        require(reply.string("bridge") == "kelpi-streamlocal-v1" && reply.string("terminal") == terminal)
+                        require(reply.fixtureString("bridge") == "kelpi-streamlocal-v1" && reply.fixtureString("terminal") == terminal)
                         // #244 advertises this exact schema only while Pi owns the foreground and can accept an image.
                         require(reply.objectField("capabilities")[IMAGE_OP] == JsonPrimitive(IMAGE_OP))
                         Attachment(reply.readIdentity("identity"), reply.uuid("attachPermit"))
@@ -173,7 +173,7 @@ private data class Binding(
 ) {
     fun verify(reply: JsonObject) {
         require(reply["version"] == JsonPrimitive(VERSION))
-        require(reply.string("requestId") == requestId && reply.string("token") == token)
+        require(reply.fixtureString("requestId") == requestId && reply.fixtureString("token") == token)
     }
 }
 
@@ -211,15 +211,15 @@ private class Wire(
         val accepted = read()
         accepted.requireRecord("accepted")
         binding.verify(accepted)
-        val userEntry = accepted.string("userEntryId")
+        val userEntry = accepted.fixtureString("userEntryId")
         require(JsonPrimitive(userEntry) != original["leafId"])
         val streamed = StringBuilder()
         while (true) {
             val reply = read()
             binding.verify(reply)
-            when (reply.string("kind")) {
+            when (reply.fixtureString("kind")) {
                 "delta" -> {
-                    val delta = reply.string("text")
+                    val delta = reply.fixtureString("text")
                     require(delta.length <= REQUEST_BYTES - streamed.length)
                     streamed.append(delta)
                 }
@@ -228,11 +228,11 @@ private class Wire(
                     require(reply.readIdentity("acceptedIdentity") == original)
                     val settled = reply.readIdentity("settledIdentity")
                     require(settled - "leafId" == original - "leafId")
-                    val leaf = settled.string("leafId")
+                    val leaf = settled.fixtureString("leafId")
                     require(JsonPrimitive(leaf) != original["leafId"] && leaf != userEntry)
                     val image = reply.objectField("image")
-                    require(image.string("userEntryId") == userEntry)
-                    val assistantEntry = image.string("assistantEntryId")
+                    require(image.fixtureString("userEntryId") == userEntry)
+                    val assistantEntry = image.fixtureString("assistantEntryId")
                     require(assistantEntry != userEntry && JsonPrimitive(assistantEntry) != original["leafId"])
                     val text = (reply["text"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                     require(text != null && text.length <= REQUEST_BYTES && text.startsWith(streamed))
@@ -272,11 +272,11 @@ private fun JsonObject.requireRecord(kind: String) {
 
 private fun JsonObject.objectField(key: String): JsonObject = requireNotNull(this[key] as? JsonObject)
 
-private fun JsonObject.string(key: String): String =
+private fun JsonObject.fixtureString(key: String): String =
     requireNotNull((this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotEmpty() })
 
 private fun JsonObject.uuid(key: String): String =
-    string(key).also {
+    fixtureString(key).also {
         val uuid = UUID.fromString(it)
         require(uuid.toString() == it && uuid.version() == 4 && uuid.variant() == 2)
     }
@@ -286,8 +286,8 @@ private fun JsonObject.readIdentity(key: String): JsonObject =
         require(identity.keys == setOf("pid", "startTicks", "sessionId", "leafId"))
         val pid = (identity["pid"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
         require(pid != null && pid > 0 && identity["pid"] == JsonPrimitive(pid))
-        val start = identity.string("startTicks")
+        val start = identity.fixtureString("startTicks")
         require(start.all { it in '0'..'9' })
-        identity.string("sessionId")
-        if (identity["leafId"] != JsonNull) identity.string("leafId")
+        identity.fixtureString("sessionId")
+        if (identity["leafId"] != JsonNull) identity.fixtureString("leafId")
     }

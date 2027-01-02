@@ -4,11 +4,11 @@ umask 077
 ulimit -c 0
 if [[ ${1:-} != inner ]]; then
   scenario=stale
-  if [[ $# == 2 && ( $2 == hidden || $2 == review || $2 == live || $2 == subscription ) ]]; then
+  if [[ $# == 2 && ( $2 == hidden || $2 == review || $2 == live || $2 == subscription || $2 == image ) ]]; then
     scenario=$2
     set -- "$1"
   fi
-  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [subscription|hidden|review|live]' >&2; exit 2; }
+  [[ $# == 1 && $EUID != 0 ]] || { echo 'Run unprivileged: bash replay.sh /path/to/app-debug.apk [subscription|hidden|review|live|image]' >&2; exit 2; }
   : "${W01_NIXPKGS:?}" "${W01_CORE:?}" "${W01_HERDR:?}" "${W01_PI:?}" "${W01_PYTHON:?}" "${W01_XVFB:?}" "${W01_MESA:?}" "${ANDROID_HOME:?}" "${W01_EMULATOR:?}" "${W01_IMAGE:?}"
   [[ $W01_NIXPKGS == /nix/store/* && $W01_CORE == /nix/store/* && $W01_HERDR == /nix/store/* && $W01_PI == /nix/store/* && $W01_PYTHON == /nix/store/* && $W01_XVFB == /nix/store/* && $W01_MESA == /nix/store/* ]]
   [[ $("$W01_CORE/bin/hc" --version) == 'hc 0.1.23' ]]
@@ -43,7 +43,11 @@ if [[ ${1:-} != inner ]]; then
   mkdir fixture
   cp "$src/../../s04-view/fixture.py" fixture/s04.py
   cp "$src"/{fixture.py,model.py} fixture/
-  if [[ $scenario == live ]]; then
+  if [[ $scenario == image ]]; then
+    cp "$src/../../248/replay.py" .
+    cp "$src/../../terminal-paste-capture.py" fixture/paste.py
+    python3 -B replay.py instrument "$src/../../../../host/pi/kelpi-bridge.ts" > bridge.ts
+  elif [[ $scenario == live ]]; then
     python3 -B "$src/../../b02/instrument-bridge.py" "$src/../../../../host/pi/kelpi-bridge.ts" > bridge.ts
     cp "$src/../../b02/check-bridge-audit.py" .
   else
@@ -129,7 +133,9 @@ done
 ssh-keygen -lf server.pub >/dev/null
 lease_verify_vm
 ssh_guest() { timeout 120 ssh "${sshopt[@]}" w01@127.0.0.1 "$@"; }
-if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; stale-send start' > fixture.json; then
+start_command='stale-send start'
+if [[ $scenario == image ]]; then start_command='stale-send start image'; fi
+if ! ssh_guest 'set -eu; test "$(id -u)" -ne 0; test "$HOME" = /home/w01; test "$XDG_RUNTIME_DIR" = /run/w01-core; test -z "${HC_SOCKET-}${HC_SESSION-}"; test "$(hc --version)" = "hc 0.1.23"; test "$(herdr-app --version)" = "herdr-app 0.1.21"; test "$(pi --version)" = "1.10.0"; '"$start_command" > fixture.json; then
   ssh_guest 'for f in ~/.w01-stale-send/xvfb.log ~/.w01-stale-send/desktop.log; do echo "Guest setup log: ${f##*/}"; tail -n 15 "$f" 2>/dev/null || :; done' || :
   exit 1
 fi
@@ -175,7 +181,16 @@ fingerprint=$(ssh-keygen -lf kelpi.pub | cut -d' ' -f2)
 if [[ $scenario == subscription ]]; then
   ssh_guest 'touch ~/.w01-stale-send/subscription-mode'
 fi
+if [[ $scenario == image ]]; then handler=reconnect; fi
 printf 'command="stale-send %s" %s\n' "$handler" "$(<kelpi.pub)" | ssh_guest 'umask 077; mkdir -p ~/.ssh; cat > ~/.ssh/authorized_keys'
+if [[ $scenario == image ]]; then
+  python3 -B replay.py run "${sshopt[@]}"
+  product='PASS: ordinary saved-host picker, image admission and receipts, and raw PTY paste'
+  app_cleanup_failed=0
+  "${device[@]}" uninstall jp.ydog.kelpi || app_cleanup_failed=1
+  ssh_guest 'stale-send stop' || app_cleanup_failed=1
+  exit
+fi
 python3 ui.py connect "$address" "$space"
 control=w01control$(date +%s%N)
 if [[ $scenario == hidden || $scenario == review || $scenario == live ]]; then

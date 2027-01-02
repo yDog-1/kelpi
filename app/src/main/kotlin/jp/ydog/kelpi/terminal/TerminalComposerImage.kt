@@ -14,12 +14,16 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal fun interface TerminalImageTarget {
     suspend fun send(
@@ -31,15 +35,22 @@ internal fun interface TerminalImageTarget {
 
 internal enum class TerminalImageResult { Sent, NotSent, DeliveryUnknown }
 
-internal class TerminalImage private constructor() {
-    val pngBase64: String get() = SYNTHETIC_PNG
+internal fun validImageCaption(caption: String): Boolean =
+    caption.length <= 1024 && '\u0000' !in caption && Charsets.UTF_8.newEncoder().canEncode(caption) &&
+        caption.encodeToByteArray().size <= 1024
 
+internal class TerminalImage private constructor(
+    val pngBase64: String,
+) {
     companion object {
         private const val SYNTHETIC_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
         private val expected = Base64.getDecoder().decode(SYNTHETIC_PNG)
 
-        fun read(stream: InputStream): TerminalImage? {
-            val bytes = ByteArray(expected.size + 1)
+        fun read(
+            stream: InputStream,
+            fixture: Boolean = true,
+        ): TerminalImage? {
+            val bytes = ByteArray((if (fixture) expected.size else MAX_PNG_BYTES) + 1)
             var count = 0
             while (count < bytes.size) {
                 val read = stream.read(bytes, count, bytes.size - count)
@@ -47,7 +58,18 @@ internal class TerminalImage private constructor() {
                 if (read == 0) return null
                 count += read
             }
-            return if (count == expected.size && expected.indices.all { bytes[it] == expected[it] }) TerminalImage() else null
+            if (fixture) {
+                return if (count == expected.size &&
+                    expected.indices.all { bytes[it] == expected[it] }
+                ) {
+                    TerminalImage(SYNTHETIC_PNG)
+                } else {
+                    null
+                }
+            }
+            if (count > MAX_PNG_BYTES) return null
+            val png = bytes.copyOf(count)
+            return if (supportedTerminalPng(png)) TerminalImage(Base64.getEncoder().encodeToString(png)) else null
         }
     }
 }
@@ -69,8 +91,9 @@ internal class TerminalComposerImages(
     fun open(
         destination: TerminalImageTarget,
         available: () -> Boolean,
+        fixture: Boolean = true,
     ) {
-        session = Session(++serial, destination, available, scope)
+        session = Session(++serial, destination, available, scope, fixture)
     }
 
     fun close() {
@@ -93,7 +116,9 @@ internal class TerminalComposerImages(
         private val destination: TerminalImageTarget,
         private val available: () -> Boolean,
         private val scope: CoroutineScope,
+        val fixture: Boolean,
     ) {
+        private var reading: Job? = null
         private val current get() = !invalidated && available()
         private var invalidated by mutableStateOf(false)
         private var selection by mutableStateOf<Selection>(Selection.Empty)
@@ -108,7 +133,7 @@ internal class TerminalComposerImages(
             }
         val showCaption get() = selection is Selection.Attached || sending || selection == Selection.Unconfirmed
         val editable get() = selection is Selection.Attached && current
-        private val captionFits get() = caption.toByteArray(Charsets.UTF_8).size <= 1_024
+        private val captionFits get() = validImageCaption(caption)
         val canSend get() = editable && captionFits
         val canPick get() = current && selection == Selection.Empty
         val message: String?
@@ -131,7 +156,7 @@ internal class TerminalComposerImages(
                     }
 
                     editable && !captionFits -> {
-                        "Caption must be at most 1,024 UTF-8 bytes."
+                        "Use valid text without NUL and at most 1,024 UTF-8 bytes for the caption."
                     }
 
                     else -> {
@@ -141,6 +166,7 @@ internal class TerminalComposerImages(
 
         fun invalidate() {
             (selection as? Selection.Sending)?.revoke()
+            reading?.cancel()
             invalidated = true
             when (selection) {
                 is Selection.Sending, Selection.Unconfirmed, Selection.UnconfirmedText, Selection.Sent -> {
@@ -168,22 +194,36 @@ internal class TerminalComposerImages(
         }
 
         fun finishPick(load: (suspend () -> TerminalImage?)?) {
-            if (!current || selection != Selection.Picking) return
+            if (selection != Selection.Picking) return
+            if (!current) {
+                invalidate()
+                return
+            }
             if (load == null) {
                 selection = Selection.Empty
                 return
             }
             selection = Selection.Reading
-            scope.launch {
-                val image = load()
-                if (!current || selection != Selection.Reading) return@launch
-                if (image == null) {
-                    selection = Selection.Empty
-                    notice = "Only the fixture’s synthetic PNG is accepted. No image was sent."
-                } else {
-                    selection = Selection.Attached(image)
+            reading =
+                scope.launch {
+                    val image = load()
+                    if (selection != Selection.Reading) return@launch
+                    if (!current) {
+                        invalidate()
+                        return@launch
+                    }
+                    if (image == null) {
+                        selection = Selection.Empty
+                        notice =
+                            if (fixture) {
+                                "Only the fixture’s synthetic PNG is accepted. No image was sent."
+                            } else {
+                                "Use a metadata-free RGB or RGBA PNG (up to 40 KiB and 1,024 × 1,024). No image was sent."
+                            }
+                    } else {
+                        selection = Selection.Attached(image)
+                    }
                 }
-            }
         }
 
         fun editCaption(text: String) {
@@ -221,12 +261,13 @@ internal class TerminalComposerImages(
                         if (!current) {
                             TerminalImageResult.NotSent
                         } else {
-                            destination.send(selected.image, text, attempt::claim)
+                            destination.send(selected.image, text) { current && attempt.claim() }
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
+                    } catch (_: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        attempt.failure()
                     } catch (_: Exception) {
-                        TerminalImageResult.DeliveryUnknown
+                        attempt.failure()
                     }
                 when (result) {
                     TerminalImageResult.Sent -> {
@@ -260,11 +301,15 @@ internal class TerminalComposerImages(
 
         class Sending : Selection {
             // A claim and invalidation contend on the same pending attempt.
-            private val pending = AtomicBoolean(true)
+            private enum class Claim { Pending, Claimed, Revoked }
 
-            fun claim() = pending.compareAndSet(true, false)
+            private val claim = AtomicReference(Claim.Pending)
 
-            fun revoke() = pending.set(false)
+            fun claim() = claim.compareAndSet(Claim.Pending, Claim.Claimed)
+
+            fun revoke() = claim.compareAndSet(Claim.Pending, Claim.Revoked)
+
+            fun failure() = if (claim.get() == Claim.Claimed) TerminalImageResult.DeliveryUnknown else TerminalImageResult.NotSent
         }
 
         data object Sent : Selection
@@ -286,13 +331,15 @@ internal fun TerminalComposerImagePicker(
             session.finishPick(
                 uri?.let {
                     {
-                        withContext(Dispatchers.IO) {
-                            try {
-                                resolver.openInputStream(uri)?.use(TerminalImage::read)
-                            } catch (_: IOException) {
-                                null
-                            } catch (_: SecurityException) {
-                                null
+                        withTimeoutOrNull(5_000) {
+                            runInterruptible(Dispatchers.IO) {
+                                try {
+                                    resolver.openInputStream(uri)?.use { TerminalImage.read(it, session.fixture) }
+                                } catch (_: IOException) {
+                                    null
+                                } catch (_: SecurityException) {
+                                    null
+                                }
                             }
                         }
                     }
@@ -300,7 +347,7 @@ internal fun TerminalComposerImagePicker(
             )
         }
     if (session.showCaption) {
-        Text("Fixture PNG")
+        Text(if (session.fixture) "Fixture PNG" else "Selected PNG")
         if (session.editable) TextButton(onClick = session::remove) { Text("Remove image") }
         if (!session.editable && !session.sending) TextButton(onClick = session::backToText) { Text("Back to text") }
     } else {

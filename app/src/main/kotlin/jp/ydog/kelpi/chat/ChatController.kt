@@ -9,6 +9,7 @@ import jp.ydog.kelpi.persistence.DraftController
 import jp.ydog.kelpi.persistence.DraftState
 import jp.ydog.kelpi.session.ChatRun
 import jp.ydog.kelpi.session.ChatSessionKey
+import jp.ydog.kelpi.session.ImageRoute
 import jp.ydog.kelpi.session.InventoryFreshness
 import jp.ydog.kelpi.session.LayoutState
 import jp.ydog.kelpi.session.LiveSession
@@ -24,6 +25,9 @@ import jp.ydog.kelpi.session.TerminalAttach
 import jp.ydog.kelpi.session.TerminalId
 import jp.ydog.kelpi.session.TextCompleteness
 import jp.ydog.kelpi.session.hasPaneMembership
+import jp.ydog.kelpi.terminal.TerminalImageOffer
+import jp.ydog.kelpi.terminal.TerminalImageResult
+import jp.ydog.kelpi.terminal.TerminalImageTarget
 import jp.ydog.kelpi.transport.HostTrustFailure
 import jp.ydog.kelpi.transport.HostTrustState
 import kotlinx.coroutines.CancellationException
@@ -197,6 +201,43 @@ internal class ChatController(
                 }
             }
         }
+
+    fun terminalImageOffer(destination: TerminalDestination): TerminalImageOffer? {
+        val view = currentView()
+        val session = view.sessions.singleOrNull { it.terminal == destination.target }?.chat ?: return null
+        val pane = (destination as? TerminalDestination.Pane)?.route
+        if (pane == null && view.option?.chat != session) return null
+        val space = pane?.space ?: (view.selectedScope as? SpaceScope.Space)?.id
+        val route = ImageRoute(session, space, pane)
+
+        fun current(): Boolean {
+            if (!scope.isActive || trust.value.trustFailure != null || view.selectionEpoch != local.value.selectionEpoch ||
+                client.inventoryFreshness.value != InventoryFreshness.CURRENT ||
+                client.sessions.value
+                    .singleOrNull { it.terminal == destination.target }
+                    ?.chat != session
+            ) {
+                return false
+            }
+            val layout = client.layout.value
+            return when {
+                pane != null -> layout.current && paneMap(layout.snapshot, client.sessions.value).any { it.route == pane }
+                space != null -> layout.current && layout.snapshot?.hasPaneMembership(space, destination.target.id.value) == true
+                else -> true
+            }
+        }
+        if (!current()) return null
+        return TerminalImageOffer(::current, combine(state, client.layout) { _, _ -> current() }) {
+            if (!current() || !client.supportsImage(route) || !current()) return@TerminalImageOffer null
+            TerminalImageTarget { image, caption, admit ->
+                if (!current()) {
+                    TerminalImageResult.NotSent
+                } else {
+                    client.sendImage(route, image, caption) { current() && admit() }
+                }
+            }
+        }
+    }
 
     fun select(terminal: TerminalId) {
         val flat = currentView().groups.first()

@@ -1,6 +1,7 @@
 package jp.ydog.kelpi.terminal
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -140,6 +141,76 @@ class TerminalComposerImageTest {
             assertEquals(listOf("original text draft"), pasted)
             assertEquals(listOf(PNG to "caption 日本語"), delivered)
         }
+
+    @Test
+    fun installedOfferChecksCapabilityAndRetiresPickerWithoutChangingTextDraft() =
+        runBlocking {
+            val host = TerminalComposerHost(this)
+            val current = MutableStateFlow(true)
+            val discovered = CompletableDeferred<TerminalImageTarget?>()
+            val pasted = mutableListOf<String>()
+            val offer = TerminalImageOffer({ current.value }, current) { discovered.await() }
+            host.open(
+                TerminalComposerTarget({ true }, null, offer) {
+                    pasted += it
+                    TerminalPasteResult.Sent
+                },
+            )
+            host.edit("existing draft")
+            assertEquals("Checking whether this Pi accepts images…", host.imageCapabilityMessage)
+            assertNull(host.images.session)
+            discovered.complete(TerminalImageTarget { _, _, _ -> error("Unexpected image send") })
+            yield()
+            val session = checkNotNull(host.images.session)
+            assertNull(host.imageCapabilityMessage)
+            assertFalse(session.fixture)
+            check(session.beginPick())
+            current.value = false
+            session.finishPick { error("Stale picker must never read the selected file") }
+            current.value = true
+            assertFalse(session.canPick)
+            assertFalse(session.canSend)
+            assertEquals("existing draft", host.draft)
+            host.send()
+            yield()
+            assertEquals(listOf("existing draft"), pasted)
+        }
+
+    @Test
+    fun unsupportedOfferReportsCompletedDecisionAndLeavesTextAvailable() =
+        runBlocking {
+            val host = TerminalComposerHost(this)
+            val current = MutableStateFlow(true)
+            val discovered = CompletableDeferred<TerminalImageTarget?>()
+            val pasted = mutableListOf<String>()
+            val offer = TerminalImageOffer({ current.value }, current) { discovered.await() }
+            host.open(
+                TerminalComposerTarget({ true }, null, offer) {
+                    pasted += it
+                    TerminalPasteResult.Sent
+                },
+            )
+            host.edit("ordinary paste")
+            assertEquals("Checking whether this Pi accepts images…", host.imageCapabilityMessage)
+            discovered.complete(null)
+            yield()
+            assertEquals("Image input is unavailable for this Pi.", host.imageCapabilityMessage)
+            assertNull(host.images.session)
+            host.send()
+            yield()
+            assertEquals(listOf("ordinary paste"), pasted)
+            assertNull(host.imageCapabilityMessage)
+        }
+
+    @Test
+    fun installedPngValidationRejectsTrailingBytesCorruptionAndOversize() {
+        val bytes = Base64.getDecoder().decode(PNG)
+        assertNotNull(TerminalImage.read(bytes.inputStream(), fixture = false))
+        assertNull(TerminalImage.read((bytes + byteArrayOf(0)).inputStream(), fixture = false))
+        assertNull(TerminalImage.read(bytes.copyOf(MAX_PNG_BYTES + 1).inputStream(), fixture = false))
+        bytes[bytes.lastIndex] = 0
+        assertNull(TerminalImage.read(bytes.inputStream(), fixture = false))
+    }
 
     @Test
     fun onlyExactFixturePngCanBecomeAnAttachment() {

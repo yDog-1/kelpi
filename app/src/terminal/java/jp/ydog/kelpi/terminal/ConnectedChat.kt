@@ -34,6 +34,7 @@ internal fun ConnectedChat(
     chat: ChatController,
     ownerScope: CoroutineScope,
     openComposer: (TerminalComposerTarget) -> Unit,
+    imageAuthorized: (() -> Boolean)?,
     onInbox: () -> Unit,
 ) {
     var target by remember(chat) { mutableStateOf<TerminalDestination?>(null) }
@@ -43,7 +44,16 @@ internal fun ConnectedChat(
     } else {
         BackHandler { target = null }
         val destinationAttach = remember(attach, chat, terminal) { chat.terminalAttachFor(terminal, attach) }
-        TerminalScreen(destinationAttach, terminal, ownerScope, openComposer, onBack = { target = null })
+        val openImage = {
+            if (imageAuthorized?.invoke() != true) {
+                null
+            } else {
+                chat.terminalImageOffer(terminal)?.let { offer ->
+                    TerminalImageOffer({ imageAuthorized() && offer.current() }, offer.validity, offer.discover)
+                }
+            }
+        }
+        TerminalScreen(destinationAttach, terminal, ownerScope, openComposer, openImage, onBack = { target = null })
     }
 }
 
@@ -53,6 +63,7 @@ private fun TerminalScreen(
     terminal: TerminalDestination,
     ownerScope: CoroutineScope,
     openComposer: (TerminalComposerTarget) -> Unit,
+    imageOffer: () -> TerminalImageOffer?,
     onBack: () -> Unit,
 ) {
     var keyboard by remember(terminal) { mutableStateOf(false) }
@@ -76,6 +87,7 @@ private fun TerminalScreen(
             showKeyboard = keyboard,
             ownerScope = ownerScope,
             openComposer = openComposer,
+            imageOffer = imageOffer,
             toolbar = { compose, sendShortcut ->
                 FlowRow(Modifier.fillMaxWidth()) {
                     Button(onClick = onBack) { Text("Back to chat") }

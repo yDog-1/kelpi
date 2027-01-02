@@ -9,6 +9,7 @@ import jp.ydog.herdr.kt.rpc.generated.TerminalGetRpc
 import jp.ydog.herdr.kt.rpc.generated.TerminalListRpc
 import jp.ydog.herdr.kt.session.HerdrSession
 import jp.ydog.herdr.kt.transport.ByteStreamTransport
+import jp.ydog.kelpi.chat.paneMap
 import jp.ydog.kelpi.history.HistoryCursor
 import jp.ydog.kelpi.history.HistoryDirection
 import jp.ydog.kelpi.history.LiveHistoryResult
@@ -17,6 +18,10 @@ import jp.ydog.kelpi.pi.PiBridgeHost
 import jp.ydog.kelpi.pi.PiHistoryEvidence
 import jp.ydog.kelpi.pi.PiSessionClient
 import jp.ydog.kelpi.pi.discoverPiAttachment
+import jp.ydog.kelpi.pi.submitPiImage
+import jp.ydog.kelpi.pi.supportsImage
+import jp.ydog.kelpi.terminal.TerminalImage
+import jp.ydog.kelpi.terminal.TerminalImageResult
 import jp.ydog.kelpi.transport.HostTrustFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1043,6 +1048,80 @@ internal class DynamicCoreSessions private constructor(
     ): Boolean =
         verifiedChats[verified.session.terminal] === verified &&
             (!watchesInventory || spaceId == null || layoutRevision == watchedLayoutRevision)
+
+    private fun imageRouteCurrent(route: ImageRoute): Boolean =
+        !core.isClosed && inventoryFreshness.value == InventoryFreshness.CURRENT &&
+            verifiedChats[route.session.terminal]?.session == route.session &&
+            runs.value[route.session.key]?.let { it is ChatRun.Settled } != false &&
+            (route.spaceId == null || layout.value.current)
+
+    private suspend fun imageAttachment(route: ImageRoute): PiAttachment? =
+        revalidateForAction { selected(route.session.terminal) }?.attachment?.takeIf { it.supportsImage(route.session) }
+
+    private suspend fun verifyImageRoute(route: ImageRoute): Boolean {
+        val space = route.spaceId ?: return route.pane == null
+        val target = route.session.terminal
+        val pane = route.pane ?: return verifySpaceMembership(space, target)
+        return try {
+            withTimeoutOrNull(5_000) {
+                val terminal = TerminalGetRpc.get(core, target.id.value)
+                if (terminal.address != target.id.value || terminal.state != "live") return@withTimeoutOrNull false
+                val document = DocGetRpc.get(core, "herdr-app").value
+                val snapshot = HerdrAppLayout.resolve(listOf(terminal), document)
+                pane.space == space && pane.terminal == target.id &&
+                    paneMap(snapshot, listOf(SessionOption(target, route.session))).any { it.route == pane }
+            } == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: HostTrustFailure) {
+            throw failure
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override suspend fun supportsImage(route: ImageRoute): Boolean =
+        withTimeoutOrNull(12_000) {
+            stateLock.withLock { imageRouteCurrent(route) } && imageAttachment(route) != null && verifyImageRoute(route) &&
+                stateLock.withLock { imageRouteCurrent(route) }
+        } == true
+
+    override suspend fun sendImage(
+        route: ImageRoute,
+        image: TerminalImage,
+        caption: String,
+        admit: () -> Boolean,
+    ): TerminalImageResult {
+        val deadline = SendDeadline(nowMillis)
+        val target = route.session.terminal
+        val action = deadline.within { targetAction(target) } ?: return TerminalImageResult.NotSent
+        return deadline.withLock(action.mutex) action@{
+            val revision =
+                deadline.withLock(stateLock) { watchedLayoutRevision.takeIf { imageRouteCurrent(route) } }
+                    ?: return@action TerminalImageResult.NotSent
+            val attachment = deadline.within { imageAttachment(route) } ?: return@action TerminalImageResult.NotSent
+            var claimed = false
+            try {
+                submitPiImage(
+                    attachment,
+                    image,
+                    caption,
+                    open = { openSocketWithin(deadline.remainingMillis) { openSocket(route.session.process.pid) } },
+                ) {
+                    // Check the exact pane again after prepare, before any private bytes leave the app.
+                    if (deadline.within { verifyImageRoute(route) } != true) return@submitPiImage false
+                    deadline.withLock(stateLock) {
+                        if (!imageRouteCurrent(route) || (route.spaceId != null && revision != watchedLayoutRevision)) {
+                            return@withLock false
+                        }
+                        admit().also { claimed = it }
+                    } == true
+                }
+            } finally {
+                if (claimed) refreshRequested.trySend(Unit)
+            }
+        } ?: TerminalImageResult.NotSent
+    }
 
     override suspend fun history(
         session: LiveSession,
