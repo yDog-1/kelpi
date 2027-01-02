@@ -41,6 +41,7 @@ def snapshot(selected, host, root, name):
                 or revision(os.fstat(source.fileno())) != selected.revision
                 or revision(path.stat()) != selected.revision):
             raise ValueError('stale revision')
+    validate_snapshot(data)
     return data
 
 
@@ -90,8 +91,42 @@ def rpc(command, options):
     assert process.returncode == 0, process.returncode
 
 
+def invalid_constant(value):
+    raise ValueError(f'invalid JSON constant: {value}')
+
+
 def entries(data):
-    return [json.loads(line) for line in data.splitlines()]
+    if not data.endswith(b'\n'):
+        raise ValueError('unterminated snapshot')
+    try:
+        return [json.loads(line, parse_constant=invalid_constant)
+                for line in data.decode('utf-8').split('\n')[:-1]]
+    except ValueError as error:
+        raise ValueError('malformed snapshot') from error
+
+
+def validate_snapshot(data):
+    # Validate only the v3 record envelopes and linear chain this fixture uses.
+    header, *records = entries(data)
+    if (not isinstance(header, dict) or header.get('type') != 'session'
+            or header.get('version') != 3 or not isinstance(header.get('id'), str)):
+        raise ValueError('malformed snapshot')
+    parent = None
+    seen = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError('malformed snapshot')
+        entry_id = record.get('id')
+        if (not isinstance(entry_id, str) or not entry_id or entry_id in seen
+                or 'parentId' not in record or record['parentId'] != parent):
+            raise ValueError('malformed snapshot')
+        kind = record.get('type')
+        if not ((kind == 'message' and isinstance(record.get('message'), dict))
+                or (kind == 'session_info' and isinstance(record.get('name'), str))
+                or (kind == 'thinking_level_change' and isinstance(record.get('thinkingLevel'), str))):
+            raise ValueError(f'malformed snapshot: unsupported fixture record {kind!r}')
+        seen.add(entry_id)
+        parent = entry_id
 
 
 def run(pi, core, scratch):
@@ -177,6 +212,14 @@ def run(pi, core, scratch):
         assert source.read_bytes() == data
         assert all(path.read_bytes() == before for path, before in original_before.items())
         return header['id']
+
+    invalid = fixture('invalid')
+    complete = invalid.read_bytes()
+    invalid.write_bytes(complete[:-1])
+    rejected(select_file(invalid), host, invalid.parent, name, 'unterminated snapshot')
+    invalid.write_bytes(complete + b'{"type":\n')
+    rejected(select_file(invalid), host, invalid.parent, name, 'malformed snapshot')
+    print('PASS: unterminated and malformed snapshots refused before staging or invoking Pi')
 
     ended, live = fixture('ended'), fixture('live')
     with rpc([*common, '--session', str(ended)], options) as ask:
