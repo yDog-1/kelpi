@@ -18,7 +18,7 @@ export JDK21=/absolute/path/to/jdk-21
 scripts/bootstrap-terminal-renderer.sh /path/to/termlib --accept-android-sdk-license
 ```
 
-The bootstrap is offline by default. On a cold Gradle cache, add `--allow-gradle-downloads` to allow the upstream wrapper and Gradle to fetch dependency files. The script builds in an isolated clone, applies the output-origin and close patch followed by the bracketed-paste getter patch, checks both patch hashes and both resulting Git trees, verifies the original ConnectBot Apache and libvterm MIT license hashes, and publishes the AAR and notices to `.terminal-renderer/`. Gradle checks the AAR hash and the notices before configuring the `terminal` variant. If publication is invalid or obsolete, move the directory aside and re-run the script. Do not commit the AAR or APK.
+The bootstrap is offline by default. On a cold Gradle cache, add `--allow-gradle-downloads` to allow the upstream wrapper and Gradle to fetch dependency files. The script builds in an isolated clone. It applies the output-origin and close patch, the bracketed-paste getter patch, and the IME view factory patch in that order. It checks the patch hashes, the resulting source and native Git trees, and the ConnectBot Apache and libvterm MIT license hashes. It publishes the AAR and notices to `.terminal-renderer/`. Gradle checks the AAR hash and the notices before configuring the `terminal` variant. If publication is invalid or obsolete, move the directory aside and re-run the script. Do not commit the AAR or APK.
 
 <a name="opt-in-to-production-packaging"></a>
 
