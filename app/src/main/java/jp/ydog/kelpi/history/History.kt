@@ -172,7 +172,10 @@ class HistoryReader internal constructor(
         private const val MAX_LINE_CHARS = 1024 * 1024
         private const val MAX_RECORDS = 10000
 
-        internal fun decodeHistoryRecords(bytes: ByteArray): Pair<String, List<JsonObject>> {
+        internal fun decodeHistoryRecords(
+            bytes: ByteArray,
+            checkpoint: () -> Unit = {},
+        ): Pair<String, List<JsonObject>> {
             require(bytes.size <= MAX_FILE_BYTES)
             val text =
                 Charsets.UTF_8
@@ -186,6 +189,7 @@ class HistoryReader internal constructor(
             require(lines.size <= MAX_RECORDS && lines.none { it.isBlank() || it.length > MAX_LINE_CHARS })
             val records =
                 lines.map { line ->
+                    checkpoint()
                     require(jsonIsUnambiguousAndBounded(line))
                     Json.parseToJsonElement(line) as JsonObject
                 }
