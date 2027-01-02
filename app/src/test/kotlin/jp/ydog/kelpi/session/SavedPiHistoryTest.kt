@@ -81,7 +81,7 @@ class SavedPiHistoryTest {
             assertEquals(0, read)
             assertTrue(transcript.contentEquals(body))
             assertTrue(transcript.contentEquals(Files.readAllBytes(file)))
-            assertEquals(1, execute(savedPiHistoryCommand(allowed, selected.copy(name = "alias.jsonl"))).first)
+            assertEquals(1, execute(savedPiHistoryCommand(allowed, SavedHistoryFile("alias.jsonl", selected.revision))).first)
             Files.delete(file)
             Files.write(file, fixture(user))
             val (changed, rejected) = execute(command)

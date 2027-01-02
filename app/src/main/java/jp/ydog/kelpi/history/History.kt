@@ -2,6 +2,7 @@ package jp.ydog.kelpi.history
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -171,10 +172,12 @@ class HistoryReader internal constructor(
         internal const val MAX_FILE_BYTES = 4 * 1024 * 1024
         private const val MAX_LINE_CHARS = 1024 * 1024
         private const val MAX_RECORDS = 10000
+        private val jsonNumber = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
         internal fun decodeHistoryRecords(
             bytes: ByteArray,
             checkpoint: () -> Unit = {},
+            strictJson: Boolean = false,
         ): Pair<String, List<JsonObject>> {
             require(bytes.size <= MAX_FILE_BYTES)
             val text =
@@ -190,8 +193,8 @@ class HistoryReader internal constructor(
             val records =
                 lines.map { line ->
                     checkpoint()
-                    require(jsonIsUnambiguousAndBounded(line))
-                    Json.parseToJsonElement(line) as JsonObject
+                    require(jsonIsUnambiguousAndBounded(line, strictJson))
+                    (Json.parseToJsonElement(line) as JsonObject).also { require(!strictJson || hasOnlyJsonValues(it)) }
                 }
             val header = records.first()
             require(header.historyString("type") == "session" && header["version"]?.toString() == "3")
@@ -201,7 +204,30 @@ class HistoryReader internal constructor(
             return id to entries
         }
 
-        private fun jsonIsUnambiguousAndBounded(line: String): Boolean {
+        // Kotlin's JSON tree reader accepts arbitrary bare literals even in non-lenient mode.
+        private fun hasOnlyJsonValues(element: JsonElement): Boolean =
+            when (element) {
+                is JsonObject -> {
+                    element.values.all(::hasOnlyJsonValues)
+                }
+
+                is JsonArray -> {
+                    element.all(::hasOnlyJsonValues)
+                }
+
+                is JsonPrimitive -> {
+                    element.isString ||
+                        when (val literal = element.content) {
+                            "null", "true", "false" -> true
+                            else -> jsonNumber.matches(literal)
+                        }
+                }
+            }
+
+        private fun jsonIsUnambiguousAndBounded(
+            line: String,
+            strictJson: Boolean,
+        ): Boolean {
             val scopes = mutableListOf<MutableSet<String>?>()
             var i = 0
             while (i < line.length) {
@@ -221,6 +247,7 @@ class HistoryReader internal constructor(
                         var escaped = false
                         while (i < line.length) {
                             val c = line[i++]
+                            if (strictJson && c < ' ') return false
                             if (escaped) {
                                 escaped = false
                             } else if (c == '\\') {

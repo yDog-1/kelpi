@@ -304,7 +304,7 @@ internal class ForegroundConnection(
                 if (state.value.phase != starting) throw CancellationException()
                 if (core.isClosed) return@synchronized false
                 val guarded = guarded(client, scope)
-                val history = SavedPiHistory(checkConnection = { checkReady(scope) }) { command -> openTransport(command) }
+                val history = SavedPiHistory(profileId, checkConnection = { checkReady(scope) }) { command -> openTransport(command) }
                 val chat =
                     ChatController(
                         guarded,
