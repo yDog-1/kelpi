@@ -29,7 +29,8 @@ export async function launchImageFixture({ root, model, children, identity, sign
   }));
   writeFileSync(`${root}/models.json`, JSON.stringify({ providers: { loopback: {
     baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: "openai-completions", apiKey: "synthetic",
-    models: [{ id: "fixture", input: ["text", "image"] }, { id: "text-only", input: ["text"] }],
+    models: [{ id: "fixture", input: ["text", "image"] }, { id: "text-only", input: ["text"] },
+      { id: "wrong-api", api: "openai-responses", input: ["text", "image"] }],
   } } }));
 
   const version = spawnSync(pi, ["--version"], {
@@ -38,14 +39,15 @@ export async function launchImageFixture({ root, model, children, identity, sign
   assert.equal(version.status, 0, version.error?.message ?? version.stderr);
   assert.match(version.stdout.trim(), /^(?:pi\s+)?1\.10\.0$/);
 
-  async function start(terminal, { model = "fixture", bridge = extension } = {}) {
+  async function start(terminal, { model = "fixture", bridge = extension, imageOptIn } = {}) {
     const startupSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(startupTimeoutMs)]) : AbortSignal.timeout(startupTimeoutMs);
     startupSignal.throwIfAborted();
     const child = spawn("python3", [supervisor, "stderr", pi, "--offline", "--no-extensions",
       "--mode", "rpc", "--no-session", "--no-tools",
       "--provider", "loopback", "--model", model, "-e", bridge], {
       cwd: root, env: { PATH: `${root}:${process.env.PATH}`, HOME: root, TMPDIR: "/tmp", TERM: "xterm-256color",
-        KELPI_TEST_ACCOUNT_HOME: root, PI_CODING_AGENT_DIR: root, HC_TERMINAL_ID: terminal },
+        KELPI_TEST_ACCOUNT_HOME: root, PI_CODING_AGENT_DIR: root, HC_TERMINAL_ID: terminal,
+        ...(imageOptIn === undefined ? {} : { KELPI_PI_IMAGE_INPUT: imageOptIn }) },
     });
     let stderr = "";
     let stdinError;

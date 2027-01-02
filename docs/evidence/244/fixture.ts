@@ -5,5 +5,5 @@ import { registerBridge } from "../../../host/pi/kelpi-bridge.ts";
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
 export default function fixture(pi: ExtensionAPI) {
-  registerBridge(pi, { png });
+  registerBridge(pi, { kind: "fixture", png });
 }
