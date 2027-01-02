@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 
 internal class SavedHistoryRoot private constructor(
     val path: String,
@@ -34,10 +35,29 @@ private fun validHistoryRoot(path: String): Boolean =
 private fun validHistoryName(name: String): Boolean =
     name.length in 6..255 && name.endsWith(".jsonl") && '/' !in name && name.none(Char::isISOControl)
 
-internal data class SavedHistoryFile(
+@ConsistentCopyVisibility
+internal data class SavedHistoryFile private constructor(
     val name: String,
     val revision: String,
+    private val listedUnder: SavedHistoryRoot?,
+    private val listedBy: Any?,
 ) {
+    constructor(name: String, revision: String) : this(name, revision, null, null)
+
+    fun wasListedBy(
+        root: SavedHistoryRoot,
+        connection: Any,
+    ): Boolean = listedUnder === root && listedBy === connection
+
+    companion object {
+        fun listed(
+            name: String,
+            revision: String,
+            root: SavedHistoryRoot,
+            connection: Any,
+        ): SavedHistoryFile = SavedHistoryFile(name, revision, root, connection)
+    }
+
     // The remote reader checks this exact revision (including st_size) before and after its read.
     val sizeBytes: Long? get() =
         revision
@@ -60,6 +80,19 @@ internal fun decodeSavedTranscript(
     checkpoint: () -> Unit = {},
 ): SavedTranscript {
     val (_, records) = HistoryReader.decodeHistoryRecords(bytes, checkpoint)
+    if (!hasUnambiguousSavedPath(records, checkpoint)) return SavedTranscript.Ambiguous
+    return SavedTranscript.RetainedPath(
+        records.map {
+            checkpoint()
+            historyEntry(it)
+        },
+    )
+}
+
+private fun hasUnambiguousSavedPath(
+    records: List<JsonObject>,
+    checkpoint: () -> Unit,
+): Boolean {
     val seen = mutableSetOf<String>()
     val leaves = mutableSetOf<String>()
     for (entry in records) {
@@ -74,21 +107,36 @@ internal fun decodeSavedTranscript(
     // V3 stores the graph, not the last active position. Even a single chain
     // may end beyond the point Pi navigated back to without writing another entry.
     // A linear file can be read as a retained path, not as the last active branch.
-    if (leaves.size > 1) return SavedTranscript.Ambiguous
-    return SavedTranscript.RetainedPath(
-        records.map {
-            checkpoint()
-            historyEntry(it)
-        },
-    )
+    return leaves.size <= 1
+}
+
+/** Transient input plus provenance, not authority to stage or launch a session. */
+internal sealed interface PreparedSavedHistory {
+    val hostId: UUID
+    val root: SavedHistoryRoot
+    val file: SavedHistoryFile
+
+    fun copyBytes(): ByteArray
+}
+
+private class ExactSavedHistory(
+    override val hostId: UUID,
+    override val root: SavedHistoryRoot,
+    override val file: SavedHistoryFile,
+    private val bytes: ByteArray,
+) : PreparedSavedHistory {
+    override fun copyBytes(): ByteArray = bytes.copyOf()
 }
 
 /** One connection's pinned SSH opener. These operations never start Pi or open a terminal. */
 internal class SavedPiHistory(
-    private val checkConnection: () -> Unit = {},
+    private val hostId: UUID,
+    private val checkConnection: () -> Unit,
     private val exitedSuccessfully: suspend (ByteStreamTransport) -> Boolean = { (it as? SshExecTransport)?.awaitExit() == 0 },
     private val open: suspend (ForegroundConnection.Command.SavedHistory) -> ByteStreamTransport,
 ) {
+    private val connection = Any()
+
     suspend fun list(root: SavedHistoryRoot): List<SavedHistoryFile>? = list(root) {}
 
     private suspend fun list(
@@ -103,7 +151,7 @@ internal class SavedPiHistory(
                     val entry = it as JsonObject
                     val name = requireNotNull(entry.historyString("name")).also { check(validHistoryName(it)) }
                     val revision = requireNotNull(entry.historyString("revision")).also { check(validRevision(it)) }
-                    SavedHistoryFile(name, revision)
+                    SavedHistoryFile.listed(name, revision, root, connection)
                 }.also { files -> check(files.map { it.name }.distinct().size == files.size) }
         }
 
@@ -114,6 +162,39 @@ internal class SavedPiHistory(
         withContext(Dispatchers.Default) {
             readTranscript(root, file, HistoryReader.MAX_FILE_BYTES) {}.also { checkConnection() }
         }
+
+    suspend fun prepareContinuation(
+        root: SavedHistoryRoot,
+        file: SavedHistoryFile,
+    ): PreparedSavedHistory? {
+        require(file.wasListedBy(root, connection))
+        val expectedSize = requireNotNull(file.sizeBytes)
+        require(expectedSize in 1..HistoryReader.MAX_FILE_BYTES.toLong())
+        val snapshot =
+            withContext(Dispatchers.Default) {
+                val bytes = read(root, file, expectedSize.toInt()) {} ?: return@withContext null
+                check(bytes.size.toLong() == expectedSize)
+                val context = currentCoroutineContext()
+                val (_, records) = HistoryReader.decodeHistoryRecords(bytes, context::ensureActive, strictJson = true)
+                require(records.isNotEmpty() && hasUnambiguousSavedPath(records, context::ensureActive))
+                for (record in records) {
+                    context.ensureActive()
+                    // Keep the #255 continuation envelope allowlist separate from the permissive viewer.
+                    require(
+                        when (record.historyString("type")) {
+                            "message" -> record["message"] is JsonObject
+                            "session_info" -> record.historyString("name") != null
+                            "thinking_level_change" -> record.historyString("thinkingLevel") != null
+                            else -> false
+                        },
+                    )
+                }
+                ExactSavedHistory(hostId, root, file, bytes)
+            }
+        currentCoroutineContext().ensureActive()
+        checkConnection()
+        return snapshot
+    }
 
     suspend fun search(
         root: SavedHistoryRoot,

@@ -12,15 +12,20 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.UUID
 import kotlin.system.measureTimeMillis
 
 class SavedHistorySearchTest {
@@ -82,6 +87,138 @@ class SavedHistorySearchTest {
                 assertNull(runCatching { otherSource.load(root, hit.file) }.getOrNull())
                 Files.write(first.resolve(filename), fixture("different after search"))
                 assertNull(runCatching { source.load(root, hit.file) }.getOrNull())
+            }
+        }
+
+    @Test
+    fun `preparation binds a searched revision to its host root and ready connection and owns the exact bytes`() =
+        withRoots { first, second, otherHost ->
+            val name = "same.jsonl"
+            val records =
+                """{"type":"thinking_level_change","id":"b","parentId":"a","thinkingLevel":"off"}""" + "\n" +
+                    """{"type":"session_info","id":"c","parentId":"b","name":"selected"}""" + "\n"
+            val body = fixture("selected bytes") + records.encodeToByteArray()
+            val original = Files.write(first.resolve(name), body)
+            Files.write(second.resolve(name), fixture("different root"))
+            Files.write(otherHost.resolve(name), fixture("different host"))
+            val root = allowed(first)
+            val host = UUID.randomUUID()
+            var opens = 0
+            var ready = true
+            val source = localReader(hostId = host, beforeOpen = { opens++ }, stillConnected = { ready })
+            val replacement = localReader(hostId = host, beforeOpen = { error("replacement must not read") })
+            val other = localReader(resolve = { allowed(otherHost) }, beforeOpen = { error("wrong host must not read") })
+            runBlocking {
+                val hit = source.search(root, "selected").hits.single()
+                val file = hit.file
+                val listedOpens = opens
+                for (wrongRoot in listOf(allowed(second), allowed(first))) {
+                    assertTrue(runCatching { source.prepareContinuation(wrongRoot, file) }.exceptionOrNull() is IllegalArgumentException)
+                }
+                for (wrongSource in listOf(replacement, other)) {
+                    assertTrue(runCatching { wrongSource.prepareContinuation(root, file) }.exceptionOrNull() is IllegalArgumentException)
+                }
+                val unbound = SavedHistoryFile(file.name, file.revision)
+                assertTrue(runCatching { source.prepareContinuation(root, unbound) }.exceptionOrNull() is IllegalArgumentException)
+                assertEquals(listedOpens, opens)
+
+                val prepared = checkNotNull(source.prepareContinuation(root, file))
+                assertEquals(listedOpens + 1, opens)
+                assertEquals(host, prepared.hostId)
+                assertSame(root, prepared.root)
+                assertSame(file, prepared.file)
+                assertArrayEquals(body, prepared.copyBytes())
+                assertArrayEquals(body, Files.readAllBytes(original))
+                prepared.copyBytes().fill(0)
+                val append = """{"type":"session_info","id":"d","parentId":"c","name":"later append"}""" + "\n"
+                Files.write(original, append.encodeToByteArray(), StandardOpenOption.APPEND)
+                assertArrayEquals(body, prepared.copyBytes())
+                assertTrue(runCatching { source.prepareContinuation(root, file) }.exceptionOrNull() is IllegalStateException)
+
+                Files.write(original, body)
+                val latest = checkNotNull(source.list(root)).single()
+                Files.delete(original)
+                Files.write(original, body)
+                assertTrue(runCatching { source.prepareContinuation(root, latest) }.exceptionOrNull() is IllegalStateException)
+
+                val current = checkNotNull(source.list(root)).single()
+                val beforeDisconnect = opens
+                ready = false
+                assertTrue(runCatching { source.prepareContinuation(root, current) }.exceptionOrNull() is CancellationException)
+                assertEquals(beforeDisconnect, opens)
+            }
+        }
+
+    @Test
+    fun `current but invalid histories never produce prepared bytes`() =
+        withRoots { directory, _, _ ->
+            val root = allowed(directory)
+            var fileReads = 0
+            val source = localReader(beforeOpen = { if (it != null) fileReads++ })
+            val valid = fixture("synthetic")
+
+            fun changed(
+                from: String,
+                to: String,
+            ): ByteArray = valid.decodeToString().replace(from, to).encodeToByteArray()
+            val invalid =
+                listOf(
+                    "oversized" to ByteArray(4 * 1024 * 1024 + 1),
+                    "unterminated" to valid.dropLast(1).toByteArray(),
+                    "malformed" to (valid + "{\n".encodeToByteArray()),
+                    "malformed-value" to changed("\"synthetic\"", "notJson"),
+                    "unquoted-key" to changed("\"content\"", "content"),
+                    "raw-control" to changed("synthetic", "raw\tcontrol"),
+                    "unsupported-version" to changed("\"version\":3", "\"version\":2"),
+                    "unsupported-record" to changed("\"type\":\"message\"", "\"type\":\"unknown\""),
+                    "malformed-envelope" to changed("\"message\":{", "\"other\":{"),
+                    "branched" to fixture("synthetic", ambiguous = true),
+                )
+            invalid.forEach { (name, bytes) -> Files.write(directory.resolve("$name.jsonl"), bytes) }
+            runBlocking {
+                val files = checkNotNull(source.list(root))
+                assertEquals(invalid.size, files.size)
+                for (file in files) {
+                    assertTrue(file.name, runCatching { source.prepareContinuation(root, file) }.isFailure)
+                }
+                assertEquals(invalid.size - 1, fileReads)
+            }
+        }
+
+    @Test
+    fun `disconnect at exit and cancellation before delivery discard prepared history`() =
+        withRoots { directory, _, _ ->
+            Files.write(directory.resolve("example.jsonl"), fixture("synthetic"))
+            val root = allowed(directory)
+            var ready = true
+            val disconnected =
+                localReader(stillConnected = { ready }, afterExit = { if (it != null) ready = false })
+            val readFinished = CompletableDeferred<Unit>()
+            var closed = false
+            val cancelled =
+                localReader(
+                    afterExit = {
+                        if (it != null) {
+                            readFinished.complete(Unit)
+                            awaitCancellation()
+                        }
+                    },
+                    afterClose = { if (it != null) closed = true },
+                )
+            runBlocking {
+                val first = checkNotNull(disconnected.list(root)).single()
+                assertTrue(runCatching { disconnected.prepareContinuation(root, first) }.exceptionOrNull() is CancellationException)
+                val second = checkNotNull(cancelled.list(root)).single()
+                var delivered = false
+                val task =
+                    async {
+                        cancelled.prepareContinuation(root, second)
+                        delivered = true
+                    }
+                withTimeout(20_000) { readFinished.await() }
+                task.cancelAndJoin()
+                assertTrue(closed)
+                assertFalse(delivered)
             }
         }
 
@@ -267,11 +404,14 @@ class SavedHistorySearchTest {
     }
 
     private fun localReader(
+        hostId: UUID = UUID.randomUUID(),
         resolve: (SavedHistoryRoot) -> SavedHistoryRoot = { it },
         beforeOpen: (SavedHistoryFile?) -> Unit = {},
-        afterExit: (SavedHistoryFile?) -> Unit = {},
+        afterExit: suspend (SavedHistoryFile?) -> Unit = {},
+        afterClose: (SavedHistoryFile?) -> Unit = {},
         stillConnected: () -> Boolean = { true },
     ) = SavedPiHistory(
+        hostId = hostId,
         checkConnection = { if (!stillConnected()) throw CancellationException() },
         exitedSuccessfully = {
             val channel = it as ProcessTransport
@@ -281,12 +421,13 @@ class SavedHistorySearchTest {
         },
     ) { command ->
         beforeOpen(command.file)
-        ProcessTransport(ProcessBuilder(savedPiHistoryCommand(resolve(command.root), command.file)).start(), command.file)
+        ProcessTransport(ProcessBuilder(savedPiHistoryCommand(resolve(command.root), command.file)).start(), command.file, afterClose)
     }
 
     private class ProcessTransport(
         val process: Process,
         val file: SavedHistoryFile?,
+        val afterClose: (SavedHistoryFile?) -> Unit,
     ) : ByteStreamTransport {
         override suspend fun read(
             destination: ByteArray,
@@ -302,6 +443,7 @@ class SavedHistorySearchTest {
 
         override fun close() {
             process.destroyForcibly()
+            afterClose(file)
         }
     }
 }
