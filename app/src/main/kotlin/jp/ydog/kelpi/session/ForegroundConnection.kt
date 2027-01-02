@@ -69,6 +69,20 @@ internal class ForegroundConnection(
             val root: SavedHistoryRoot,
             val file: SavedHistoryFile?,
         ) : Command
+
+        sealed interface Continuation : Command {
+            val attempt: UUID
+
+            class Stage(
+                override val attempt: UUID,
+                val size: Int,
+            ) : Continuation
+
+            class Cleanup(
+                override val attempt: UUID,
+                val identity: StagedArtifactIdentity,
+            ) : Continuation
+        }
     }
 
     sealed interface Phase {
@@ -117,6 +131,7 @@ internal class ForegroundConnection(
 
     inner class Live(
         val chat: ChatController,
+        internal val savedHistory: SavedPiHistory,
         private val core: ConnectedCore,
         connectionScope: CoroutineScope,
     ) {
@@ -216,7 +231,7 @@ internal class ForegroundConnection(
                         synchronized(lock) {
                             ensureActive()
                             if (state.value.phase !== ready || ready.core.isClosed) return@synchronized false
-                            val live = Live(ready.live.chat, ready.core, ready.scope)
+                            val live = Live(ready.live.chat, ready.live.savedHistory, ready.core, ready.scope)
                             setState(State(ready.copy(live = live)))
                             true
                         }
@@ -304,7 +319,12 @@ internal class ForegroundConnection(
                 if (state.value.phase != starting) throw CancellationException()
                 if (core.isClosed) return@synchronized false
                 val guarded = guarded(client, scope)
-                val history = SavedPiHistory(profileId, checkConnection = { checkReady(scope) }) { command -> openTransport(command) }
+                val history =
+                    SavedPiHistory(
+                        profileId,
+                        checkConnection = { checkReady(scope) },
+                        openContinuation = { command -> openTransport(command, requiredScope = scope) },
+                    ) { command -> openTransport(command, requiredScope = scope) }
                 val chat =
                     ChatController(
                         guarded,
@@ -315,7 +335,7 @@ internal class ForegroundConnection(
                         history,
                         InboxTracker(profileId, inboxMetadata),
                     )
-                setPhase(Phase.Ready(core, guarded, scope, Live(chat, core, scope)))
+                setPhase(Phase.Ready(core, guarded, scope, Live(chat, history, core, scope)))
                 true
             }
         }
@@ -426,11 +446,16 @@ internal class ForegroundConnection(
         }
     }
 
-    private suspend fun openTransport(command: Command): ByteStreamTransport {
+    private suspend fun openTransport(
+        command: Command,
+        requiredScope: CoroutineScope? = null,
+    ): ByteStreamTransport {
+        check(command !is Command.Continuation || requiredScope != null)
         val context = currentCoroutineContext()
 
         fun checkCanOpen() {
             context.ensureActive()
+            if (requiredScope != null) checkReady(requiredScope)
             when (state.value.phase) {
                 Phase.Connecting, is Phase.Ready -> if (command != Command.CORE) checkTrust()
                 Phase.Reconnecting -> checkTrust()
@@ -445,6 +470,7 @@ internal class ForegroundConnection(
                 synchronized(lock) {
                     context.ensureActive()
                     val current = state.value
+                    if (requiredScope != null && (current.phase as? Phase.Ready)?.scope !== requiredScope) throw failure
                     when (current.phase) {
                         Phase.Connecting, Phase.Reconnecting, is Phase.Ready -> setState(current.copy(trustFailure = failure.reason))
                         else -> Unit

@@ -133,9 +133,12 @@ internal class SavedPiHistory(
     private val hostId: UUID,
     private val checkConnection: () -> Unit,
     private val exitedSuccessfully: suspend (ByteStreamTransport) -> Boolean = { (it as? SshExecTransport)?.awaitExit() == 0 },
+    openContinuation: (suspend (ForegroundConnection.Command.Continuation) -> ByteStreamTransport)? = null,
     private val open: suspend (ForegroundConnection.Command.SavedHistory) -> ByteStreamTransport,
 ) {
     private val connection = Any()
+    val continuation =
+        openContinuation?.let { SavedHistoryStaging(hostId, connection, checkConnection, exitedSuccessfully, it) }
 
     suspend fun list(root: SavedHistoryRoot): List<SavedHistoryFile>? = list(root) {}
 
