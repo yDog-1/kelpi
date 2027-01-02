@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 
 PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
 
@@ -53,8 +52,8 @@ def replay(ssh_options):
     targets = {entry['name']: entry for entry in json.loads(Path('fixture.json').read_text())}
     assert set(targets) == {'Alpha', 'Beta', 'Plain', 'Wrong', 'Lost', 'Slow', 'Raw'}
 
-    def guest(command):
-        return subprocess.check_output(['ssh', *ssh_options, 'w01@127.0.0.1', command], text=True, timeout=20)
+    def guest(command, timeout=20):
+        return subprocess.check_output(['ssh', *ssh_options, 'w01@127.0.0.1', command], text=True, timeout=timeout)
 
     def tap(label):
         ui.tap(ui.lookup('text', label, enabled=True))
@@ -179,8 +178,11 @@ def replay(ssh_options):
     attach()
     tap('Send image')
     visible('Image delivery could not be confirmed. Check the original Pi; this image cannot be resent here.')
-    ui.lookup('text', 'Send image', enabled=False)
-    assert not ui.find(ui.nodes(), 'text', 'Send image', enabled=True)
+    # UIAutomator can report enabled on Compose nodes that cannot take an action.
+    # Tap the rendered control anyway; it must leave the warning and delivery counts unchanged.
+    ui.tap(ui.lookup('text', 'Send image'))
+    visible('Image delivery could not be confirmed. Check the original Pi; this image cannot be resent here.')
+    counts({'Beta': 1, 'Lost': 1})
     close_target()
     counts({'Beta': 1, 'Lost': 1})
 
@@ -198,13 +200,14 @@ def replay(ssh_options):
     open_target('Slow')
     attach()
     tap('Send image')
-    for _ in range(30):
-        if 'prepared Slow' in guest('cat ~/.w01-stale-send/images.log'):
-            break
-        time.sleep(.1)
-    else:
-        raise RuntimeError('Prepare did not reach the originally selected Slow endpoint')
-    guest('stale-send image-cut')
+    try:
+        guest('stale-send image-cut-after-prepare', timeout=40)
+    except subprocess.SubprocessError:
+        statuses = {'Sending image…', 'Image was not sent.', 'Image target changed. This image was not sent.',
+                    'Image sent. Reopen the composer to select another image.',
+                    'Image delivery could not be confirmed. Check the original Pi; this image cannot be resent here.'}
+        print('Slow composer status:', [n['text'] for n in ui.nodes() if n.get('text') in statuses], flush=True)
+        raise
     visible('Image target changed. This image was not sent.')
     # The dialog survives reconnect, but the old terminal screen does not.
     tap('Cancel')

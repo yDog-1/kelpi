@@ -20,8 +20,23 @@ The replay uses a private ADB server, a disposable API 36 emulator and a loopbac
 - **Alpha:** cancel, remove, reopen, then return a picker result after the selected Pi is moved out of its Space. Expect 0 image frames and 0 model requests.
 - **Plain / Wrong:** wait for the composer's unavailable result after discovery, and verify the guest advertised no image capability or the mismatched schema. Expect no image action and 0/0 each.
 - **Beta:** open the exact pane-map row and explicitly send the PNG and `SyntheticCaption248`. Expect 1/1 with the exact PNG and caption.
-- **Lost:** drop the receipt. Expect an unconfirmed result, a disabled **Send image** action, and 1/1, unchanged after reconnect and reopen.
+- **Lost:** drop the receipt. Expect an unconfirmed result. Tap the rendered **Send image** control again and verify the action is inert: the warning and 1/1 counts stay unchanged, including after reconnect and reopen.
 - **Slow:** disconnect the Core session after prepare but before admission. Expect 0/0.
 - **Raw:** independent ordinary text paste against a raw PTY; expect zero bytes after cancel and one exact bracketed paste with no trailing Enter after **Paste**.
 
 The JVM tests cover stale picker results and draft preservation, exact-pane replacement between prepare and admission even when Space membership survives, and same-channel confirmation and receipt binding. The ordinary APK packaging check independently rejects fixture activities and classes. Physical-device and production-host validation are separate and not established by this replay.
+
+## Observed candidate result
+
+The replay exited `0` on Android 16 API 36 (`BE2A.250530.026.F3`), emulator 37.3.9.0, with Core 0.1.23 and Pi 1.10.0. The ordinary debug APK SHA-256 was `e783cdc987be12e245b1432b3711ad0523684002c4759d90e51cdcabbb984c24`. It passed the ordinary packaging check. Final counts, including the additional tap after the lost receipt and reopening after reconnect:
+
+| Target | Image payloads | Loopback model requests |
+| --- | ---: | ---: |
+| Alpha (cancel/remove/stale pane) | 0 | 0 |
+| Plain (capability absent) | 0 | 0 |
+| Wrong (schema mismatch) | 0 | 0 |
+| Beta (exact pane, original PNG and caption) | 1 | 1 |
+| Lost (receipt suppressed) | 1 | 1 |
+| Slow (connection cut after prepare, before admission) | 0 | 0 |
+
+The independent raw PTY recorded 0 bytes on cancel and one exact 28-byte bracketed paste, `ESC[200~OrdinaryPaste248ESC[201~`, without Enter. The isolated replay reported no remaining processes or TCP listeners and removed its scratch directory.

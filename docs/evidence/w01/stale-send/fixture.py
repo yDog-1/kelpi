@@ -556,7 +556,8 @@ if __name__ == '__main__':
             alpha, = [entry for entry in json.loads(STATE.read_text()) if entry['name'] == 'Alpha']
             run('herdr-app', 'do', 'terminal.park', '--terminal', alpha['terminal'])
             wait(lambda: alpha['terminal'] not in members(alpha['space']), 'image replay pane removal')
-        elif command == 'image-cut' and not args:
+        elif command == 'image-cut-after-prepare' and not args:
+            wait(lambda: 'prepared Slow' in (ROOT / 'images.log').read_text().splitlines(), 'Slow image prepare')
             client = json.loads((ROOT / 'core-client').read_text())
             pid = client['pid']
             assert ticks(pid) == client['startTicks']
